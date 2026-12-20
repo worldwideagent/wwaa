@@ -1,0 +1,124 @@
+"""Bounded authority and conjunctive rights checks over pinned source revisions."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Mandate:
+    principal: str
+    delegate: str
+    actions: frozenset[str]
+    recipients: frozenset[str]
+    data_scope: frozenset[str]
+    budget: int
+    expires_at: int
+    rights: frozenset[str] = frozenset()
+    budget_id: str = "root"
+    policy_epoch: int = 0
+    not_before: int = 0
+    max_per_op: int | None = None
+
+    @property
+    def operation_limit(self) -> int:
+        return (
+            self.budget
+            if self.max_per_op is None
+            else min(self.budget, self.max_per_op)
+        )
+
+    def __post_init__(self):
+        if any(
+            type(value) is not str or not value
+            for value in (self.principal, self.delegate, self.budget_id)
+        ):
+            raise ValueError("missing authority")
+        for n in (self.budget, self.expires_at, self.policy_epoch, self.not_before):
+            if type(n) is not int or n < 0:
+                raise ValueError("nonnegative integer required")
+        if self.max_per_op is not None and (
+            type(self.max_per_op) is not int or self.max_per_op < 0
+        ):
+            raise ValueError("invalid per-operation limit")
+        if self.not_before >= self.expires_at:
+            raise ValueError("empty mandate interval")
+        for key in ("actions", "recipients", "data_scope", "rights"):
+            values = getattr(self, key)
+            if not isinstance(values, (set, frozenset, tuple, list)) or any(
+                type(v) is not str or not v for v in values
+            ):
+                raise ValueError("invalid mandate scope")
+            object.__setattr__(self, key, frozenset(values))
+
+    def is_subset_of(self, root: Mandate) -> bool:
+        return (
+            self.principal == root.principal
+            and self.budget_id == root.budget_id
+            and self.policy_epoch == root.policy_epoch
+            and self.actions <= root.actions
+            and self.recipients <= root.recipients
+            and self.data_scope <= root.data_scope
+            and self.rights <= root.rights
+            and self.budget <= root.budget
+            and self.operation_limit <= root.operation_limit
+            and self.expires_at <= root.expires_at
+            and self.not_before >= root.not_before
+        )
+
+
+def check_rights(
+    root: str,
+    graph: Mapping[str, dict],
+    required,
+    *,
+    max_nodes: int = 128,
+    max_edges: int = 512,
+) -> str:
+    """Check the root and every dependency. Incomplete graphs never authorize."""
+    visited, stack = set(), set()
+    pending, remaining = [(root, False)], max_edges
+    required = frozenset(required)
+    incomplete = False
+    while pending:
+        node, exiting = pending.pop()
+        if exiting:
+            stack.remove(node)
+            visited.add(node)
+            continue
+        if node in visited:
+            continue
+        if node in stack or len(visited) + len(stack) >= max_nodes:
+            return "INDETERMINATE"
+        grant = graph.get(node)
+        if not isinstance(grant, dict):
+            incomplete = True
+            continue
+        if grant.get("revoked") is True:
+            return "DENY"
+        if grant.get("revoked", False) is not False:
+            incomplete = True
+        allowed = grant.get("rights")
+        if not isinstance(allowed, (set, frozenset, list, tuple)) or any(
+            type(right) is not str for right in allowed
+        ):
+            if required & {"AI_TRAINING", "REDISTRIBUTE"}:
+                return "DENY"
+            incomplete = True
+        elif not required <= set(allowed):
+            return "DENY"
+        if grant.get("complete") is not True or grant.get("fresh") is not True:
+            incomplete = True
+        edges = grant.get("dependencies")
+        if (
+            not isinstance(edges, (list, tuple))
+            or len(edges) > remaining
+            or any(type(dep) is not str or not dep for dep in edges)
+        ):
+            return "INDETERMINATE"
+        remaining -= len(edges)
+        stack.add(node)
+        pending.append((node, True))
+        pending.extend((dep, False) for dep in edges)
+    return "INDETERMINATE" if incomplete else "ALLOW"

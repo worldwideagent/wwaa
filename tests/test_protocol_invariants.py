@@ -1,0 +1,284 @@
+"""Offline protocol invariants and native signed receipt checks with disposable keys."""
+
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from wwaa_core import crypto
+from wwaa_core.active_state import WorkerLease
+from wwaa_core.broker import Broker, Intent
+from wwaa_core.canonical import b64, canonical_bytes, digest
+from wwaa_core.ledger import Ledger, merkle, verify_inclusion, verify_receipt
+from wwaa_core.mandate import Mandate, check_rights
+from wwaa_core.spec_network import COST, delegate, signed_request, verify_request
+from wwaa_core.spine import Spine
+
+
+class TestSigner:
+    """Ephemeral native test keys. Application clients always use the socket."""
+
+    __test__ = False
+
+    def __init__(self):
+        self.keys = {kind: crypto.generate_keypair(kind) for kind in ("128f", "128s")}
+
+    def sign(self, kind, message):
+        return crypto.sign(kind, self.keys[kind][1], message)
+
+    def public_keys(self):
+        return {kind: key[0] for kind, key in self.keys.items()}
+
+
+@pytest.fixture(scope="module")
+def signer():
+    return TestSigner()
+
+
+def test_spine_quarantine_and_promotion():
+    adjudicator, release = object(), object()
+    spine = Spine(adjudicator, release)
+    event = spine.ingest("untrusted", {"believed": True, "grant": "REDISTRIBUTE"})
+    assert not event.believed and spine.read("source") is None
+    with pytest.raises(PermissionError):
+        spine.promote(event.revision, "source", release)
+    spine.promote(event.revision, "source", adjudicator)
+    value = spine.read("source")
+    value["grant"] = "OTHER"
+    assert spine.read("source")["grant"] == "REDISTRIBUTE"
+    with pytest.raises(ValueError):
+        spine.promote(event.revision, "p", release, kind="Procedures", stage="stable")
+    for stage in ("candidate", "canary", "stable"):
+        assert spine.read("p", "Procedures") is None
+        spine.promote(event.revision, "p", release, kind="Procedures", stage=stage)
+    assert spine.read("p", "Procedures") == event.payload
+
+
+def test_mandate_scope_conjunction_and_budget_race():
+    root = Mandate(
+        "owner", "delegate", {"CONSULT", "AI_TRAINING"}, {"A", "B"}, {"public"}, 10, 200
+    )
+    narrow = replace(root, delegate="sub", recipients={"A"}, budget=8, expires_at=100)
+    assert narrow.is_subset_of(root)
+    for wider in (
+        replace(narrow, actions={"EXTRA"}),
+        replace(narrow, rights={"AI_TRAINING"}),
+        replace(narrow, budget_id="unrelated"),
+        replace(narrow, budget=11),
+    ):
+        assert not wider.is_subset_of(root)
+    broker = Broker(root)
+    intent = Intent("op", "CONSULT", "A", 8, "terms", "payload")
+    assert broker.decide(intent, replace(narrow, max_per_op=7), 80) == "DENY"
+    assert not narrow.is_subset_of(replace(root, max_per_op=6))
+    assert broker.decide(replace(intent, action="AI_TRAINING"), narrow, 80) == "DENY"
+    assert (
+        broker.decide(replace(intent, rights=("REDISTRIBUTE",)), narrow, 80) == "DENY"
+    )
+    assert broker.decide(replace(intent, terms_cid=""), narrow, 80) == "INDETERMINATE"
+    assert broker.reserve(intent, narrow, 80) == "ALLOW"
+    assert broker.dropped_ack("op") == "unknown"
+    assert broker.reserve(intent, narrow, 80) == "unknown" and broker.remaining == 2
+    assert (
+        broker.reconcile("op", {"outcome": "not_found"}, b"", lambda *_: False)
+        == "unknown"
+    )
+    with pytest.raises(ValueError):
+        broker.reserve(replace(intent, provider="B"), root, 80)
+    with ThreadPoolExecutor(2) as pool:
+        decisions = list(
+            pool.map(
+                lambda n: broker.reserve(
+                    replace(intent, operation_id=f"try{n}", amount=2), root, 81
+                ),
+                range(2),
+            )
+        )
+    assert sorted(decisions) == ["ALLOW", "DENY"] and broker.remaining == 0
+    claim = {
+        "operation_id": "op",
+        "intent_cid": broker.snapshot()["op"]["intent_cid"],
+        "provider": "A",
+        "outcome": "rejected",
+    }
+    assert broker.reconcile("op", claim, b"", lambda *_: False) == "unknown"
+    assert broker.reconcile("op", claim, b"verified", lambda *_: True) == "released"
+    assert broker.remaining == 8
+
+
+def test_dependency_graph():
+    graph = {
+        "root": {
+            "complete": True,
+            "fresh": True,
+            "rights": ["READ"],
+            "dependencies": ["origin"],
+        }
+    }
+    assert check_rights("root", graph, ["READ"]) == "INDETERMINATE"
+    graph["origin"] = {
+        "complete": True,
+        "fresh": True,
+        "rights": ["READ"],
+        "dependencies": [],
+    }
+    assert check_rights("root", graph, ["READ"]) == "ALLOW"
+    graph["origin"]["dependencies"] = ["root"]
+    assert check_rights("root", graph, ["READ"]) == "INDETERMINATE"
+    graph["origin"]["rights"] = []
+    assert check_rights("root", graph, ["READ"]) == "DENY"
+
+
+def test_worker_migration_preserves_unknown_and_fences_old_writer(signer):
+    terms = {"price": 10, "version": 1}
+    lease = WorkerLease(
+        "job", "first", terms, budget=10, grants=["read"], recovery_ref="vault:1"
+    )
+    op = {
+        "original": {
+            "intent_cid": "request",
+            "amount": 7,
+            "status": "unknown",
+            "provider": "A",
+        }
+    }
+    lease.record("first", 0, op, {"hold": 7}, ["receipt"])
+    bundle = lease.export("first", 0, "second", signer)
+    cid = digest("WWAA-TERMS-v5.3", terms)
+    key = signer.public_keys()["128f"]
+    bad = deepcopy(bundle)
+    bad["body"]["state"]["operations"] = {}
+    with pytest.raises(PermissionError):
+        lease.migrate(bad, "second", key, supported_terms_cid=cid)
+    state = lease.migrate(bundle, "second", key, supported_terms_cid=cid)
+    assert state["operations"] == op and state["holds"] == {"hold": 7}
+    with pytest.raises(PermissionError):
+        lease.record("first", 0, op, {"hold": 7}, [])
+    with pytest.raises(ValueError):
+        lease.record("second", 1, {}, {}, [])
+    lease.record("second", 1, op, {"hold": 7}, ["resumed"])
+    with pytest.raises(ValueError):
+        lease.migrate(bundle, "second", key, supported_terms_cid=cid)
+
+
+def test_odd_merkle_and_signed_receipts(signer):
+    entries = [digest("entry", i) for i in range(7)]
+    for i, item in enumerate(entries):
+        root, proof = merkle(entries, i)
+        assert verify_inclusion(item, proof, root)
+        assert not verify_inclusion(item, dict(proof, count=8), root)
+        assert not verify_inclusion(item, dict(proof, position=i + 1), root)
+    db = SimpleNamespace(genesis={"t0": 1}, now=lambda: int(time.time()))
+    db.sign = lambda payload, purpose: b64(
+        signer.sign("128f", canonical_bytes({**payload, "purpose": purpose}))
+    )
+    db.conn = sqlite3.connect(":memory:", isolation_level=None)
+    db.tx = lambda: db.conn
+    ledger = Ledger(db)
+    with db.tx() as conn:
+        private = ledger.append(conn, "RESTRICTED", {"test": "private"}, public=False)
+        public = ledger.append(conn, "TEST", {"test": "public"})
+    assert private["block_hash"] == public["previous_hash"]
+    node = signer.public_keys()["128f"]
+    for item in (private, public):
+        assert verify_receipt(item, node)
+        assert verify_receipt(ledger.receipt(item["receipt_id"]), node)
+        assert not verify_receipt(dict(item, payload={"test": "changed"}), node)
+        assert not verify_receipt(dict(item, block_hash="0" * 64), node)
+        assert not verify_receipt(
+            dict(item, proof={**item["proof"], "position": False}), node
+        )
+        assert not verify_receipt(
+            dict(item, block={**item["block"], "memo": "unsigned"}), node
+        )
+    assert not verify_receipt(dict(public, salt=""), node)
+    assert not verify_receipt(dict(private, extra_field=True), node)
+    assert not verify_receipt(
+        dict(ledger.receipt(private["receipt_id"]), salt=private["salt"]), node
+    )
+    assert "payload" not in ledger.receipt(private["receipt_id"])
+    db.conn.close()
+
+
+def test_delegation_signed_operational_request(signer):
+    cert = delegate(signer, signer, budget_micro_knc=COST)
+    envelope = signed_request(cert, signer, "fund", {"q": "SPINE"})
+    now = int(time.time())
+    claims, body = verify_request(envelope, now, {"fund"})
+    assert body["payload"]["q"] == "SPINE" and claims["budget_micro_knc"] == COST
+    # Reuse is limited to identical, verified delegation bytes.
+    bad = deepcopy(envelope)
+    bad["delegation"]["signature"] = b64(bytes(7856))
+    with pytest.raises(ValueError):
+        verify_request(bad, now, {"fund"})
+    assert verify_request(envelope, now, {"fund"}) == (claims, body)
+    for bad_time in (now - 90, now + 90):
+        with pytest.raises(ValueError):
+            verify_request(envelope, bad_time, {"fund"})
+    envelope["request"]["payload"]["q"] = "different"
+    with pytest.raises(ValueError):
+        verify_request(envelope, now, {"fund"})
+
+
+def test_unverified_ack_never_releases_budget():
+    mandate = Mandate("p", "d", {"A"}, {"provider"}, set(), 1, 100)
+    broker = Broker(mandate)
+    assert (
+        broker.reserve(Intent("a", "A", "provider", 1, "terms", "cid"), mandate, 1)
+        == "ALLOW"
+    )
+    broker.dropped_ack("a")
+    evidence = {
+        "operation_id": "a",
+        "intent_cid": broker.snapshot()["a"]["intent_cid"],
+        "provider": "provider",
+        "outcome": "rejected",
+    }
+    assert broker.reconcile("a", evidence, b"", lambda *_: True) == "unknown"
+    assert broker.reconcile("a", evidence, b"sig", lambda *_: "UNKNOWN") == "unknown"
+    assert broker.remaining == 0
+
+
+def test_fenced_lease_bounds_holds_and_rejects_boolean_fence():
+    lease = WorkerLease(
+        "job",
+        "owner",
+        {"terms": "fixed"},
+        budget=7,
+        grants=["read"],
+        recovery_ref="vault",
+    )
+    with pytest.raises(PermissionError):
+        lease.record("owner", False, {}, {}, [])
+    for amount in (True, -1, 8):
+        with pytest.raises(ValueError):
+            lease.record("owner", 0, {}, {"h": amount}, [])
+
+
+def test_rights_bound_allows_shared_node_but_denies_malformed_status():
+    leaf = {"rights": ["read"], "complete": True, "fresh": True, "dependencies": []}
+    grants = {"root": {**leaf, "dependencies": ["a", "a"]}, "a": leaf}
+    assert check_rights("root", grants, ["read"], max_nodes=2) == "ALLOW"
+    leaf["revoked"] = "yes"
+    assert check_rights("root", grants, ["read"]) == "INDETERMINATE"
+
+
+def test_worker_only_opens_after_all_eight_commitments_are_fixed():
+    from wwaa_core.spec_network import check_commitments
+
+    rows = [{"slot": i, "commitment": f"{i:064x}"} for i in range(8)]
+    lease = {"slot": 1, "commitments": rows[2:]}
+    commit = {"commitment": rows[1]["commitment"]}
+    check_commitments(lease, commit, {"commitments": rows})
+    for bad in [
+        rows[:-1],
+        [rows[1], *rows[1:]],
+        [*rows[:-1], {**rows[-1], "commitment": "a" * 64}],
+        [rows[0], {**rows[1], "commitment": "b" * 64}, *rows[2:]],
+    ]:
+        with pytest.raises(ValueError):
+            check_commitments(lease, commit, {"commitments": bad})

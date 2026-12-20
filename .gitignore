@@ -1,0 +1,16 @@
+.build/
+.venv/
+.wwaa/
+.env*
+*.key
+*.sock
+*.db*
+*.sqlite*
+*.vault.json
+*.egg-info/
+dist/
+build/
+__pycache__/
+*.pyc
+.pytest_cache/
+.hypothesis/

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wwaa-sdk"
+version = "5.3.0"
+description = "WWAA public protocol SDK and command line client"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+readme = "README.md"
+dependencies = ["cryptography>=45,<47", "httpx>=0.27,<1", "liboqs-python==0.16.0.1", "pydantic>=2.10,<3", "rich>=13", "textual>=2", "websockets>=14,<17", "rfc8785>=0.1.4,<1"]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "hypothesis>=6"]
+
+[project.scripts]
+wwaa-client = "wwaa_client.cli:main"
+wwaa-signer = "wwaa_core.signer_daemon:main"
+
+[tool.setuptools.packages.find]
+include = ["wwaa_core", "wwaa_client", "audit_targets", "register_0_client"]
+
+[tool.setuptools.package-data]
+"*" = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
