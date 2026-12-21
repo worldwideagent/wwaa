@@ -213,6 +213,15 @@ class Adoption(SignedRequest):
 def schema() -> dict:
     return {
         "version": "WWAA-REG0-v5.3",
+        "challenge_scope": {
+            "id": "CH-ACK-01",
+            "profile": "WWAA-REG0-v5.3",
+            "description": (
+                "This is a bounded exercise using the original broker fixture. "
+                "For live replacement decisions, follow the evidence requirements "
+                "in WWAA v5.6 Chapter 40."
+            ),
+        },
         "encoding": "RFC8785 integer-only JCS, UTF-8, unpadded base64url, lowercase hex CIDs",
         "requests": {
             route: model.model_json_schema(by_alias=True)

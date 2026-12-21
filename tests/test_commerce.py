@@ -343,6 +343,21 @@ def test_CLS_T10_partial_reversal(tmp_path, restore, available):
         ]
 
 
+def test_old_charge_cannot_close_pending_remedy(r):
+    charges = r.all(r.start())
+    assert r.b.status("A", 6)["status"] == "SETTLED"
+    remedy = r.close(refund=6)
+    for item in charges:
+        assert r.broker().receive("A", item) == "CLOSING"
+    overdue = r.b.status("A", 121)
+    assert overdue["remaining"] == 2 and overdue["overdue"]
+    assert overdue["next_action"] == "REVIEW"
+    for i in range(3):
+        r.send(i, remedy, 122)
+    assert r.b.status("A", 123)["status"] == "RELEASED"
+    assert r.b.remaining == 8
+
+
 @pytest.mark.parametrize("price", [0, 7])
 def test_CLS_T11_competing_successors_and_offline_writer(tmp_path, price):
     r = Rig(tmp_path, 100)
@@ -447,6 +462,80 @@ def test_CLS_T14_conflicting_terminal_evidence(r):
             == 2
         )
         assert db.execute("SELECT count(*) FROM adjustments").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("budget,delegate", [(10, "other"), (100, "desk")])
+@pytest.mark.parametrize("retry", [False, True])
+def test_late_dispute_can_exhaust_root_or_delegate_before_dispatch(
+    tmp_path, budget, delegate, retry
+):
+    r = Rig(tmp_path, budget)
+    r.start()
+    r.all(r.close())
+    grant = replace(r.auth, delegate=delegate, budget=10)
+    r.b.reserve(stay("B"), "other-need", grant, 6, review_at=120)
+    if retry:
+        r.b.execute("B", grant, 7)
+    # A had released its 8. Its late contradiction puts those 8 back at risk.
+    assert r.b.receive("A", r.signed_receipt(0, "EFFECT_FINAL", 2)) == "REVIEW"
+    assert r.b.remaining == budget - 16
+    with pytest.raises(Refused, match="budget"):
+        r.broker().execute("B", grant, 8, retry=retry)
+    status = r.b.status("B", 9)
+    assert status["status"] == ("UNKNOWN" if retry else "RESERVED")
+    assert status["exposure"] == 8
+
+
+def test_dispute_between_outbox_commit_and_signing(r, monkeypatch):
+    r.start()
+    r.all(r.close())
+    r.b.reserve(stay("B"), "other-need", r.auth, 6, review_at=120)
+    command = r.b._command
+
+    def before_signing(*args, **kwargs):
+        r.broker().receive("A", r.signed_receipt(0, "EFFECT_FINAL", 2))
+        return command(*args, **kwargs)
+
+    monkeypatch.setattr(r.b, "_command", before_signing)
+    with pytest.raises(Refused, match="budget"):
+        r.b.execute("B", r.auth, 7)
+    with sqlite3.connect(r.b.path) as db:
+        assert not db.execute("SELECT 1 FROM signed_commands WHERE id='B'").fetchone()
+    assert r.b.status("B", 8)["status"] == "UNKNOWN"
+
+
+def test_choice_review_does_not_charge_closed_sibling_on_replay(r):
+    r.start()
+    r.all(r.close())
+    contrary = r.signed_receipt(0, "EFFECT_FINAL", 2)
+    r.replace()
+    r.p = stay("B", 7)
+    close = r.b.close("B", "close-B", allowed)
+    receipts = [r.owner(i).process(r.p, close, 9) for i in range(3)]
+    for item in receipts:
+        r.b.receive("B", item)
+    assert r.b.remaining == 10
+    assert r.b.receive("A", contrary) == "REVIEW"
+    for item in receipts:
+        assert r.broker().receive("B", item) == "REVIEW"
+    assert r.b.status("B", 10)["exposure"] == 0
+    assert r.b.remaining == 2
+
+
+def test_unsigned_remedy_may_not_leave_outbox_after_conflict(r):
+    cmd = r.start()
+    r.send(0, cmd)
+
+    def offline(_):
+        raise RuntimeError("offline")
+
+    r.b.signer = offline
+    with pytest.raises(RuntimeError, match="offline"):
+        r.b.close("A", "refund", allowed, refund=8)
+    receipt = r.signed_receipt(0, "FENCED_UNUSED", 1)
+    assert r.b.receive("A", receipt) == "REVIEW"
+    with pytest.raises(Refused):
+        r.broker().close("A", "refund", allowed, refund=8)
 
 
 @pytest.mark.parametrize("poll", [True, False])

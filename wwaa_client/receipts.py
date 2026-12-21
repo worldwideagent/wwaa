@@ -76,6 +76,37 @@ def export(remote, cid: str, out=None):
     return receipt
 
 
+def verify_citations(result, payload):
+    """Verify edition and source against an already authenticated consultation."""
+    fields = ("specification_version", "specification_revision", "page_urls")
+    if not any(field in payload or field in result for field in fields):
+        # Original WWAP/5.3 answers bound the claim without source metadata.
+        return
+    if any(
+        field not in payload or field not in result or result[field] != payload[field]
+        for field in fields
+    ):
+        raise ValueError("citations differ from the signed consultation")
+    version = payload["specification_version"]
+    revision = payload["specification_revision"]
+    pages = payload["page_urls"]
+    if (
+        not isinstance(version, str)
+        or not re.fullmatch(r"[0-9]+\.[0-9]+", version)
+        or not isinstance(revision, str)
+        or not re.fullmatch("[0-9a-f]{40}", revision)
+        or not isinstance(pages, dict)
+        or set(pages) != {str(page) for page in result["cited_pages"]}
+    ):
+        raise ValueError("invalid specification reference")
+    base = f"https://github.com/worldwideagent/wwaa-spec/blob/{revision}/docs/v{version}/"
+    for number, url in pages.items():
+        if not isinstance(url, str) or not re.fullmatch(
+            re.escape(base) + r"[a-zA-Z0-9_-]+\.md#page-" + re.escape(number), url
+        ):
+            raise ValueError("citation link does not match its page and edition")
+
+
 def receipt_path(client):
     return state_dir() / "receipts" / (client.fingerprint + ".json")
 

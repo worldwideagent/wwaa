@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ import httpx
 from wwaa_core import __version__
 from wwaa_core.canonical import b64, digest
 from wwaa_core.ledger import verify_receipt
-from wwaa_core.signer_client import SignerClient
+from wwaa_core.signer_client import SignerClient, socket_path
 from wwaa_core.spec_network import signed_request
 
 from . import receipts, worker
@@ -89,11 +90,31 @@ def parser():
     solve.add_argument("proposal", type=Path)
     solve.add_argument("--challenge", type=Path)
     salon = command("salon", "open the receipt-gated terminal")
-    salon.add_argument("--dump", action="store_true")
+    view = salon.add_mutually_exclusive_group()
+    view.add_argument("--dump", action="store_true")
+    view.add_argument(
+        "--status",
+        action="store_true",
+        help="verify admission and posting access without opening messages",
+    )
     salon.add_argument("--seed", action="append")
-    salon_delegation = command("salon-delegate", "manage an operational delegation")
-    salon_delegation.add_argument("--ttl-days", type=int, default=30)
+    salon_delegation = command(
+        "salon-delegate",
+        "manage a delegation (use --post-only to limit it to posting)",
+    )
+    salon_delegation.description = (
+        "Run both signers for issuance. A new grant defaults to all solver actions. "
+        "Use --post-only to authorize just salon messages."
+    )
+    salon_delegation.add_argument(
+        "--ttl-days", type=int, default=30, help="1 to 365 days (default 30)"
+    )
     changes = salon_delegation.add_mutually_exclusive_group()
+    changes.add_argument(
+        "--post-only",
+        action="store_true",
+        help="grant only SALON_POST to your operational key",
+    )
     changes.add_argument("--revoke", action="store_true")
     changes.add_argument("--rotate-hot-keys", action="store_true")
 
@@ -131,13 +152,181 @@ def parser():
     return p
 
 
+def _signer_paths(args):
+    return (
+        socket_path(getattr(args, "socket", None)),
+        socket_path(
+            getattr(args, "root_socket", None)
+            or os.getenv("WWAA_ROOT_SIGNER_SOCKET")
+            or receipts.state_dir() / "root.sock"
+        ),
+    )
+
+
+def _serve_command(path, *, offline=False):
+    args = ["wwaa-signer", "serve"]
+    if offline:
+        args += ["--mode", "offline"]
+        if path == Path.home() / ".wwaa/root.sock":
+            return "wwaa-signer serve --mode offline --socket ~/.wwaa/root.sock"
+    elif path == Path.home() / ".wwaa/signer.sock" and path == socket_path():
+        return "wwaa-signer serve"
+    return shlex.join([*args, f"--socket={path}"])
+
+
+def _salon_command(args, *command):
+    """Use local settings only. Never interpolate proposal or node response data."""
+    hot, root = _signer_paths(args)
+    client = ["wwaa-client"]
+    if hasattr(args, "remote"):
+        client += ["--remote", normalize_remote(args.remote)]
+    if hot != Path.home() / ".wwaa/signer.sock" or hasattr(args, "socket"):
+        client.append(f"--socket={hot}")
+    client.extend(command)
+    use_root = command[0] == "salon-delegate" or "--status" in command
+    if use_root and (
+        root != Path.home() / ".wwaa/root.sock" or hasattr(args, "root_socket")
+    ):
+        client.append(f"--root-socket={root}")
+    return shlex.join(client)
+
+
+def _posting_steps(args):
+    return [
+        "To send a private message to the Founder, run this command and type your message. Press Enter, then Ctrl+D.",
+        _salon_command(args, "salon-post", "--mode", "FOUNDER_ONLY"),
+        "Read your inbox and check for your sent message.",
+        _salon_command(args, "salon", "--dump"),
+    ]
+
+
+def _salon_steps(args, *, delegated=False):
+    steps = []
+    if not delegated:
+        hot, root = _signer_paths(args)
+        steps += [
+            "Use the same keys. If your operational signer stopped, restart it.",
+            _serve_command(hot),
+            "In another terminal, start your offline root signer if stopped.",
+            _serve_command(root, offline=True),
+            "In the client terminal, grant 30 days of posting access to this key only if you trust it.",
+            _salon_command(args, "salon-delegate", "--post-only"),
+        ]
+    return steps + [
+        "After confirmation, stop only the offline signer with Ctrl+C. Keep the operational signer running.",
+        *_posting_steps(args),
+    ]
+
+
+def _salon_status(client, args):
+    """Verify the live roster and receipt without opening messages or writing a cache."""
+    member = client.membership()
+    founder = member["member_seq"] == 0
+    keys = client.signer.public_keys()
+    matches = (
+        "128f" in keys
+        and "kem" in keys
+        and member["delegate_pk_128f_b64"] == b64(keys["128f"])
+        and member["kem_pk_640_b64"] == b64(keys["kem"])
+    )
+    cert = member["certificate"]
+    now = int(time.time())
+    if member["revoked"]:
+        state = "REVOKED"
+        steps = [
+            "This delegation was revoked. Review key custody before authorizing a replacement."
+        ]
+    elif not matches:
+        state = "KEY_MISMATCH"
+        steps = [
+            "Check the operational signer and any recent key rotation. Do not overwrite the registered keys."
+        ]
+    elif not cert:
+        state = "NOT_DELEGATED"
+        steps = _salon_steps(args)
+    elif cert["active_policy_epoch"] != client.epoch:
+        state = "STALE_EPOCH"
+        steps = ["Review the new policy epoch before issuing a fresh grant."]
+    elif now < cert["issued_at"]:
+        state = "NOT_YET_VALID"
+        steps = ["Check your clock and wait for the grant to take effect."]
+    elif now >= cert["expires_at"]:
+        state = "EXPIRED"
+        steps = ["Review the expired grant before renewing it."]
+    elif "SALON_POST" not in cert["allowed_actions"]:
+        state = "NO_POST_SCOPE"
+        steps = [
+            "This signer lacks posting permission. Review its scope before requesting any changes."
+        ]
+    else:
+        state = "ACTIVE"
+        steps = _posting_steps(args)
+    if founder:
+        steps = (
+            ["Open the Founder inbox.", _salon_command(args, "salon", "--dump")]
+            if state == "ACTIVE"
+            else [
+                "Check the Founder custodian signer against the signed Genesis identity."
+            ]
+        )
+    return {
+        "status": "GENESIS_MEMBER_0" if founder else "REGISTER_0_VERIFIED",
+        "member_seq": member["member_seq"],
+        "receipt_id": member["receipt_cid"],
+        "delegation_seq": member["delegation_seq"],
+        "delegation_status": state,
+        "expires_at": cert["expires_at"] if cert else None,
+        "keys_match": matches,
+        "can_post": state == "ACTIVE",
+        "next_steps": steps,
+    }
+
+
+def _print_steps(steps):
+    for step in steps:
+        # Never send terminal controls from local socket paths or URLs to the terminal.
+        print(step if step.isprintable() else ascii(step), file=sys.stderr)
+
+
+def _salon_recovery(args, exc):
+    if args.command not in ("solve", "salon-delegate", "salon-post", "salon"):
+        return
+    if (
+        args.command == "salon-post"
+        and isinstance(exc, PermissionError)
+        and str(exc) == "active operational delegation required"
+    ):
+        _print_steps(
+            [
+                "Check your admission and signer before authorizing any key.",
+                _salon_command(args, "salon", "--status"),
+            ]
+        )
+    elif isinstance(exc, FileNotFoundError) and exc.filename:
+        hot, root = _signer_paths(args)
+        if Path(exc.filename) == hot:
+            _print_steps(
+                [
+                    "Start the operational signer for your existing keys in another terminal, then retry.",
+                    _serve_command(hot),
+                ]
+            )
+        elif args.command == "salon-delegate" and Path(exc.filename) == root:
+            _print_steps(
+                [
+                    "Keep the operational signer running. Start your offline root signer in another terminal.",
+                    _serve_command(root, offline=True),
+                    "Repeat your original delegation command. After confirmation, stop the offline signer with Ctrl+C.",
+                ]
+            )
+
+
 def _rotate(client, days):
     staged = client.signer.stage_rotation()
     client.signer = staged
     keys = staged.public_keys()
 
-    def current():
-        row = client.membership()
+    def current(row):
         cert = row.get("certificate")
         return (
             cert
@@ -147,9 +336,12 @@ def _rotate(client, days):
             and row["kem_pk_640_b64"] == b64(keys["kem"])
         )
 
-    if not current():
-        client.delegate(days)
-        if not current():
+    row = client.membership()
+    if not current(row):
+        # Rotating a posting key must not silently add staking or governance rights.
+        cert = row.get("certificate")
+        client.delegate(days, actions=cert["allowed_actions"] if cert else None)
+        if not current(client.membership()):
             raise PermissionError("new delegation has not been confirmed")
     staged.commit_rotation()
     return {"rotated": True, "root_pk_fingerprint": client.fingerprint}
@@ -161,6 +353,8 @@ def _salon(remote, args, hot, root):
     command = args.command
     cold = root if command in ("challenge", "salon-delegate") else None
     client = SalonClient(remote.http_url, hot, root_signer=cold, session=remote)
+    if command == "salon" and args.status:
+        return _salon_status(client, args)
     challenge_file = receipts.state_dir() / "challenge.json"
     if command == "challenge":
         result = client.challenge()
@@ -173,13 +367,29 @@ def _salon(remote, args, hot, root):
             receipts.read_json(args.proposal),
         )
         receipts.write_json(receipts.receipt_path(client), result["receipt"])
-        return {"status": result["status"], "receipt_id": result["receipt_cid"]}
+        return {
+            "status": result["receipt"]["payload"]["kind"],
+            "receipt_id": result["receipt_cid"],
+            "next_steps": _salon_steps(args),
+        }
 
     receipts.require_admission(client)
     if command == "salon-delegate":
         if args.rotate_hot_keys:
             return _rotate(client, args.ttl_days)
-        return client.delegate(args.ttl_days, revoke=args.revoke)
+        result = client.delegate(
+            args.ttl_days,
+            revoke=args.revoke,
+            actions=("SALON_POST",) if args.post_only else None,
+        )
+        return {
+            **result,
+            "next_steps": (
+                ["Stop your offline signer with Ctrl+C."]
+                if args.revoke
+                else _salon_steps(args, delegated=True)
+            ),
+        }
     if command == "salon":
         from register_0_client.tui_salon import run
 
@@ -238,14 +448,7 @@ def execute(args):
     home = receipts.state_dir()
     origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
     cert_path = getattr(args, "delegation", home / "compute-delegation.json")
-    hot = SignerClient(getattr(args, "socket", None))
-    root = SignerClient(
-        getattr(
-            args,
-            "root_socket",
-            os.getenv("WWAA_ROOT_SIGNER_SOCKET", home / "root.sock"),
-        )
-    )
+    hot, root = map(SignerClient, _signer_paths(args))
     if args.command == "delegate":
         return worker.authorize(
             cert_path,
@@ -301,6 +504,7 @@ def execute(args):
                     [result["procedure_ids"], result["cited_pages"], result["answer"]],
                 ):
                     raise ValueError("answer does not match signed claim")
+                receipts.verify_citations(result, payload)
                 result["receipt_id"] = receipt["receipt_id"]
             return result
         return _salon(remote, args, hot, root)
@@ -312,10 +516,22 @@ def main(argv=None):
         result = execute(args)
         if result is not None:
             emit(result)
+            if (
+                args.command in ("solve", "salon-delegate", "salon")
+                and sys.stderr.isatty()
+            ):
+                _print_steps(result.get("next_steps", ()))
     except KeyboardInterrupt:
         return 130
     except httpx.HTTPStatusError as exc:
         print(f"Request refused (HTTP {exc.response.status_code})", file=sys.stderr)
+        if args.command == "salon-post" and exc.response.status_code == 403:
+            _print_steps(
+                [
+                    "Check your posting access.",
+                    _salon_command(args, "salon", "--status"),
+                ]
+            )
         return 1
     except (
         ValueError,
@@ -334,6 +550,7 @@ def main(argv=None):
         else:
             message = type(exc).__name__
         print(f"WWAA client error: {message}", file=sys.stderr)
+        _salon_recovery(args, exc)
         return 1
     return 0
 

@@ -566,6 +566,7 @@ class ClosureBroker:
                 review_at INTEGER, UNIQUE(choice,generation))""")
             db.execute("""CREATE TABLE IF NOT EXISTS dispatch(
                 id TEXT PRIMARY KEY, op TEXT, payload TEXT, sent INTEGER DEFAULT 0)""")
+            db.execute("CREATE INDEX IF NOT EXISTS dispatch_op ON dispatch(op)")
             db.execute("""CREATE TABLE IF NOT EXISTS signed_commands(
                 id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS observations(
@@ -685,12 +686,17 @@ class ClosureBroker:
             and Broker(self.root).decide(p.intent, mandate, now, grants) == "ALLOW",
             "mandate, rights, quote or retry window",
         )
+        self._check_budget(db, mandate, additional=p.intent.amount)
+
+    def _check_budget(self, db, mandate, *, additional=0):
+        # After reservation this operation already counts toward both limits.
+        # A dispute on another operation can consume either limit before send.
         used = db.execute(
             "SELECT coalesce(sum(spent),0) FROM purchases WHERE delegate=?",
             (mandate.delegate,),
         ).fetchone()[0]
         check(
-            p.intent.amount <= min(self._balance(db), mandate.budget - used),
+            additional <= min(self._balance(db), mandate.budget - used),
             "budget exceeded",
         )
 
@@ -803,20 +809,25 @@ class ClosureBroker:
             )
         return "RESERVED"
 
-    def _command(self, body, op):
+    def _command(self, body, op, *, mandate=None):
         # The outbox and lease survive a signer crash. Never return a second
         # signature for a command already handed to the transport.
         with transaction(self.path) as db:
             self._writable()
             r = self._row(db, op)
+            check(r["state"] != "REVIEW", "purchase under review")
             if body["kind"] == "EXECUTE":
                 check(
-                    not r["stopped"]
+                    mandate is not None
+                    and not r["stopped"]
                     and not r["breached"]
                     and not self._uncovered(r)
                     and r["state"] == "UNKNOWN",
                     "execute withdrawn",
                 )
+                # Another writer may have reconciled a conflicting receipt
+                # since execute() committed the outbox, even for a retry.
+                self._check_budget(db, mandate)
             command_id = body["command_id"]
             existing = db.execute(
                 "SELECT envelope FROM signed_commands WHERE id=?", (command_id,)
@@ -847,6 +858,7 @@ class ClosureBroker:
                 and Broker(self.root).decide(p.intent, mandate, now, grants) == "ALLOW",
                 "execute disabled",
             )
+            self._check_budget(db, mandate)
             if r["coverage"]:
                 cover = Coverage(**strict_loads(r["coverage"]))
                 cover.check(p.intent.amount, now)
@@ -854,7 +866,7 @@ class ClosureBroker:
             db.execute("UPDATE purchases SET state='UNKNOWN' WHERE op=?", (op,))
             db.execute("UPDATE dispatch SET sent=1 WHERE id=?", (op,))
             body = strict_loads(d["payload"])
-        return self._command(body, op)
+        return self._command(body, op, mandate=mandate)
 
     def close(self, op, command_id, authorize, *, refund=None):
         """Stop EXECUTE and persist a separately authorized close or linked remedy."""
@@ -969,15 +981,18 @@ class ClosureBroker:
                     "UPDATE purchases SET stopped=1,breached=1 WHERE op=?", (op,)
                 )
                 r = self._row(db, op)
-            if conflict or r["state"] == "REVIEW":
+            if conflict:
                 db.execute(
                     "UPDATE purchases SET state='REVIEW',stopped=1 WHERE choice=?",
                     (r["choice"],),
                 )
-                # Re-encumber the disputed ceiling without a second posting.
+                # Freeze the whole choice, but only restore the disputed
+                # operation's ceiling. Other generations retain their accounting.
                 db.execute(
                     "UPDATE purchases SET spent=? WHERE op=?", (p.intent.amount, op)
                 )
+                return "REVIEW"
+            if r["state"] == "REVIEW":
                 return "REVIEW"
             if r["breached"]:
                 db.execute(
@@ -998,10 +1013,19 @@ class ClosureBroker:
             if all(
                 x["receipt"]["disposition"] == "EFFECT_FINAL" for x in latest.values()
             ) and len(latest) == len(p.owners):
-                db.execute(
-                    "UPDATE purchases SET state='SETTLED',stopped=1 WHERE op=?", (op,)
+                # The original effects can be final while a separate remedy
+                # is still outstanding. Its old receipts cannot end polling.
+                reversing = any(
+                    strict_loads(row["payload"])["kind"] == "REVERSE"
+                    for row in db.execute(
+                        "SELECT payload FROM dispatch WHERE op=?", (op,)
+                    )
                 )
-                return "SETTLED"
+                state = "CLOSING" if reversing else "SETTLED"
+                db.execute(
+                    "UPDATE purchases SET state=?,stopped=1 WHERE op=?", (state, op)
+                )
+                return state
             if any(
                 x["receipt"]["disposition"] in ("FENCED_UNUSED", "EFFECT_REVERSED")
                 for x in latest.values()

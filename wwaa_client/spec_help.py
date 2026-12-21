@@ -1,52 +1,45 @@
 """Offline v5.6 reading guide. No network, signer, worker, or billing calls."""
 
 import re
+import sysconfig
+from pathlib import Path
 
-SOURCE = (
-    "https://github.com/worldwideagent/wwaa-spec/blob/"
-    "af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/"
-)
+from wwaa_core.spec_guide import CLOSURE_CHAPTER, EDITION, SOURCE, lookup
+
+
+def _closure_row(code: str) -> tuple[list[int], str]:
+    """Use the actual table row from the checked-out or wheel-installed guide."""
+    relative = Path("spec") / f"v{EDITION}" / "10-commerce-closure.md"
+    for base in (
+        Path(__file__).resolve().parents[1],
+        Path(sysconfig.get_path("data")) / "share/wwaa-sdk",
+    ):
+        path = base / relative
+        if not path.is_file():
+            continue
+        page = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            heading = re.match(r"^### \[PDF page (\d+)]", line)
+            if heading:
+                page = int(heading[1])
+            elif page and line.startswith(f"| {code} /"):
+                return [page], line.strip("| ")
+        break
+    return [], f"No entry for {code} in the available Chapter 40 tables."
 
 
 def reading_guide(question: str) -> dict:
     words = set(re.findall(r"[a-z0-9]+", question.lower()))
-    if (
-        words.intersection(
-            {
-                "ack",
-                "acknowledgement",
-                "acknowledgment",
-                "booking",
-                "rebook",
-                "replacement",
-                "successor",
-                "close",
-                "closure",
-                "fence",
-                "cancel",
-                "cancellation",
-                "withdrawal",
-                "retry",
-                "timeout",
-                "expiry",
-            }
-        )
-        or {"not", "found"} <= words
-    ):
-        chapter = "40-commerce-closure-and-replacement.md"
-        pages = [724, 728, 731, 732, 733, 735, 736, 738, 742]
-        answer = (
-            "Keep UNKNOWN exposure reserved. Use read-only STATUS on the original "
-            "operation. A signed NOT_FOUND or quote expiry cannot close it. Retry "
-            "EXECUTE only for the same authorized action while the provider's "
-            "idempotency guarantee holds. On withdrawal, stop execution retries "
-            "and authorize CLOSE separately. WWAP-COMMERCE-CLOSE/1.0 requires "
-            "durable decisions covering order, capacity, delegated effects and "
-            "payment. Preserve unresolved amounts and apply each posting once. "
-            "Admit at most one successor per exclusive slice and generation after "
-            "closure, remaining need, authority and funding checks. If an owner "
-            "is silent, keep the uncertainty visible and request review."
-        )
+    code = re.search(
+        r"\b(?:CLS-(?:T\d\d|\d{3})|CORE-(?:9[5-9]|100)|DEC-(?:21[5-9]|22[0-6]))\b",
+        question,
+        re.IGNORECASE,
+    )
+    if code:
+        chapter = CLOSURE_CHAPTER
+        pages, answer = _closure_row(code[0].upper())
+    elif guide := lookup(question):
+        chapter, pages, answer = guide.chapter, list(guide.pages), guide.answer
     elif words.intersection({"spine", "memory", "episode", "episodes", "promotion"}):
         chapter = "02-memory-and-provenance.md"
         pages = [100, 101, 102]
@@ -66,12 +59,13 @@ def reading_guide(question: str) -> dict:
         chapter = "README.md"
         pages = []
         answer = (
-            "This offline guide covers commerce closure, SPINE memory and "
-            "protected VOUCH holds. See the v5.6 directory for other topics."
+            "This offline guide covers v5.6 changes, WWAP, commerce closure, "
+            "SPINE memory and protected VOUCH holds. See the v5.6 directory "
+            "for other topics."
         )
     return {
         "mode": "OFFLINE_GUIDE",
-        "edition": "5.6",
+        "edition": EDITION,
         "answer": answer,
         "cited_pages": pages,
         "source": SOURCE + chapter,

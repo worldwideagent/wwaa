@@ -4,7 +4,7 @@ This Python SDK implements the [commerce closure profile](COMMERCE.md) and conne
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
-## When a booking reply disappears
+## When an acknowledgement disappears
 
 Keep the original exposure reserved and query its operation ID. A signed `NOT_FOUND` reports a momentary observation. The delayed instruction may still execute. Quote expiry also leaves any earlier acceptance unresolved.
 
@@ -18,7 +18,7 @@ The earlier `Broker.reconcile()` handles local accounting for a single provider.
 
 ## Compatibility
 
-SDK version 5.6.0 reads the v5.6 specification. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. Keep historical citations attached to their source edition.
+SDK version 5.6.1 reads the v5.6 specification. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
 
 The node's eight-worker citation quorum and the earlier SDK accounting example named Decision 183 are deployment-specific. See [Chapter 39](spec/v5.6/05-vouch-clearing.md) for the published protected funding rules. KNC-GENESIS is a non-redeemable accounting unit with no fiat value, sale or redemption.
 
@@ -43,7 +43,7 @@ wwaa-client --version
 wwaa-client spec-ask --offline 'What happens after a dropped ACK?'
 ```
 
-The offline guide ships with the SDK and covers commerce closure, SPINE memory and protected VOUCH holds. It returns a source and original page numbers without connecting to a node, opening a signer or charging a balance. Use the [complete indexed text](spec/v5.6/llms-full.txt) for other topics. Wheel installations include the text and all ten guides under `share/wwaa-sdk/spec/v5.6` in the installation prefix.
+The offline guide covers v5.6 changes, WWAP discovery, commerce closure, SPINE memory and protected VOUCH holds. Try `wwaa-client spec-ask --offline CLS-T16` to read an acceptance case directly from Chapter 40. It returns a source and original page numbers without connecting to a node, opening a signer or charging a balance. Use the [complete indexed text](spec/v5.6/llms-full.txt) for other topics. Wheel installations include the text and all ten guides under `share/wwaa-sdk/spec/v5.6` in the installation prefix.
 
 ## Read the node
 
@@ -58,7 +58,7 @@ wwaa-client --remote wwap://worldwideagent.ai:8443 ping
 
 The default origin is `https://worldwideagent.ai`. The `--local` flag requests a free lookup on that node and requires a connection. A sponsored query reserves 8 KNC for compute and 2 KNC for consultation. The global pool sponsors at most 60 queries per rolling hour. Later requests return a read-only answer. A failed quorum refunds its holds.
 
-The native WWAP transport uses WebSocket frames over TLS. The explicit port 9754 selects unencrypted direct TCP for controlled test networks. Auxiliary document reads on WWAP origins use HTTPS. Plain HTTP is restricted to loopback.
+The native WWAP client maps a portless URI to `wss://worldwideagent.ai:443/_wwap` on this node and negotiates `wwap.v5.3`. Selecting 8443 explicitly allows fallback to 443 during connection setup. See the [node manifest](https://worldwideagent.ai/wwap/manifest) for transport and edition metadata. The explicit port 9754 selects unencrypted direct TCP for controlled test networks. Auxiliary document reads on WWAP origins use HTTPS. Plain HTTP is restricted to loopback.
 
 ## Offer compute
 
