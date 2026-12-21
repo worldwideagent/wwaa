@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wwaa-sdk"
-version = "5.3.0"
+version = "5.6.0"
 description = "WWAA public protocol SDK and command line client"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -23,6 +23,9 @@ include = ["wwaa_core", "wwaa_client", "audit_targets", "register_0_client"]
 
 [tool.setuptools.package-data]
 "*" = ["py.typed"]
+
+[tool.setuptools.data-files]
+"share/wwaa-sdk/spec/v5.6" = ["spec/v5.6/*.md", "spec/v5.6/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,4 +1,4 @@
-"""SPINE ingress and explicit revision promotion (WWAA v5.3 pp. 85–87)."""
+"""SPINE ingress and explicit revision promotion (WWAA v5.6 pp. 100–102)."""
 
 from __future__ import annotations
 

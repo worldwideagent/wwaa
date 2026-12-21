@@ -188,7 +188,7 @@ class Procedure(Record):
     author_delegate_pk_128f_b64: B64
     title: Short
     section_ref: Short
-    cited_pages: list[Annotated[int, Field(ge=1, le=647)]] = Field(
+    cited_pages: list[Annotated[int, Field(ge=1, le=748)]] = Field(
         min_length=1, max_length=64
     )
     keywords: list[Short] = Field(min_length=1, max_length=64)

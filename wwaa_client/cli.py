@@ -1,4 +1,4 @@
-"""WWAA v5.3 command line. Private operations are delegated over Unix sockets."""
+"""WWAA command line. Private operations are delegated over Unix sockets."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from wwaa_core import __version__
 from wwaa_core.canonical import b64, digest
 from wwaa_core.ledger import verify_receipt
 from wwaa_core.signer_client import SignerClient
@@ -50,6 +51,7 @@ def _common(parser):
 
 def parser():
     p = argparse.ArgumentParser(prog="wwaa-client")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     _common(p)
     commands = p.add_subparsers(dest="command", required=True)
 
@@ -65,6 +67,9 @@ def parser():
     modes.add_argument("--funded", action="store_true")
     modes.add_argument(
         "--local", action="store_true", help="use the node's zero-cost lookup"
+    )
+    modes.add_argument(
+        "--offline", action="store_true", help="open the bundled v5.6 reading guide"
     )
     grant = command("delegate", "issue a compute credential with the offline signer")
     grant.add_argument(
@@ -226,6 +231,10 @@ def _salon(remote, args, hot, root):
 
 
 def execute(args):
+    if args.command == "spec-ask" and args.offline:
+        from .spec_help import reading_guide
+
+        return reading_guide(" ".join(args.question))
     home = receipts.state_dir()
     origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
     cert_path = getattr(args, "delegation", home / "compute-delegation.json")

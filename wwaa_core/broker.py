@@ -114,7 +114,10 @@ class Broker:
             return op["status"]
 
     def reconcile(self, operation_id, evidence, signature, verify_provider):
-        """Use a trusted provider verifier, never a claimed 'signed' Boolean."""
+        """Legacy single-provider results only. Use commerce.ClosureBroker
+        for exclusive purchases with independently controlled effects.
+        This result cannot serve as evidence of multi-owner closure.
+        """
         with self._lock:
             op = self._operations[operation_id]
             if op["status"] not in {"reserved", "unknown"}:

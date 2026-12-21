@@ -33,7 +33,7 @@ def _rank(messages, seeds):
 
 
 class Workshop(App):
-    TITLE = "WWAA v5.3  /  Workshop Terminal"
+    TITLE = "WWAA v5.6  /  Workshop Terminal"
     CSS = """
         Screen, Header, Footer, RichLog { background: #101010; color: #eeeeee; }
         RichLog { padding: 1 2; scrollbar-color: #aaaaaa; }

@@ -1,0 +1,58 @@
+# A replacement booking after a lost acknowledgement
+
+The WWAA 5.6 SDK includes a reference implementation of [WWAP-COMMERCE-CLOSE/1.0](spec/v5.6/10-commerce-closure.md). It covers a **single exclusive purchase slice**, priced in one asset, using separate durable SQLite journals for the broker and participating owners. It runs locally. Enabling this module changes no existing payment rail.
+
+A guest with 10 units reserves 8 at host A. The connection drops. The order, inventory and payment owners report no matching entry. The guest still has **2 available**, even after the quote deadline. The original request may be travelling or an effect may have committed just before expiry.
+
+| Later evidence for A | Remaining budget | May the guest choose host B? |
+| --- | --- | --- |
+| The order owner refuses future execution. The payment owner is silent. | 2 | No. Ask for payment status and keep the hold. |
+| Every required owner seals its child list and durably fences the unused instruction. | 10 | Yes, after fresh admission. Reserving 7 leaves 3. |
+| A confirmed the stay. All owners report final effects. | 2 | No. Any cancellation requires an actual remedy. |
+| A charged 8. Its authorized reversal refunds 6 and retains 2. All other effects close. | 8 under a net limit, 2 under a gross limit | A 7-unit replacement fits only the net policy. |
+| A later produces credible evidence inconsistent with its fence. | The disputed ceiling is reserved again. | Suspend automation for that choice and review both records. No new charge is posted. |
+
+## Wire up the local authority
+
+Use [the module](wwaa_core/commerce.py) with [these executable examples](tests/test_commerce.py). Keep every client of a given budget on one authoritative journal. Retain the old `Broker` for its original single-provider accounting. Do not give both brokers the same spendable allocation.
+
+1. Build a `Purchase` with the principal, exact `Intent`, quote digest, acceptance and retry deadlines, asset, slice and an immutable tuple of `Owner` records. The amount is the all-in mandate ceiling in integer units. Include every execution alias and child that can create an effect. Use one payment owner and at least one order and inventory owner. Additional predeclared dependencies use `OTHER`. Reuse a stable owner key across alternate routes to the same effect.
+2. Create `ClosureBroker(path, root, signer, verify, writer)`. The signer receives domain-separated canonical bytes and returns a signature string. The verifier receives the expected issuer, bytes and signature. It must enforce the pinned issuer's authority and allowed suite. Hold the writer lease through each transaction. Select a private choice ID identifying the underlying need across hosts. Scope slices only when the terms permit independent replacement.
+3. Call `reserve(plan, choice, mandate, now, review_at=...)` before dispatch. Only a fresh reservation enables a first send. `execute(op, mandate, now)` persists possible delivery and the signed instruction before handing it to transport. A lost reply leaves `UNKNOWN`. A deliberate execution retry uses `retry=True` under continuing authorization and the original operation. Querying status never calls execute.
+4. Each `OwnerJournal` verifies the command and serializes it against its slot. Put local room or ledger updates in the optional `apply(db, purchase, kind, refund)` hook on the **same SQLite connection**. The hook must check local eligibility and remedy terms, roll back by raising on failure, and never contact a remote provider inside the transaction. Without a hook the journal models only the owner's decision. Protect status reads at the transport boundary. No caller may submit receipts as commands.
+5. On withdrawal call `close(op, close_id, authorize)`. The callback checks independent authority for this action. Deliver the signed command to all owners. A prior booking remains an effect. A separately authorized `close(op, remedy_id, authorize, refund=6)` requests reversal of an existing effect. A payment refund must match that command. Lost responses are recoverable through owner status and replay of the same command ID.
+6. Pass each complete package to `receive(op, package)`. Each package carries a signed receipt and the evidence committed by it. The broker independently checks identities, scope, action, owner manifest, epochs, child bindings, evidence and version history. It records at most one budget adjustment. Check `status(op, now)` for per-owner observations, missing evidence, next poll, exposure, review route and coverage. Route overdue cases to the named reviewer. Timers grant no release.
+7. To reserve B, reuse the same choice and slice and pass `predecessor=A.op`, its exact `generation`, and `remaining_need=confirm_still_needed`. The callback receives both plans. Check continued capability of every adapter in that decision. The transaction rechecks A's closure, B's mandate and budget, advances the generation and creates B's outbox entry. Two clients cannot both commit the same generation, even for a free stay.
+
+### Operational boundaries
+
+- **Signing.** For this native evidence format use UTF-8 canonical JSON without the signature. Prefix receipts with the ASCII profile name and one zero byte. For commands append `/COMMAND` before the zero byte. Use the SDK signer or another accepted signer through callbacks. Test keys are disposable. The [public schema](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/conformance/receipts/receipt.schema.json) checks shape. A different adapter's evidence requires its own verifier.
+- **Durability.** Use real filesystem paths and protect the databases, sidecars and backups. The implementation retains barriers indefinitely. A lease service independent of restorable storage must reject old writers and reconcile every outstanding delegation before a replica resumes. Dynamic, unplanned children force review. Support for distributed lease issuance, external queues, issuer transitions and real rail finality must come from the deployment.
+- **Funding.** Default examples use fixed test units. For indexed balances supply both a trusted `verify_funding(purchase, coverage)` and a monotone `funding_clock()` returning a timestamp and Q64.64 index. Use the same seconds scale for recovery deadlines. Lock real lots externally before admission. The broker checks the declared principal and lien floors, tracks lot exclusivity within its journal and preserves the unused credit supplied by the adapter. Schedule `check_horizon` even during outages. Late evidence also triggers a check. A breach blocks release pending supervised repair. No account mints credits, extends a guarantee or moves external funds here.
+- **Portability.** Keep encrypted `export` bundles and keys separate. A new client uses `resume` with the current authority. Invalid or stale snapshots leave that importer read-only. This checks a handoff against a current journal. Restoring a lost authority, rotating credentials and moving funds to another jurisdiction require their own procedures.
+- **Downgrade.** If an owner cannot enforce durable refusal or verify its role, retain original operations and continue status checks. Disable automated substitution for that path. A signed absence, a timeout and a bare provider rejection do not collectively supply a closure certificate.
+
+## Acceptance coverage
+
+Run `python -m pytest -v tests/test_commerce.py` after installing the SDK test dependencies. The test names match [Chapter 40, pages 744–745](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/40-commerce-closure-and-replacement.md#page-744).
+
+| ID | What the local test exercises |
+| --- | --- |
+| CLS-T01 | Delay a first delivery past a signed pending report and an enforced close. |
+| CLS-T02 | Recover an effect committed before expiry despite a late reply. |
+| CLS-T03 | Exercise both serialization orders and failures on both sides of commit. |
+| CLS-T04 | Separate lookup, authorized retry and already-issued work after withdrawal. |
+| CLS-T05 | Refuse a changed listing on a scoped key and deny late execution retry. |
+| CLS-T06 | Withhold inventory, a child and a payment alias. Detect unexpected delegation. |
+| CLS-T07 | Deny a stale writer, restore the current barrier and process an offline request. |
+| CLS-T08 | Restart after lost closure replies and apply one release. |
+| CLS-T09 | Race capture and void in both orders against one payment identity. |
+| CLS-T10 | Reorder and duplicate the 8/6/2 remedy under gross and net limits. |
+| CLS-T11 | Compete across two broker clients, including zero price, loss of writer and lost need. |
+| CLS-T12 | Change scoped bindings and reject unsupported issuers and signatures. |
+| CLS-T13 | Fail closed on damaged and stale transfers before a current handoff. |
+| CLS-T14 | Retain conflicting signed evidence and suspend the affected choice. |
+| CLS-T15 | Preserve indexed claims, exclusive lien and unused credit with and without a prior poll. |
+| CLS-T16 | Keep a silent owner's exposure visible, route to review and schedule another check. |
+
+These cases exercise the local state machine. Repeat them against each integrated owner, its durable store, actual dispatch paths, funding source and failover service before enabling automatic replacement for that deployment.
