@@ -20,7 +20,6 @@ from wwaa_core.signer_client import SignerClient, socket_path
 from wwaa_core.spec_network import (
     COST,
     funded_job_id,
-    funding_commitment,
     signed_request,
 )
 
@@ -94,6 +93,10 @@ def parser():
     receipt.add_argument("operation", choices=("export",))
     receipt.add_argument("cid")
     receipt.add_argument("--out", type=Path)
+    receipt.add_argument(
+        "--expect-block",
+        help="require the containing block hash from an independent checkpoint",
+    )
     ch = command("challenge", "request a signed challenge")
     ch.add_argument("--out", type=Path)
     solve = command("solve", "submit a local proposal")
@@ -464,26 +467,8 @@ def _funded_status(remote, home, job_id):
     if not receipt:
         # An interruption may leave no receipt. Keep this observation provisional.
         return {"job_id": job_id, "status": "UNCONFIRMED", "verified": False}
-    receipts.verify_portable(remote, receipt, expected_genesis_id=record["genesis_id"])
-    payload = receipt["payload"]
-    expected = {
-        "SETTLED": ("VERIFIED", "CALLER_FUNDED", record["cost_micro_knc"]),
-        "REFUNDED": ("INDETERMINATE", "QUORUM_FAILED_REFUNDED", 0),
-    }
     status = result["status"]
-    if (
-        receipt["kind"] != "SPEC_CONSULTATION"
-        or payload["job_id"] != job_id
-        or payload["funding_commitment"]
-        != funding_commitment(job_id, record["funding_authority_cid"])
-        or expected.get(status)
-        != (
-            payload["decision"],
-            payload["settlement_mode"],
-            payload["charged_micro_knc"],
-        )
-    ):
-        raise ValueError("unrelated consultation receipt")
+    receipts.verify_funded(remote, receipt, record, status)
     return {
         "job_id": job_id,
         "status": status,
@@ -523,7 +508,9 @@ def execute(args):
         if args.command == "ping":
             return remote.call("/api/ping")
         if args.command == "receipts":
-            return receipts.export(remote, args.cid, args.out)
+            return receipts.export(
+                remote, args.cid, args.out, expected_block_hash=args.expect_block
+            )
         if args.command == "spec-ask":
             data: dict = {"q": " ".join(args.question)}
             if args.local:
@@ -532,16 +519,16 @@ def execute(args):
                 cert = worker.credentials(cert_path, hot, origin)
                 data = signed_request(cert, hot, "fund", data)
                 job_id = funded_job_id(data["request"])
-                authority = data["request"]["delegation_cid"]
+                record = {
+                    "job_id": job_id,
+                    "funding_authority_cid": data["request"]["delegation_cid"],
+                    "origin": origin,
+                    "genesis_id": cert["claims"]["audience"]["genesis_id"],
+                    "cost_micro_knc": COST,
+                }
                 receipts.write_json(
                     home / "funded" / (job_id + ".json"),
-                    {
-                        "job_id": job_id,
-                        "funding_authority_cid": authority,
-                        "origin": origin,
-                        "genesis_id": cert["claims"]["audience"]["genesis_id"],
-                        "cost_micro_knc": COST,
-                    },
+                    record,
                 )
                 print(
                     f"Funded consultation handle {job_id}", file=sys.stderr, flush=True
@@ -558,24 +545,12 @@ def execute(args):
                 raise ValueError("missing consultation receipt")
             if receipt:
                 if args.funded:
-                    receipts.verify_portable(
-                        remote,
-                        receipt,
-                        expected_genesis_id=cert["claims"]["audience"]["genesis_id"],
-                    )
+                    receipts.verify_funded(remote, receipt, record, "SETTLED")
                 else:
                     receipts.verify_portable(remote, receipt)
                 payload = receipt["payload"]
                 if args.local:
                     raise ValueError("unexpected settlement for a local lookup")
-                if args.funded and (
-                    payload["job_id"] != job_id
-                    or payload["funding_commitment"]
-                    != funding_commitment(job_id, authority)
-                    or payload["charged_micro_knc"] != COST
-                    or payload["settlement_mode"] != "CALLER_FUNDED"
-                ):
-                    raise ValueError("different funded consultation or price")
                 signed_fields = (
                     "job_id",
                     "decision",
@@ -586,7 +561,8 @@ def execute(args):
                     "committee_mode",
                 )
                 if receipt["kind"] != "SPEC_CONSULTATION" or any(
-                    payload[k] != result[k] for k in signed_fields
+                    type(payload[k]) is not type(result[k]) or payload[k] != result[k]
+                    for k in signed_fields
                 ):
                     raise ValueError("invalid answer receipt")
                 if result.get("claim_cid") != digest(

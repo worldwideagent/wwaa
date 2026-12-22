@@ -14,7 +14,7 @@ import pytest
 from commerce_schedule import World, rows
 from test_protocol_invariants import TestSigner
 
-from wwaa_client import receipts, worker
+from wwaa_client import cli, receipts, worker
 from wwaa_client.remote import Remote
 from wwaa_core import crypto, identity, spec_network
 from wwaa_core.active_state import WorkerLease
@@ -250,9 +250,16 @@ def test_cmp_exit_001_public_export_preserves_only_the_authorized_view(site, tmp
     path = tmp_path / "copy.json"
     route = "/api/receipts/" + cid
     with Remote(ORIGIN) as remote:
-        receipts.export(remote, cid, path)
+        summary = receipts.export(remote, cid, path)
         redacted = path.read_bytes()
         assert b"resident" not in redacted and b'"salt"' not in redacted
+        assert summary["scope"] == "signed_block_inclusion"
+        assert summary["payload_disclosed"] is False
+        assert summary["block_hash"] == opening["block_hash"]
+        assert not summary["checkpoint_matched"]
+        with pytest.raises(ValueError, match="checkpoint"):
+            receipts.export(remote, cid, path, expected_block_hash="0" * 64)
+        assert path.read_bytes() == redacted
         site.offline.add(route)
         with pytest.raises(httpx.HTTPStatusError):
             receipts.export(remote, cid, path)
@@ -263,9 +270,55 @@ def test_cmp_exit_001_public_export_preserves_only_the_authorized_view(site, tmp
             receipts.export(remote, cid, path)
         assert path.read_bytes() == redacted
         site.responses.clear()
-        receipts.export(remote, cid, path)
+        summary = receipts.export(
+            remote, cid, path, expected_block_hash=opening["block_hash"]
+        )
+        assert summary["checkpoint_matched"]
         assert path.read_bytes() == redacted
         assert receipts.read_json(path) == site.ledger.receipt(cid)
+
+
+def test_signed_consultation_distinguishes_refund_from_observation(site, tmp_path):
+    job = "1" * 64
+    authority = "2" * 64
+    route = "/api/compute/results/" + job
+    record = {
+        "job_id": job,
+        "funding_authority_cid": authority,
+        "origin": ORIGIN,
+        "genesis_id": site.genesis["genesis_id"],
+        "cost_micro_knc": spec_network.COST,
+    }
+    receipts.write_json(tmp_path / "funded" / (job + ".json"), record)
+    refund = {
+        "job_id": job,
+        "funding_commitment": spec_network.funding_commitment(job, authority),
+        "decision": "INDETERMINATE",
+        "settlement_mode": "QUORUM_FAILED_REFUNDED",
+        "charged_micro_knc": 0,
+    }
+    with Remote(ORIGIN) as remote:
+        site.responses[route] = {"status": "REFUNDED", "receipt": None}
+        assert cli._funded_status(remote, tmp_path, job)["status"] == "UNCONFIRMED"
+        for bad in [
+            dict(refund, charged_micro_knc=False),
+            dict(refund, job_id="3" * 64),
+            dict(refund, funding_commitment="4" * 64),
+            dict(refund, decision="VERIFIED"),
+        ]:
+            site.responses[route] = {"status": "REFUNDED", "receipt": append(site, bad)}
+            with pytest.raises(ValueError, match="unrelated consultation"):
+                cli._funded_status(remote, tmp_path, job)
+        receipt = append(site, refund)
+        site.responses[route] = {"status": "REFUNDED", "receipt": receipt}
+        assert cli._funded_status(remote, tmp_path, job) == {
+            "job_id": job,
+            "status": "REFUNDED",
+            "receipt_id": receipt["receipt_id"],
+            "verified": True,
+        }
+        with pytest.raises(ValueError, match="unrelated consultation"):
+            receipts.verify_funded(remote, receipt, record, "SETTLED")
 
 
 def test_cmp_compute_001_reassigned_unit_requires_own_commitment_and_payout(

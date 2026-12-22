@@ -98,11 +98,28 @@ Persist the lookup handle before transmission. The SDK syncs the file and its di
 
 ## Cross-authority checks
 
-[Six local histories](tests/test_cross_authority.py) exercise a changed endpoint, reassignment,
-a public evidence export, offline reconciliation, device rotation and checkpoint migration.
+[Local histories](tests/test_cross_authority.py) exercise a changed endpoint, reassignment,
+a public evidence export, refund evidence, offline reconciliation, device rotation and checkpoint migration.
 The worker binds the consultation receipt to the selected network and operation.
 The public exporter withholds private openings even if their historical inclusion verifies.
 
 [Local economic checks](ECONOMIC-COMPOSITION.md) cover prepared debt, indexed funding
 and observer scoring. One book can serialize a claim while other participants remain unknown.
 These tests do not establish remote delivery, remote fencing or independent settlement.
+
+## What an exported receipt proves
+
+Use `wwaa-client receipts export CID --out receipt.json` for a local verification
+summary and the original signed public view. `scope=signed_block_inclusion`
+means that the receipt was verified against one signed block. A redacted
+commitment keeps `payload_disclosed` false. Supply `--expect-block HASH` with
+the containing block hash obtained independently to require an exact match
+before writing. The check covers that block only. Neither a matching hash nor
+a signed observation establishes a complete history, current permission,
+unseen activity, or the finality of an external effect.
+
+A funded response and a later lookup use the same job, funding commitment,
+decision and integer charge checks. Without an authenticated outcome,
+retain the handle and use `wwaa-client consultation-status JOB_ID`.
+An unsigned refund status leaves the result unconfirmed. Do not issue a new
+funded request to discover what happened to the original.

@@ -10,6 +10,7 @@ from pathlib import Path
 from wwaa_core.canonical import canonical_bytes, strict_loads
 from wwaa_core.identity import verify_genesis
 from wwaa_core.ledger import verify_receipt
+from wwaa_core.spec_network import funding_commitment
 
 
 def state_dir() -> Path:
@@ -93,22 +94,66 @@ def verify_portable(remote, receipt: dict, *, expected_genesis_id=None) -> None:
         raise ValueError("receipt verification failed")
 
 
-def export(remote, cid: str, out=None):
+def export(remote, cid: str, out=None, *, expected_block_hash: str | None = None):
     """Export a public receipt or its redacted checkpoint, never a private opening."""
     if not re.fullmatch("[0-9a-f]{64}", cid):
         raise ValueError("invalid receipt CID")
+    if expected_block_hash is not None and not re.fullmatch(
+        "[0-9a-f]{64}", expected_block_hash
+    ):
+        raise ValueError("invalid block checkpoint")
     receipt = remote.call("/api/receipts/" + cid)
     if not isinstance(receipt, dict) or receipt.get("receipt_id") != cid:
         raise ValueError("unexpected receipt ID")
     verify_portable(remote, receipt)
+    if expected_block_hash is not None and receipt["block_hash"] != expected_block_hash:
+        raise ValueError("receipt differs from the supplied block checkpoint")
     # Inclusion and historical validity do not grant disclosure rights.
     # This public path has no recipient-specific private export mandate.
     if not receipt["public"] and ("payload" in receipt or "salt" in receipt):
         raise PermissionError("restricted opening requires separate export authority")
     if out:
         write_json(out, receipt)
-        return {"receipt_id": cid, "verified": True, "path": str(out)}
+        # Local result metadata only. Leave the signed receipt byte-for-byte
+        # canonical, without adding observer claims to the issuer's statement.
+        return {
+            "receipt_id": cid,
+            "verified": True,
+            "scope": "signed_block_inclusion",
+            "block_hash": receipt["block_hash"],
+            "checkpoint_matched": expected_block_hash is not None,
+            "payload_disclosed": "payload" in receipt,
+            "path": str(out),
+        }
     return receipt
+
+
+def verify_funded(remote, receipt, record, status):
+    """Verify the same authority, job and exact charge at delivery and recovery."""
+    verify_portable(remote, receipt, expected_genesis_id=record["genesis_id"])
+    expected = {
+        "SETTLED": ("VERIFIED", "CALLER_FUNDED", record["cost_micro_knc"]),
+        "REFUNDED": ("INDETERMINATE", "QUORUM_FAILED_REFUNDED", 0),
+    }
+    payload = receipt.get("payload")
+    job = record["job_id"]
+    if (
+        receipt["kind"] != "SPEC_CONSULTATION"
+        or not isinstance(payload, dict)
+        or payload.get("job_id") != job
+        or payload.get("funding_commitment")
+        != funding_commitment(job, record["funding_authority_cid"])
+        or type(payload.get("charged_micro_knc")) is not int
+        or type(record["cost_micro_knc"]) is not int
+        or not isinstance(status, str)
+        or expected.get(status)
+        != (
+            payload.get("decision"),
+            payload.get("settlement_mode"),
+            payload["charged_micro_knc"],
+        )
+    ):
+        raise ValueError("unrelated consultation receipt")
 
 
 def verify_citations(result, payload):
