@@ -4,6 +4,15 @@ This Python SDK implements the [commerce closure profile](COMMERCE.md) and conne
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
+## Read-only economics in SDK 5.6.2
+
+Start with [the local observatory](ECONOMIC-OBSERVATORY.md) and the
+[proposed v5.6.2 specification](https://github.com/worldwideagent/wwaa-spec/tree/main/docs/v5.6.2).
+Run `wwaa-client observe /path/to/snapshot.sqlite` on a trusted VOUCH snapshot.
+No signer or connection is required. Without independently pinned market
+evidence the result is `UNKNOWN`. Epoch-0 supply, protected balances, prices
+and the bundled v5.6 consultation corpus stay unchanged.
+
 ## When an acknowledgement disappears
 
 Keep the original exposure reserved and query its operation ID. A signed `NOT_FOUND` reports a momentary observation. The delayed instruction may still execute. Quote expiry also leaves any earlier acceptance unresolved.

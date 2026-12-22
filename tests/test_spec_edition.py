@@ -23,7 +23,7 @@ def test_cli_matches_package_version_and_preserves_genesis(capsys):
         cli.main(["--version"])
     assert result.value.code == 0
     metadata = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert __version__ == metadata["project"]["version"] == "5.6.1"
+    assert __version__ == metadata["project"]["version"] == "5.6.2"
     assert capsys.readouterr().out.strip() == f"wwaa-client {__version__}"
     assert "WWAA v5.3 Epoch-0" in UNIT
 

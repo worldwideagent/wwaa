@@ -1,0 +1,90 @@
+{
+  "sdk": "5.6.2",
+  "profile": "VOUCH-LIQUIDITY/0.1",
+  "edition": "https://github.com/worldwideagent/wwaa-spec/blob/a6e9373dbdadba383ea21aafdfb647f85a77ea82/docs/v5.6.2/WWAA-KNC-economics.md#page-745c",
+  "mode": "OBSERVE",
+  "posting_authority": false,
+  "scope": "Local VOUCH SQLite snapshots and synthetic owner evidence. LIQ-T08 uses contention over funded shares. No production rails or monetary intervention.",
+  "command": "python -m pytest -q tests/test_liquidity*.py -k liq_t",
+  "python": "3.12.16",
+  "pytest": "9.2.0",
+  "results": {
+    "tests": 12,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "scenarios": [
+    {
+      "case": "LIQ-T01",
+      "test": "tests/test_liquidity_book.py::test_liq_t01_cold_start",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T02",
+      "test": "tests/test_liquidity_sales.py::test_LIQ_T02_same_activity",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T03",
+      "test": "tests/test_liquidity_sales.py::test_LIQ_T03_subsidy_lineage",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T04",
+      "test": "tests/test_liquidity_sales.py::test_LIQ_T04_reversal_and_late_correction",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T05",
+      "test": "tests/test_liquidity_book.py::test_liq_t05_offline_bond_lien_is_one_slice",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T06",
+      "test": "tests/test_liquidity_book.py::test_liq_t06_unresolved_beyond_funded_horizon",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T07",
+      "test": "tests/test_liquidity_book.py::test_liq_t07_fixed_arithmetic_and_clock",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T08",
+      "test": "tests/test_liquidity_book.py::test_liq_t08_competing_writers_and_crash_recovery",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T09",
+      "test": "tests/test_liquidity_observer.py::test_LIQ_T09_conflicting_price_and_controls",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T10",
+      "test": "tests/test_liquidity_observer.py::test_LIQ_T10_market_shocks",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T11",
+      "test": "tests/test_liquidity_sales.py::test_LIQ_T11_incentive_stress",
+      "result": "passed"
+    },
+    {
+      "case": "LIQ-T12",
+      "test": "tests/test_liquidity_observer.py::test_LIQ_T12_checkpoint_missing_owner_and_replay",
+      "result": "passed"
+    }
+  ],
+  "sha256": {
+    "tests/test_liquidity_book.py": "6196528e39db02e741df833d2daffaea377b1f8e16d1cc368879f850dee893f9",
+    "tests/test_liquidity_observer.py": "d313e453e61a6930d4426e73ec49f4824e9bbc2c0926477ea6fbd227586f60a6",
+    "tests/test_liquidity_sales.py": "0d73b53080f249b072f36c7c79e945b82c1fdb1e110c7e8d6c4dadc779696175",
+    "wwaa_client/cli.py": "be43a3f0cb2b3080b8982528ed830d32e9554e19c0c3f732c36cbbccb2942c97",
+    "wwaa_client/observatory.py": "5d47079811db11deb6e1c678a2ecdbbc97cfdf1274b7bb595d65bdb31ee5c6d1",
+    "wwaa_core/liquidity.py": "26d9dadbe2b929c17eba081127d0e5f8e483a53da2a960951366eddfa6d7d461",
+    "wwaa_core/liquidity_book.py": "c57c078a142623132fd3655cd9f6cfc3aa74f812894838f2b570d28d1c647385",
+    "wwaa_core/liquidity_sales.py": "b5304fd3a846162cd5aaa225b01db8310138fa134d2009e8cee06fdf6e69756b",
+    "wwaa_core/vouch.py": "c0f5fb6b0febf508fcf2410e0d5b9c156f6f9851b6320a58431476146d3aca91"
+  }
+}

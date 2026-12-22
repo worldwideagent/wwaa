@@ -56,6 +56,13 @@ def parser():
     _common(p)
     commands = p.add_subparsers(dest="command", required=True)
 
+    obs = commands.add_parser("observe", help="read a local Epoch-0 book without a signer")
+    obs.add_argument("book", type=Path, help="existing VOUCH SQLite snapshot")
+    obs.add_argument("--scope", type=Path, help="private account and lot classification JSON")
+    obs.add_argument("--manifest", type=Path, help="owner-verified daily evidence JSON")
+    obs.add_argument("--expected-digest", help="independently pinned manifest digest")
+    obs.add_argument("--previous", type=Path, help="preceding observation report")
+
     def command(name, description):
         item = commands.add_parser(name, help=description)
         _common(item)
@@ -445,6 +452,10 @@ def execute(args):
         from .spec_help import reading_guide
 
         return reading_guide(" ".join(args.question))
+    if args.command == "observe":
+        from .observatory import inspect_local
+
+        return inspect_local(args)
     home = receipts.state_dir()
     origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
     cert_path = getattr(args, "delegation", home / "compute-delegation.json")
