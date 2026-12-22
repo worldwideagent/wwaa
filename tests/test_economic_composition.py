@@ -6,7 +6,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, replace
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 from test_commerce import Rig, stay
@@ -16,6 +16,7 @@ from wwaa_core.commerce import Coverage, Refused
 from wwaa_core.vouch import (
     AUDIT_POOL,
     BUILTINS,
+    ENDOWMENT,
     GENESIS_ACCOUNTS,
     RIGHTS_POOL,
     SHARE_ASSET,
@@ -195,6 +196,61 @@ def test_CLEAR_two_operators_cannot_prepare_same_source(book):
         ]
     book.restart()
     assert book.check()[SPEC_POOL] == GENESIS_ACCOUNTS[SPEC_POOL] - 103
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before", "after"])
+def test_LIQ_T08_competing_writers_lost_reply_and_restart(book, committed):
+    """Two authorized batches compete for one source slice on one D183 book."""
+    ready, start, attempting = Event(), Event(), Event()
+
+    def pay(client, batch):
+        db = client.conn
+        client.v.clear(db, batch, CLAIM, "PREPARE", approve)
+        return client.v.clear(db, batch, CLAIM, "COMMIT", approve)
+
+    def contender():
+        client = Book(book.path)
+        try:
+            client.conn.set_trace_callback(
+                lambda sql: attempting.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+            ready.set()
+            assert start.wait(5)
+            with client.tx():
+                return pay(client, "other")
+        finally:
+            client.conn.close()
+
+    with ThreadPoolExecutor(1) as threads:
+        other = threads.submit(contender)
+        assert ready.wait(5)
+        book.conn.execute("BEGIN IMMEDIATE")
+        first = pay(book, "batch")
+        start.set()
+        assert attempting.wait(5)
+        if committed:
+            book.conn.commit()
+        # Lose the connection before acknowledgement. SQLite rolls back any
+        # open transaction. The other writer is already trying to acquire it.
+        book.conn.close()
+        if committed:
+            with pytest.raises(ValueError, match="already claimed"):
+                other.result(timeout=5)
+            winner, loser, result = "batch", "other", first
+        else:
+            winner, loser, result = "other", "batch", other.result(timeout=5)
+
+    book.restart()
+    assert book.check()["author"] == 103
+    assert book.v.clear_status(book.conn, loser) is None
+    with book.tx() as db:
+        assert pay(book, winner) == result
+        with pytest.raises(ValueError, match="already claimed"):
+            pay(book, loser)
+        with pytest.raises(ValueError, match="different terms"):
+            book.v.clear(db, winner, replace(CLAIM, shares=104), "COMMIT", approve)
+    assert book.check()["author"] == 103
+    assert book.conn.execute("SELECT count(*) FROM vouch_ops").fetchone()[0] == 2
 
 
 def test_CLEAR_statement_failure_does_not_orphan_shares_inside_a_larger_transaction(
@@ -392,6 +448,35 @@ def test_HOLD_funded_execution_and_exact_d183_return(book, tmp_path):
     assert balances[BUILTINS[0]] == GENESIS_ACCOUNTS[BUILTINS[0]]
     assert balances["hold:lien"] == balances["hold:principal"] == 0
     assert 7 * int(paid["index_q64"]) // Q == 6
+
+
+def test_LIQ_T06_dispute_beyond_horizon_preserves_backing_and_endowment(book, tmp_path):
+    rig, cover = funded(book, tmp_path)
+    rig.start(coverage=cover)
+    close = rig.close()
+    rig.send(0, close)
+    fence = rig.send(2, close)
+    assert rig.b.receive("A", rig.signed_receipt(2, "EFFECT_FINAL", 2)) == "REVIEW"
+    before = book.check()
+    book.time = 3601
+    index = 18446680900036646747  # D183 one-hour vector
+    assert rig.b.check_horizon("A", book.time, index)["principal"] == 6
+    book.restart()
+    rig.b = rig.broker()
+    rig.send(1, close, book.time)
+    assert rig.b.receive("A", fence) == "REVIEW"
+    state = rig.b.status("A", book.time)
+    assert state["coverage"] == "COVERAGE_BREACH" and state["next_action"] == "REVIEW"
+    assert state["exposure"] == 8 and state["remaining"] == 12
+    with pytest.raises(Refused, match="prior commitment unresolved"):
+        rig.replace(price=0)
+    with book.tx() as db:
+        for source in ("hold:principal", "hold:lien", ENDOWMENT):
+            with pytest.raises(ValueError, match="reserved account|exempt endowment"):
+                book.v.transfer(db, source, "other", 1, "divert")
+    assert book.check() == before
+    assert before["hold:principal"] == 7 and before["hold:lien"] == 3
+    assert book.v.balance(ENDOWMENT)["micro_knc"] == 10**13 - 10**13 * index // Q
 
 
 def test_HOLD_tariff_after_decay_preserves_integer_residue_and_replay(book):
