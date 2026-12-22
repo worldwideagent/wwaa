@@ -127,3 +127,82 @@ def test_authenticated_unknown_remedy_is_preserved_and_blocks_choice(tmp_path):
             ).fetchone()[0]
             == 2
         )
+
+
+def test_authenticated_conflict_survives_unrelated_verifier_outage(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    r.all(r.close())
+    r.replace()
+    opposite = r.signed_receipt(2, "EFFECT_FINAL", 1)
+    r.b.verify = lambda issuer, msg, sig: (
+        issuer != "inventory" and r.verify(issuer, msg, sig)
+    )
+    assert r.b.receive("A", opposite) == "REVIEW"
+    incident = r.b.status("A", 8)
+    assert incident["next_action"] == "REVIEW" and incident["exposure"] == 8
+    assert "inventory" in {
+        o["issuer"] for o in incident["outcomes"] if o["observed"] == "UNKNOWN"
+    }
+    fresh = r.broker()
+    assert fresh.status("A", 9)["status"] == "REVIEW"
+    assert fresh.status("B", 9)["status"] == "REVIEW"
+    assert fresh.remaining == -5
+    with pytest.raises(Refused):
+        fresh.execute("B", r.auth, 9, remaining_need=allowed)
+    with sqlite3.connect(r.b.path) as db:
+        assert db.execute("SELECT count(*) FROM observations").fetchone() == (4,)
+
+
+def test_reason_is_descriptive_and_cannot_hide_a_contradiction(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    r.all(r.close())
+    r.replace()
+    owner = r.p.owners[2]
+    packet = statement(r.p, owner, "EFFECT_FINAL", 1, 6)
+    packet["receipt"]["reason"] = "CAPTURED"
+    packet["receipt"] = signed(packet["receipt"], RECEIPT, r.sign(owner.issuer))
+    assert r.b.receive("A", packet) == "REVIEW"
+    with pytest.raises(Refused):
+        r.broker().execute("B", r.auth, 8, remaining_need=allowed)
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_pre_upgrade_release_checked_before_budget_can_be_reused(tmp_path, valid):
+    r = Rig(tmp_path)
+    r.start()
+    cmd = r.close()
+    r.all(cmd)
+    # Reconstruct the pre-upgrade journal. Old releases could reference an
+    # outbox row whose signer had failed before depositing its envelope.
+    with sqlite3.connect(r.b.path) as db:
+        db.execute("DROP TABLE IF EXISTS closure_format")
+        if not valid:
+            db.execute("DELETE FROM signed_commands WHERE id=?", (cmd["command_id"],))
+    key = bytes(range(32))
+    handoff = r.b.export(key)
+    current = r.broker()
+    if valid:
+        current.resume(handoff, key)
+        assert current.remaining == 10
+        assert r.replace(current) == "RESERVED"
+        return
+    assert current.status("A", 9)["status"] == "REVIEW"
+    assert current.remaining == 2
+    with pytest.raises(Refused):
+        current.reserve(stay("C", 10), "other", r.auth, 10, review_at=120)
+    assert (
+        current.reserve(stay("C", 2), "other", r.auth, 10, review_at=120) == "RESERVED"
+    )
+    with pytest.raises(Refused):
+        current.resume(handoff, key)
+
+
+def test_old_sql_writer_cannot_dispatch_through_a_cutover(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    with sqlite3.connect(r.b.path) as old:
+        with pytest.raises(sqlite3.DatabaseError):
+            old.execute("UPDATE purchases SET spent=0 WHERE op='A'")
+    assert r.b.remaining == 2

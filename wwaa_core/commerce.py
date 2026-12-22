@@ -303,6 +303,10 @@ def validate(package, p, owner, verify):
         close_id=body.get("close_request_id"),
         refund=proof["refund"],
     )
+    # The wire contract permits issuer-specific explanations. Only the typed
+    # disposition and its bound proof decide the effect.
+    check(text_id(body.get("reason")), "missing reason")
+    expected["receipt"]["reason"] = body["reason"]
     check(
         canonical_bytes(expected) == canonical_bytes({"receipt": body, "proof": proof}),
         "receipt or evidence differs from the pinned operation",
@@ -580,6 +584,64 @@ class ClosureBroker:
                 id TEXT PRIMARY KEY, op TEXT)""")
             db.execute("""CREATE TABLE IF NOT EXISTS adjustments(
                 op TEXT PRIMARY KEY, returned INTEGER, charged INTEGER)""")
+            self._upgrade(db)
+
+    @staticmethod
+    def _writer_connection(db):
+        # Old, already-open binaries never register this SQLite function.
+        # This is a local schema compatibility check, not a lease service.
+        db.create_function("wwaa_closure_writer_v2", 0, lambda: 1)
+
+    def _upgrade(self, db):
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS closure_format(version INTEGER PRIMARY KEY)"
+        )
+        versions = [r[0] for r in db.execute("SELECT version FROM closure_format")]
+        if versions:
+            check(versions == [2], "unsupported broker journal")
+            return
+        populated = db.execute("SELECT 1 FROM purchases LIMIT 1").fetchone()
+        if populated:
+            self._writable()
+        self._writer_connection(db)
+        # Install the guard and account for historical credits atomically.
+        # All writes used by legacy brokers pass one of these guards.
+        for table in (
+            "purchases",
+            "dispatch",
+            "signed_commands",
+            "observations",
+            "funding_lots",
+            "adjustments",
+        ):
+            for event in ("INSERT", "UPDATE"):
+                db.execute(f"""CREATE TRIGGER IF NOT EXISTS closure_v2_{table}_{event}
+                    BEFORE {event} ON {table} BEGIN SELECT wwaa_closure_writer_v2(); END""")
+        for row in db.execute("""SELECT p.*, a.charged, a.returned
+                   FROM purchases p LEFT JOIN adjustments a USING(op)
+                   WHERE p.state='RELEASED'""").fetchall():
+            p = Purchase.load(row["plan"])
+            if (
+                row["breached"]
+                or row["charged"] != row["spent"]
+                or row["returned"] != p.intent.amount - row["spent"]
+                or self._closed(db, p) != row["spent"]
+            ):
+                self._review(db, row, p)
+        db.execute("INSERT INTO closure_format VALUES (2)")
+        if populated:
+            self._writable()
+
+    @staticmethod
+    def _review(db, row, p):
+        db.execute(
+            "UPDATE purchases SET state='REVIEW',stopped=1 WHERE choice=?",
+            (row["choice"],),
+        )
+        # Keep the posting and all successors. Restore only the disputed
+        # operation's ceiling, even when this makes the balance negative.
+        db.execute("UPDATE purchases SET spent=? WHERE op=?", (p.intent.amount, p.op))
+        return "REVIEW"
 
     def _writable(self):
         check(
@@ -591,6 +653,7 @@ class ClosureBroker:
         """Recheck an external lease after callbacks, while still serialized."""
         with transaction(self.path) as db:
             self._writable()
+            self._writer_connection(db)
             binding = db.execute(
                 "SELECT binding FROM closure_policy WHERE id=1"
             ).fetchone()
@@ -655,7 +718,7 @@ class ClosureBroker:
         with transaction(self.path, False) as db:
             r = self._row(db, op)
             p = Purchase.load(r["plan"])
-            known = self._latest(db, p)[0]
+            known, uncertain = self._latest(db, p)
             missing = [
                 o.key
                 for o in p.owners
@@ -669,7 +732,10 @@ class ClosureBroker:
             breach = r["breached"] or self._uncovered(r, now)
             active = r["state"] not in {"RELEASED", "SETTLED"}
             review = (
-                breach or r["state"] == "REVIEW" or (now >= r["review_at"] and active)
+                uncertain
+                or breach
+                or r["state"] == "REVIEW"
+                or (now >= r["review_at"] and active)
             )
             outcomes = []
             for owner in p.owners:
@@ -1046,7 +1112,13 @@ class ClosureBroker:
         for row in db.execute("SELECT * FROM observations WHERE op=?", (p.op,)):
             item = strict_loads(row["package"])
             owner = next(o for o in p.owners if o.key == row["slot"])
-            body = validate(item, p, owner, self.verify)
+            try:
+                body = validate(item, p, owner, self.verify)
+            except (Refused, OSError):
+                # Never roll back an independently authenticated new record
+                # because one of the previously trusted issuers went offline.
+                conflict = True
+                continue
             if not self._supported(db, p, owner, item):
                 conflict = True
             version = int(body["fence_version"])
@@ -1069,7 +1141,10 @@ class ClosureBroker:
 
     def _closed(self, db, p):
         latest, conflict = self._latest(db, p)
-        if conflict or len(latest) != len(p.owners):
+        return None if conflict else self._retained(p, latest)
+
+    def _retained(self, p, latest):
+        if len(latest) != len(p.owners):
             return None
         retained = 0
         for item in latest.values():
@@ -1105,22 +1180,13 @@ class ClosureBroker:
                 (op, slot, digest(PROFILE + "/RECORD", body), encode(package)),
             )
             latest, conflict = self._latest(db, p)
+            if conflict:
+                return self._review(db, r, p)
             if self._uncovered(r):
                 db.execute(
                     "UPDATE purchases SET stopped=1,breached=1 WHERE op=?", (op,)
                 )
                 r = self._row(db, op)
-            if conflict:
-                db.execute(
-                    "UPDATE purchases SET state='REVIEW',stopped=1 WHERE choice=?",
-                    (r["choice"],),
-                )
-                # Freeze the whole choice, but only restore the disputed
-                # operation's ceiling. Other generations retain their accounting.
-                db.execute(
-                    "UPDATE purchases SET spent=? WHERE op=?", (p.intent.amount, op)
-                )
-                return "REVIEW"
             if r["state"] == "REVIEW":
                 return "REVIEW"
             if r["breached"]:
@@ -1128,7 +1194,7 @@ class ClosureBroker:
                     "UPDATE purchases SET state='CLOSING', stopped=1 WHERE op=?", (op,)
                 )
                 return "CLOSING"
-            retained = self._closed(db, p)
+            retained = self._retained(p, latest)
             if retained is not None and not r["breached"]:
                 db.execute(
                     "INSERT OR IGNORE INTO adjustments VALUES(?,?,?)",
