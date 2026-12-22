@@ -2,23 +2,44 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 
 import httpx
 
 from wwaa_core.canonical import b64
-from wwaa_core.spec_network import delegate, worker_once
+from wwaa_core.identity import verify_genesis
+from wwaa_core.spec_network import (
+    compute_audience,
+    delegate,
+    require_audience,
+    worker_once,
+)
 from wwaa_core.vouch import live_value
 
 from .receipts import read_json, verify_portable, write_json
 from .remote import Remote, normalize_remote
 
 
-def authorize(path, root, hot, *, duration, budget_micro_knc, bond_micro_knc):
+def _current_node(origin, spends):
+    expected = os.getenv("WWAA_FOUNDER_FINGERPRINT")
+    if spends and not expected:
+        raise PermissionError(
+            "set an independently verified WWAA_FOUNDER_FINGERPRINT for funding or bonds"
+        )
+    with Remote(origin) as remote:
+        genesis, _ = remote.genesis()
+    verify_genesis(genesis, expected, active_at=int(time.time()))
+    return genesis
+
+
+def authorize(path, root, hot, *, origin, duration, budget_micro_knc, bond_micro_knc):
+    genesis = _current_node(origin, budget_micro_knc or bond_micro_knc)
     cert = delegate(
         root,
         hot,
+        audience=compute_audience(genesis, origin),
         duration=duration,
         budget_micro_knc=budget_micro_knc,
         bond_micro_knc=bond_micro_knc,
@@ -31,10 +52,20 @@ def authorize(path, root, hot, *, duration, budget_micro_knc, bond_micro_knc):
     }
 
 
-def credentials(path, hot):
+def credentials(path, hot, origin):
     cert = read_json(path)
     if cert["claims"]["delegate_pk"] != b64(hot.public_keys()["128f"]):
         raise PermissionError("delegation belongs to another operational key")
+    claims = cert["claims"]
+    target = claims["audience"]
+    if not isinstance(target, dict) or target.get("origin") != origin:
+        raise PermissionError(
+            "compute origin mismatch or legacy grant; issue a new grant"
+        )
+    genesis = _current_node(
+        origin, claims["budget_micro_knc"] or claims["bond_micro_knc"]
+    )
+    require_audience(claims, genesis, origin)
     return cert
 
 
@@ -117,7 +148,7 @@ def lookup_result(
 def run(remote, path, hot, *, once, emit):
     remote = normalize_remote(remote)
     while True:
-        cert = credentials(path, hot)
+        cert = credentials(path, hot, remote)
         try:
             result = worker_once(remote, cert, hot)
         except httpx.HTTPStatusError as exc:

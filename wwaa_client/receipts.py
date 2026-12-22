@@ -37,9 +37,11 @@ def write_json(path, obj):
             temp.unlink(missing_ok=True)
 
 
-def verify_portable(remote, receipt: dict) -> None:
+def verify_portable(remote, receipt: dict, *, expected_genesis_id=None) -> None:
     """Pin past operational epochs to the current Founder and immutable block zero."""
     anchor, key = remote.genesis()
+    if expected_genesis_id is not None and anchor["genesis_id"] != expected_genesis_id:
+        raise ValueError("receipt belongs to a different genesis")
     epoch = receipt["block"].get("signing_epoch", 1)
     if type(epoch) is not int or not 1 <= epoch <= anchor["active_policy_epoch"]:
         raise ValueError("invalid receipt signing epoch")
@@ -99,7 +101,9 @@ def verify_citations(result, payload):
         or set(pages) != {str(page) for page in result["cited_pages"]}
     ):
         raise ValueError("invalid specification reference")
-    base = f"https://github.com/worldwideagent/wwaa-spec/blob/{revision}/docs/v{version}/"
+    base = (
+        f"https://github.com/worldwideagent/wwaa-spec/blob/{revision}/docs/v{version}/"
+    )
     for number, url in pages.items():
         if not isinstance(url, str) or not re.fullmatch(
             re.escape(base) + r"[a-zA-Z0-9_-]+\.md#page-" + re.escape(number), url

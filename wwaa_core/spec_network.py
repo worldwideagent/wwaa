@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from .canonical import (
     b64,
@@ -22,10 +23,86 @@ COST = 10_000_000
 RIGHTS_COST = 2_000_000
 
 
+def compute_audience(genesis: dict, origin: str) -> dict:
+    """Bind one verified node identity, fixed transport and consultation tariff."""
+    url = urlsplit(origin)
+    loopback = url.hostname in {"127.0.0.1", "localhost", "::1"}
+    if (
+        not url.hostname
+        or url.username is not None
+        or url.port == 0
+        or origin != f"{url.scheme}://{url.netloc}"
+        or any(ord(c) < 33 or c in "\\%?#" for c in origin)
+        or (
+            url.hostname != genesis["domain"]
+            and not (loopback and genesis["test_only"])
+        )
+        or not (
+            url.scheme == "https"
+            or (url.scheme == "http" and loopback and genesis["test_only"])
+            or (url.scheme == "wwap" and url.port in (None, 443))
+        )
+    ):
+        raise ValueError(
+            "compute requires a fixed HTTPS, WWAP/443 or local test origin"
+        )
+    return {
+        "origin": origin,
+        "domain": genesis["domain"],
+        "genesis_id": genesis["genesis_id"],
+        "policy_epoch": genesis["active_policy_epoch"],
+        "node_pk": genesis["node_pk"],
+        "cost_micro_knc": COST,
+        "rights_micro_knc": RIGHTS_COST,
+        "task": "PUBLIC_CITATION_CANDIDATES",
+    }
+
+
+def require_audience(claims: dict, genesis: dict, origin: str | None = None):
+    """Compare canonical bytes so numbers and booleans cannot alias each other."""
+    target = claims["audience"]
+    if not isinstance(target, dict) or canonical_bytes(target) != canonical_bytes(
+        compute_audience(genesis, target["origin"] if origin is None else origin)
+    ):
+        raise ValueError(
+            "compute destination, epoch or price changed; issue a new grant"
+        )
+
+
+def funded_job_id(request: dict) -> str:
+    """A payer can retain a read-only lookup handle before sending the request."""
+    return digest("WWAA-FUNDED-SPEC-JOB-v5.3", request)
+
+
+def funding_commitment(job_id: str, authority_cid: str | None) -> str:
+    """Bind the funding source without exposing a reusable grant identifier."""
+    return digest("WWAA-SPEC-FUNDING-v5.3", [job_id, authority_cid])
+
+
+def _validate_payload(action: str, payload: dict):
+    if not isinstance(payload, dict):
+        raise TypeError("invalid compute payload")
+    if action == "fund" and (
+        set(payload) != {"q"}
+        or not isinstance(payload["q"], str)
+        or not payload["q"].strip()
+        or len(payload["q"].encode()) > 2048
+    ):
+        raise ValueError("a funded request requires one explicit query")
+    if action == "lease" and payload:
+        raise ValueError("unexpected lease terms")
+
+
 def delegate(
-    root_signer, hot_signer, *, budget_micro_knc=0, duration=86400, bond_micro_knc=0
+    root_signer,
+    hot_signer,
+    *,
+    budget_micro_knc=0,
+    duration=86400,
+    bond_micro_knc=0,
+    audience=None,
 ) -> dict:
-    """Authorize one operational key. Keep the returned certificate public."""
+    """Use compute_audience for live calls. Omission preserves legacy fixture bytes."""
     if any(
         type(n) is not int or n < 0
         for n in (budget_micro_knc, bond_micro_knc, duration)
@@ -44,7 +121,7 @@ def delegate(
         "expires_at": issued + duration,
         "budget_micro_knc": budget_micro_knc,
         "bond_micro_knc": bond_micro_knc,
-        "audience": "worldwideagent.ai",
+        "audience": "worldwideagent.ai" if audience is None else audience,
         "actions": ["lease", "commit", "reveal"]
         + (["fund"] if budget_micro_knc else []),
     }
@@ -55,7 +132,22 @@ def delegate(
 
 
 def signed_request(delegation, hot_signer, action, payload) -> dict:
+    _validate_payload(action, payload)
     claims = delegation["claims"]
+    if isinstance(claims["audience"], dict):
+        # A cached file can change after issuance. Recheck its exact certificate
+        # before signing or handing a query to the selected transport.
+        root_pk = unb64(claims["root_pk"], 32)
+        keys = hot_signer.public_keys()
+        if (
+            root_pk != keys.get("128s", root_pk)
+            or root_fingerprint(root_pk) != claims["root_fp"]
+            or b64(keys["128f"]) != claims["delegate_pk"]
+        ):
+            raise PermissionError("compute signer differs from grant")
+        _verified_root_signature(
+            root_pk, canonical_bytes(claims), unb64(delegation["signature"], 7856)
+        )
     now = int(time.time())
     if (
         action not in claims["actions"]
@@ -88,12 +180,46 @@ def _verified_root_signature(pk: bytes, claims: bytes, signature: bytes):
         raise ValueError("invalid delegation signature")
 
 
-def verify_request(envelope: dict, now: int, actions) -> tuple[dict, dict]:
+def verify_request(
+    envelope: dict, now: int, actions, genesis: dict | None = None
+) -> tuple[dict, dict]:
     """Verify both signatures before any reservation or queue mutation."""
     from .crypto import verify
 
     cert, request = envelope["delegation"], envelope["request"]
     claims = cert["claims"]
+    if genesis is not None:
+        require_audience(claims, genesis)
+    elif claims["audience"] != "worldwideagent.ai":
+        raise ValueError("scoped requests require a verified genesis")
+    if (
+        set(envelope) != {"delegation", "request", "signature"}
+        or set(cert) != {"claims", "signature"}
+        or set(claims)
+        != {
+            "purpose",
+            "root_pk",
+            "root_fp",
+            "delegate_pk",
+            "issued_at",
+            "expires_at",
+            "budget_micro_knc",
+            "bond_micro_knc",
+            "audience",
+            "actions",
+        }
+        or set(request)
+        != {
+            "purpose",
+            "delegation_cid",
+            "action",
+            "timestamp",
+            "nonce",
+            "payload",
+        }
+    ):
+        raise ValueError("unexpected authorization fields")
+    _validate_payload(request["action"], request["payload"])
     root_pk, delegate_pk = (
         unb64(claims["root_pk"], 32),
         unb64(claims["delegate_pk"], 32),
@@ -101,7 +227,6 @@ def verify_request(envelope: dict, now: int, actions) -> tuple[dict, dict]:
     if (
         claims["purpose"] != DELEGATION
         or request["purpose"] != REQUEST
-        or claims["audience"] != "worldwideagent.ai"
         or root_pk == delegate_pk
         or claims["root_fp"] != root_fingerprint(root_pk)
         or request["delegation_cid"] != digest(DELEGATION, claims)
@@ -220,6 +345,10 @@ def check_commitments(lease: dict, commit: dict, response: dict):
 def worker_once(remote: str, delegation: dict, hot_signer) -> dict:
     """Poll once, then commit before the server opens the reveal window."""
     import httpx
+
+    audience = delegation["claims"]["audience"]
+    if not isinstance(audience, dict) or audience.get("origin") != remote:
+        raise ValueError("compute origin changed; issue a new grant")
 
     def post(client, action, payload):
         body = signed_request(delegation, hot_signer, action, payload)
