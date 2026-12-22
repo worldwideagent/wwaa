@@ -282,3 +282,37 @@ def test_worker_only_opens_after_all_eight_commitments_are_fixed():
     ]:
         with pytest.raises(ValueError):
             check_commitments(lease, commit, {"commitments": bad})
+
+
+@pytest.mark.parametrize(
+    "first,second", [("rejected", "confirmed"), ("confirmed", "rejected")]
+)
+def test_local_provider_inconsistent_finality_retains_both_and_stops_spending(
+    first, second
+):
+    mandate = Mandate("p", "d", {"A"}, {"provider"}, set(), 8, 100)
+    broker = Broker(mandate)
+    intent = Intent("a", "A", "provider", 8, "terms", "cid")
+    assert broker.reserve(intent, mandate, 1) == "ALLOW"
+    claim = {
+        "operation_id": "a",
+        "intent_cid": broker.snapshot()["a"]["intent_cid"],
+        "provider": "provider",
+        "outcome": first,
+    }
+
+    def verify(_, message, signature):
+        return signature == b"verified"
+
+    original = broker.reconcile("a", claim, b"verified", verify)
+    assert original == ("released" if first == "rejected" else "captured")
+    opposite = dict(claim, outcome=second)
+    assert broker.reconcile("a", opposite, b"wrong", verify) == original
+    assert broker.reconcile("a", opposite, b"verified", verify) == "review"
+    assert broker.remaining == 0
+    assert broker.reconcile("a", claim, b"verified", verify) == "review"
+    assert len(broker.observations("a")) == 2
+    assert (
+        broker.reserve(Intent("b", "A", "provider", 1, "terms", "cid"), mandate, 2)
+        == "DENY"
+    )

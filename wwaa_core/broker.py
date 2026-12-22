@@ -28,6 +28,7 @@ class Broker:
     def __init__(self, root: Mandate):
         self.root = root
         self._operations: dict[str, dict] = {}
+        self._decisions: dict[str, dict[str, tuple[bytes, bytes | str]]] = {}
         self._lock = RLock()
 
     @property
@@ -120,11 +121,10 @@ class Broker:
         """
         with self._lock:
             op = self._operations[operation_id]
-            if op["status"] not in {"reserved", "unknown"}:
-                return op["status"]
             if (
                 not isinstance(evidence, dict)
                 or type(evidence.get("outcome")) is not str
+                or type(signature) not in (bytes, str)
                 or not signature
             ):
                 return op["status"]
@@ -136,13 +136,22 @@ class Broker:
                 and evidence.get("operation_id") == operation_id
                 and evidence.get("intent_cid") == op["intent_cid"]
                 and evidence.get("provider") == op["provider"]
-                and verify_provider(
-                    op["provider"], canonical_bytes(evidence), signature
-                )
-                is True
             ):
-                op["status"] = final
+                records = self._decisions.setdefault(operation_id, {})
+                if final in records:
+                    return op["status"]
+                payload = canonical_bytes(evidence)
+                if verify_provider(op["provider"], payload, signature) is True:
+                    records[final] = (payload, signature)
+                    # Keep the original exposure on conflicting final decisions.
+                    # Review is sticky even when the earlier answer is replayed.
+                    op["status"] = final if len(records) == 1 else "review"
             return op["status"]
+
+    def observations(self, operation_id):
+        """First authenticated local record per final outcome, in arrival order."""
+        with self._lock:
+            return tuple(self._decisions.get(operation_id, {}).values())
 
     def snapshot(self):
         with self._lock:
