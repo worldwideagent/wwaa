@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import os
 import re
+import sysconfig
 import tempfile
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 from wwaa_core.canonical import canonical_bytes, strict_loads
 from wwaa_core.identity import verify_genesis
 from wwaa_core.ledger import verify_receipt
+from wwaa_core.spec_guide import EDITION as GUIDE_EDITION
+from wwaa_core.spec_guide import SPEC_REVISION as GUIDE_REVISION
 from wwaa_core.spec_network import funding_commitment
 
 
@@ -156,37 +161,148 @@ def verify_funded(remote, receipt, record, status):
         raise ValueError("unrelated consultation receipt")
 
 
+# Pinned publisher releases are independent of the negotiated transport.
+CITATION_VERSION = "5.6.2"
+CITATION_REVISION = "a6e9373dbdadba383ea21aafdfb647f85a77ea82"
+_MASTER = (
+    f"https://github.com/worldwideagent/wwaa-spec/blob/{CITATION_REVISION}/"
+    f"docs/v{CITATION_VERSION}/wwaa-master-specification-v{CITATION_VERSION}.md"
+)
+# All 67 insertions in the master. Original folios retain their integer type.
+_INSERTIONS = frozenset(
+    [
+        "0c",
+        "0d",
+        "0a",
+        "0b",
+        "37a",
+        "37b",
+        "38a",
+        "39a",
+        "42a",
+        "42b",
+        "51a",
+        "93a",
+        "93b",
+        "102a",
+        "105a",
+        "131a",
+        "153a",
+        "153b",
+        "154a",
+        "154b",
+        "154c",
+        "156a",
+        "156b",
+        "156c",
+        "156d",
+        "156e",
+        "156f",
+        "162a",
+        "178a",
+        "178b",
+        "233a",
+        "233b",
+        "279a",
+        "279b",
+        "283a",
+        "294a",
+        "335a",
+        "391a",
+        "438a",
+        "475a",
+        "495a",
+        "496a",
+        "496b",
+        "505a",
+        "505b",
+        "531a",
+        "531b",
+        "553a",
+        "553b",
+        "558a",
+        "668a",
+        "734a",
+        "735a",
+        "736a",
+        "738a",
+        "740a",
+        "742a",
+        "743a",
+        "745a",
+        "745b",
+        "745c",
+        "747a",
+        "747b",
+        "748a",
+        "748b",
+        "748c",
+        "748d",
+    ]
+)
+
+
+@lru_cache(maxsize=1)
+def _archived_links():
+    """Use the pinned 748 chapter links shipped with both source and wheels."""
+    relative = Path("spec") / f"v{GUIDE_EDITION}" / "llms-full.txt"
+    for base in (
+        Path(__file__).resolve().parents[1],
+        Path(sysconfig.get_path("data")) / "share/wwaa-sdk",
+    ):
+        path = base / relative
+        if path.is_file():
+            archive = path.read_text(encoding="utf-8")
+            if sha256(archive.encode()).hexdigest() != (
+                "3b6eb8dd47170ade0e90e2c63f8ceadd3478ab84c545e556420a95ad029be8c9"
+            ):
+                raise ValueError("unexpected historical citation archive")
+            return dict(
+                re.findall(r"^### \[PDF page (\d+)]\(([^)]+)\)", archive, re.MULTILINE)
+            )
+    raise ValueError("missing historical citation archive")
+
+
 def verify_citations(result, payload):
-    """Verify edition and source against an already authenticated consultation."""
+    """Pin source metadata after the caller verifies the receipt and claim."""
     fields = ("specification_version", "specification_revision", "page_urls")
     if not any(field in payload or field in result for field in fields):
-        # Original WWAP/5.3 answers bound the claim without source metadata.
+        # Original WWAP/5.3 answers carried no source metadata. Never assign
+        # them a later edition, including any of its inserted folios.
+        if any(type(page) is not int for page in result["cited_pages"]):
+            raise ValueError("historical claims require integer pages")
         return
     if any(
         field not in payload or field not in result or result[field] != payload[field]
         for field in fields
     ):
         raise ValueError("citations differ from the signed consultation")
-    version = payload["specification_version"]
-    revision = payload["specification_revision"]
-    pages = payload["page_urls"]
+
+    source = (payload["specification_version"], payload["specification_revision"])
+    current = source == (CITATION_VERSION, CITATION_REVISION)
+    if not current and source != (GUIDE_EDITION, GUIDE_REVISION):
+        raise ValueError("unknown specification edition or revision")
+
+    links, pages = payload["page_urls"], result.get("cited_pages")
     if (
-        not isinstance(version, str)
-        or not re.fullmatch(r"[0-9]+\.[0-9]+", version)
-        or not isinstance(revision, str)
-        or not re.fullmatch("[0-9a-f]{40}", revision)
-        or not isinstance(pages, dict)
-        or set(pages) != {str(page) for page in result["cited_pages"]}
+        not isinstance(links, dict)
+        or not isinstance(pages, list)
+        or len(links) != len(pages)
     ):
         raise ValueError("invalid specification reference")
-    base = (
-        f"https://github.com/worldwideagent/wwaa-spec/blob/{revision}/docs/v{version}/"
-    )
-    for number, url in pages.items():
-        if not isinstance(url, str) or not re.fullmatch(
-            re.escape(base) + r"[a-zA-Z0-9_-]+\.md#page-" + re.escape(number), url
+    expected = {}
+    for page in pages:
+        original = type(page) is int and 1 <= page <= 748
+        if not original and not (
+            current and isinstance(page, str) and page in _INSERTIONS
         ):
-            raise ValueError("citation link does not match its page and edition")
+            raise ValueError("unknown specification folio")
+        label = str(page)
+        expected[label] = (
+            f"{_MASTER}#page-{label}" if current else _archived_links()[label]
+        )
+    if links != expected:
+        raise ValueError("citation link does not match its page and edition")
 
 
 def receipt_path(client):

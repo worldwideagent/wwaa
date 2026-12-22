@@ -1,4 +1,4 @@
-"""WWAP/5.3 framed JSON over WebSocket or explicitly selected TCP."""
+"""WWAP 5.6.2 and legacy WebSockets share the unchanged WWAP/5.3 frame."""
 
 import socket
 import struct
@@ -24,6 +24,8 @@ class Op(IntEnum):
     LANE_C_ADOPT = 24
 
 
+WWAP_RELEASE = "5.6.2"
+SUBPROTOCOLS = (f"wwap.v{WWAP_RELEASE}", "wwap.v5.3")
 HEADER = struct.Struct(">4sBBHI")
 MAX = 1024 * 1024
 
@@ -86,7 +88,16 @@ def wwap_request(url, op=Op.PING, payload=None, timeout=15):
     ):
         raise ValueError("expected wwap://host[:port]")
     packet = encode(op, {} if payload is None else payload)
+    # Negotiate once before sending any operation. An explicit explanation
+    # needs the current listener and must not become a legacy paid query.
+    explain = (
+        op == Op.SPEC_ASK
+        and payload is not None
+        and payload.get("profile") == "WWAP-EXPLAIN/0.1"
+    )
     if addr.port == 9754:
+        if explain:
+            raise ValueError("explanation requires the current WWAP WebSocket")
         with socket.create_connection((addr.hostname, 9754), timeout) as sock:
             sock.sendall(packet)
             h = _read(sock, 12)
@@ -95,12 +106,13 @@ def wwap_request(url, op=Op.PING, payload=None, timeout=15):
         from websockets.exceptions import InvalidHandshake
         from websockets.sync.client import connect
 
+        offered = SUBPROTOCOLS[:1] if explain else SUBPROTOCOLS
         host = f"[{addr.hostname}]" if ":" in addr.hostname else addr.hostname
         for port in [8443, 443] if addr.port == 8443 else [addr.port or 443]:
             try:
                 ws = connect(
                     f"wss://{host}:{port}/_wwap",
-                    subprotocols=["wwap.v5.3"],
+                    subprotocols=list(offered),
                     open_timeout=timeout,
                     max_size=MAX + 12,
                 )
@@ -108,11 +120,11 @@ def wwap_request(url, op=Op.PING, payload=None, timeout=15):
             except (OSError, InvalidHandshake):
                 if port != 8443:
                     raise
-        with ws:
-            if ws.subprotocol != "wwap.v5.3":
+        with ws as connection:
+            if connection.subprotocol not in offered:
                 raise ValueError("WWAP negotiation failed")
-            ws.send(packet)
-            response = ws.recv(timeout=timeout)
+            connection.send(packet)
+            response = connection.recv(timeout=timeout)
     code, body, flags = decode(response)
     if code != op or flags != 1:
         raise ValueError("unexpected WWAP response")
