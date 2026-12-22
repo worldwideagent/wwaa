@@ -20,10 +20,37 @@ def read_json(path):
     return strict_loads(Path(path).expanduser().read_bytes())
 
 
+def _sync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _prepare_directory(folder: Path) -> None:
+    """Persist each new directory entry before relying on its children."""
+    pending = []
+    home = state_dir()
+    for directory in (folder, *folder.parents):
+        # An interrupted or concurrent client can leave a directory visible
+        # under WWAA_HOME before its parent entry has been synchronized.
+        if directory.exists() and not directory.is_relative_to(home):
+            break
+        pending.append(directory)
+    for directory in reversed(pending):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(directory.parent)
+
+
 def write_json(path, obj):
-    """Publish completely written, owner-only files. Never follow a target symlink."""
+    """Publish owner-only files on local filesystems supporting directory fsync.
+
+    A failed final sync leaves publication uncertain. Propagate the error so a
+    caller saving a lookup handle cannot proceed to funded submission.
+    """
     path = Path(path).expanduser()
-    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    _prepare_directory(path.parent)
     temp = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
@@ -32,6 +59,7 @@ def write_json(path, obj):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temp, path)
+        _sync_directory(path.parent)
     finally:
         if temp:
             temp.unlink(missing_ok=True)
