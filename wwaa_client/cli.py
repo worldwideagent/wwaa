@@ -519,7 +519,7 @@ def execute(args):
         if args.command == "receipts":
             return receipts.export(remote, args.cid, args.out)
         if args.command == "spec-ask":
-            data = {"q": " ".join(args.question)}
+            data: dict = {"q": " ".join(args.question)}
             if args.local:
                 data["local"] = 1
             if args.funded:
