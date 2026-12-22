@@ -1,0 +1,83 @@
+name: SDK conformance and commerce composition
+
+on:
+  pull_request:
+  push:
+    branches: [main, "hardening/**"]
+    tags: ["v*"]
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Combined schedules (minimum 10000)
+        required: true
+        default: "10000"
+        type: string
+      seed:
+        description: Launch and parameter seed
+        required: true
+        default: "561017"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  OQS_INSTALL_PATH: ${{ github.workspace }}/.build/pqc/native
+  WWAA_LIBOQS_PATH: ${{ github.workspace }}/.build/pqc/native/lib/liboqs.so
+
+jobs:
+  conformance:
+    name: SDK suite including CLS-T01–T17
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WWAA_CLS_T17_REPORT: commerce-routine.json
+      WWAA_CLS_T17_RUNS: "100"
+      WWAA_CLS_T17_SEED: "561017"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e '.[test]'
+      - run: python scripts/build_oqs.py native
+      - run: python -B -m pytest -p no:cacheprovider -v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: commerce-routine
+          path: commerce-routine.json
+          if-no-files-found: error
+
+  extended:
+    name: Extended combined schedules
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      WWAA_CLS_T17_REPORT: commerce-extended.json
+      WWAA_CLS_T17_RUNS: ${{ inputs.runs || '10000' }}
+      WWAA_CLS_T17_SEED: ${{ inputs.seed || '561017' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -c 'import os, sys; sys.exit(int(os.environ["WWAA_CLS_T17_RUNS"]) < 10000)'
+      - run: python -m pip install -e '.[test]'
+      - run: python scripts/build_oqs.py native
+      - run: python -B -m pytest -p no:cacheprovider -vs tests/test_commerce_t17.py::test_CLS_T17_combined_stress
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: commerce-extended
+          path: commerce-extended.json
+          if-no-files-found: error
