@@ -9,6 +9,7 @@ from threading import Barrier, Event, local
 from unittest.mock import patch
 
 from test_commerce import Rig, allowed, stay
+
 from wwaa_core import commerce
 from wwaa_core.commerce import OwnerJournal, Refused
 

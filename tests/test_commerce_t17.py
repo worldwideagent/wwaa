@@ -20,6 +20,7 @@ from unittest.mock import patch
 import pytest
 from commerce_schedule import TIMEOUT, World, oracle, rows, run_race, snapshot
 from test_commerce import allowed
+
 from wwaa_core import commerce
 from wwaa_core.commerce import REQUEST, Owner, OwnerJournal, Refused, request, signed
 
