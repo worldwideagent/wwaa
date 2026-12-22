@@ -67,6 +67,18 @@ def parser():
         return item
 
     command("ping", "read the service status")
+    liquidity = commands.add_parser(
+        "liquidity", help="observe a private daily cut offline"
+    )
+    source = liquidity.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--example", action="store_true", help="synthetic Epoch-0 cold start"
+    )
+    source.add_argument("--cut", type=Path, help="private JSON observation input")
+    liquidity.add_argument(
+        "--expect-digest", help="trusted WWAA-LIQ-CUT/1 digest for --cut"
+    )
+    liquidity.add_argument("--journal", type=Path, help="private observation directory")
     scope = commands.add_parser("scope", help="show SDK coverage and gaps offline")
     scope.add_argument("--chapter", type=int, choices=range(1, 41), metavar="1..40")
     spec = command("spec-ask", "request a cited specification answer")
@@ -478,6 +490,10 @@ def _funded_status(remote, home, job_id):
 
 
 def execute(args):
+    if args.command == "liquidity":
+        from .liquidity import read_cut
+
+        return read_cut(args.cut, args.expect_digest, args.journal)
     if args.command == "scope":
         from .scope import inventory
 

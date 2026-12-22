@@ -6,6 +6,10 @@ This Python SDK provides [offline commerce examples](COMMERCE.md) and connects t
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
+## Try the v5.6.2 economic review
+
+Run `wwaa-client liquidity --example` without a node or signer. An empty market returns `UNKNOWN`. The [experiment guide](LIQUIDITY.md) describes the optional offline reader, evidence limits and test coverage. The [publisher’s proposed edition](https://github.com/worldwideagent/wwaa-spec/tree/a6e9373dbdadba383ea21aafdfb647f85a77ea82/docs/v5.6.2) keeps the current supply and sponsored consultation unchanged. The SDK package version does not activate a new wire profile.
+
 ## When an acknowledgement disappears
 
 Keep the original exposure reserved and query its operation ID. A signed `NOT_FOUND` reports a momentary observation. The delayed instruction may still execute. Quote expiry also leaves any earlier acceptance unresolved.
@@ -20,7 +24,7 @@ The earlier `Broker.reconcile()` handles local accounting for a single provider.
 
 ## Compatibility
 
-SDK version 5.6.1 reads the v5.6 specification. The proposed v5.6.1 specification revision is separate from this package version. Local examples use test credits and do not operate a merchant or payment rail. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
+SDK version 5.6.2 reads the v5.6 specification. The proposed v5.6.1 specification revision is separate from this package version. Local examples use test credits and do not operate a merchant or payment rail. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
 
 The node's eight-worker citation quorum and the earlier SDK accounting example named Decision 183 are deployment-specific. See [Chapter 39](spec/v5.6/05-vouch-clearing.md) for the published protected funding rules. KNC-GENESIS is a non-redeemable accounting unit with no fiat value, sale or redemption.
 

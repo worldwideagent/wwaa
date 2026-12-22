@@ -6,7 +6,7 @@ The SDK version is independent of the [v5.6 protocol baseline](https://github.co
 
 ## Read the map
 
-The 40 chapters include 13 with a mapped **local** component, 5 with a **client** call requiring a compatible peer, and 22 **outside** this SDK's implementation scope. Each chapter has one primary category. A chapter can include several obligations, including ones owned by entirely different actors. These counts do not measure conformance. None of the five deployment bundles has a production qualification in this package.
+The 40 chapters include 14 with a mapped **local** component, 5 with a **client** call requiring a compatible peer, and 21 **outside** this SDK's implementation scope. Each chapter has one primary category. A chapter can include several obligations, including ones owned by entirely different actors. These counts do not measure conformance. None of the five deployment bundles has a production qualification in this package.
 
 | Bundle | What a developer can try | What blocks a broader claim |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ The 40 chapters include 13 with a mapped **local** component, 5 with a **client*
 | 6. Scarcity | outside | No scarce-use authority | Last-seat admission, embargo enforcement and spendable supply |
 | 7. Value and royalties | local | [Integer share allocation and tariff postings in a supplied transaction](wwaa_core/vouch.py) · [test](tests/test_vouch_d183.py) | Proving real use, rights lineage or independent beneficiary payment |
 | 8. Multilateral clearing | local | [Reserve, dispute, abort or post one mature share claim in one local book](wwaa_core/vouch.py) · [test](tests/test_economic_composition.py) | Independent consent, multilateral netting, cross-book finality and external recovery |
-| 9. Commons research | outside | Named local pools appear in accounting examples | Program governance and operating a Commons |
+| 9. Monetary economics | local | [Offline observations on a fixed-supply KNC cut](wwaa_client/liquidity.py) · [test](tests/test_liquidity.py) | Live evidence collection, market calibration and monetary authority |
 | 10. Human continuity | outside | No endowment administrator | Eligibility, disbursement and continuity on appeal |
 | 11. Utilization | outside | No general utilization meter | Authoritative usage evidence, late corrections and ongoing royalty accrual |
 | 12. Enterprise enclaves | outside | No enclave boundary | Private graph enforcement and transfer of surviving liabilities |

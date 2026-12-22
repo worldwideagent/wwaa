@@ -78,12 +78,12 @@ _CHAPTERS = (
     ),
     (
         9,
-        "Commons research",
-        "outside",
-        None,
-        None,
-        "Named local pools appear in accounting examples",
-        "Program governance and operating a Commons",
+        "Monetary economics",
+        "local",
+        "wwaa_client/liquidity.py",
+        "tests/test_liquidity.py",
+        "Offline observations on a fixed-supply KNC cut",
+        "Live evidence collection, market calibration and monetary authority",
     ),
     (
         10,
