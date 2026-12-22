@@ -94,12 +94,17 @@ def verify_portable(remote, receipt: dict, *, expected_genesis_id=None) -> None:
 
 
 def export(remote, cid: str, out=None):
+    """Export a public receipt or its redacted checkpoint, never a private opening."""
     if not re.fullmatch("[0-9a-f]{64}", cid):
         raise ValueError("invalid receipt CID")
     receipt = remote.call("/api/receipts/" + cid)
-    if receipt.get("receipt_id") != cid:
+    if not isinstance(receipt, dict) or receipt.get("receipt_id") != cid:
         raise ValueError("unexpected receipt ID")
     verify_portable(remote, receipt)
+    # Inclusion and historical validity do not grant disclosure rights.
+    # This public path has no recipient-specific private export mandate.
+    if not receipt["public"] and ("payload" in receipt or "salt" in receipt):
+        raise PermissionError("restricted opening requires separate export authority")
     if out:
         write_json(out, receipt)
         return {"receipt_id": cid, "verified": True, "path": str(out)}

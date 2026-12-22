@@ -70,7 +70,13 @@ def credentials(path, hot, origin):
 
 
 def lookup_result(
-    remote: Remote, job_id: str, root_fp: str, commitment: str, *, timeout=15
+    remote: Remote,
+    job_id: str,
+    root_fp: str,
+    commitment: str,
+    *,
+    timeout=15,
+    expected_genesis_id: str | None = None,
 ):
     """Check the signed inclusion of this submission and its exact share payout."""
     if not re.fullmatch("[0-9a-f]{48,64}", job_id):
@@ -86,7 +92,9 @@ def lookup_result(
     receipt = result["receipt"]
     if not receipt:
         raise ValueError("missing settlement receipt")
-    verify_portable(remote, receipt)
+    verify_portable(remote, receipt, expected_genesis_id=expected_genesis_id)
+    if receipt.get("kind") != "SPEC_CONSULTATION":
+        raise ValueError("worker settlement requires a consultation receipt")
     payload = receipt["payload"]
     settled = result["status"] == "SETTLED"
     if (
@@ -168,6 +176,7 @@ def run(remote, path, hot, *, once, emit):
                     result["job_id"],
                     cert["claims"]["root_fp"],
                     result["local_commitment"],
+                    expected_genesis_id=cert["claims"]["audience"]["genesis_id"],
                 )
         elif result.get("status") not in ("IDLE", "SUBMISSION_REJECTED"):
             raise ValueError("worker did not receive a valid acknowledgement")

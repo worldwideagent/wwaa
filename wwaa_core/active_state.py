@@ -61,8 +61,13 @@ class WorkerLease:
         with self._lock:
             self._check(owner, fence)
             state = self._state
+            # Compare the same canonical representation carried across the
+            # handoff. Python equality alone conflates booleans and integers.
+            operations, holds = deepcopy(operations), deepcopy(holds)
             if any(
-                operations.get(key) != op for key, op in state["operations"].items()
+                key not in operations
+                or canonical_bytes(operations[key]) != canonical_bytes(op)
+                for key, op in state["operations"].items()
             ):
                 raise ValueError("prior operation altered")
             if any(holds.get(key) != hold for key, hold in state["holds"].items()):
@@ -96,8 +101,8 @@ class WorkerLease:
             if captured + max(pending, sum(holds.values())) > state["budget"]:
                 raise ValueError("aggregate budget exceeded")
             state.update(
-                operations=deepcopy(operations),
-                holds=deepcopy(holds),
+                operations=operations,
+                holds=holds,
                 watermark=state["watermark"] + 1,
                 receipts=state["receipts"] + list(receipts),
             )
