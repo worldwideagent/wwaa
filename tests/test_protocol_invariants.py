@@ -135,8 +135,9 @@ def test_dependency_graph():
 
 def test_worker_migration_preserves_unknown_and_fences_old_writer(signer):
     terms = {"price": 10, "version": 1}
+    # The legacy hold has no proven link to the operation. Cover both.
     lease = WorkerLease(
-        "job", "first", terms, budget=10, grants=["read"], recovery_ref="vault:1"
+        "job", "first", terms, budget=14, grants=["read"], recovery_ref="vault:1"
     )
     op = {
         "original": {
@@ -259,6 +260,75 @@ def test_fenced_lease_bounds_holds_and_rejects_boolean_fence():
             lease.record("owner", 0, {}, {"h": amount}, [])
 
 
+@pytest.mark.parametrize("status", ["reserved", "unknown"])
+def test_worker_checkpoint_carry_cannot_back_another_operation(status):
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "unknown", "amount": 7}
+    lease.record("a", 0, {"A": a}, {"A": 7, "carry": 3}, [])
+    captured = {"A": dict(a, status="captured")}
+    lease.record("a", 0, captured, {"carry": 3}, [])
+    b = {"provider": "p", "intent_cid": "second", "status": status, "amount": 3}
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, {**captured, "B": b}, {"carry": 3}, [])
+    lease.record("a", 0, captured, {"carry": 3}, [])
+
+
+def test_worker_checkpoint_partially_covered_operations():
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "reserved", "amount": 5}
+    b = {"provider": "p", "intent_cid": "second", "status": "unknown", "amount": 4}
+    # A needs 5 despite its hold of 2. B owes its full hold including excess.
+    ops = {"A": a, "B": b}
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, ops, {"A": 2, "B": 6}, [])
+    lease.record("a", 0, ops, {"A": 2, "B": 5}, [])
+    final = {key: dict(op, status="captured") for key, op in ops.items()}
+    lease.record("a", 0, final, {"B": 1}, [])
+
+
+def test_worker_legacy_unlinked_hold_requires_recovery_before_cutover(signer):
+    terms = {"v": 1}
+    lease = WorkerLease("job", "a", terms, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "unknown", "amount": 7}
+    holds = {"legacy": 7}
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, {"A": a}, holds, [])
+
+    # A pre-upgrade writer could already have this underfunded state in memory.
+    lease._state.update(operations={"A": a}, holds=holds, watermark=1)
+    key = signer.public_keys()["128f"]
+    cid = digest("WWAA-TERMS-v5.3", terms)
+    with pytest.raises(ValueError, match="budget"):
+        lease.migrate(
+            lease.export("a", 0, "b", signer), "b", key, supported_terms_cid=cid
+        )
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, {"A": a, "B": dict(a, amount=1)}, holds, [])
+    released = {"A": dict(a, status="released")}
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, {**released, "B": dict(a, amount=1)}, holds, [])
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, released, {**holds, "new": 1}, [])
+    with pytest.raises(ValueError, match="prior obligation"):
+        lease.record("a", 0, released, {}, [])
+    lease.record("a", 0, released, holds, ["recovered"])
+    state = lease.migrate(
+        lease.export("a", 0, "b", signer), "b", key, supported_terms_cid=cid
+    )
+    assert state["holds"] == holds and state["receipts"] == ["recovered"]
+
+
+def test_worker_legacy_shortfall_keeps_confirmed_capture(signer):
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "unknown", "amount": 7}
+    holds = {"legacy": 7}
+    lease._state.update(operations={"A": a}, holds=holds, watermark=1)
+    lease.record("a", 0, {"A": dict(a, status="captured")}, holds, ["confirmed"])
+    state = lease.export("a", 0, "b", signer)["body"]["state"]
+    assert state["operations"]["A"]["status"] == "captured"
+    assert state["holds"] == holds and state["budget"] == 10
+
+
 def test_rights_bound_allows_shared_node_but_denies_malformed_status():
     leaf = {"rights": ["read"], "complete": True, "fresh": True, "dependencies": []}
     grants = {"root": {**leaf, "dependencies": ["a", "a"]}, "a": leaf}
@@ -282,3 +352,162 @@ def test_worker_only_opens_after_all_eight_commitments_are_fixed():
     ]:
         with pytest.raises(ValueError):
             check_commitments(lease, commit, {"commitments": bad})
+
+
+@pytest.mark.parametrize(
+    "first,second", [("rejected", "confirmed"), ("confirmed", "rejected")]
+)
+def test_local_provider_inconsistent_finality_retains_both_and_stops_spending(
+    first, second
+):
+    mandate = Mandate("p", "d", {"A"}, {"provider"}, set(), 8, 100)
+    broker = Broker(mandate)
+    intent = Intent("a", "A", "provider", 8, "terms", "cid")
+    assert broker.reserve(intent, mandate, 1) == "ALLOW"
+    claim = {
+        "operation_id": "a",
+        "intent_cid": broker.snapshot()["a"]["intent_cid"],
+        "provider": "provider",
+        "outcome": first,
+    }
+
+    def verify(_, message, signature):
+        return signature == b"verified"
+
+    original = broker.reconcile("a", claim, b"verified", verify)
+    assert original == ("released" if first == "rejected" else "captured")
+    opposite = dict(claim, outcome=second)
+    assert broker.reconcile("a", opposite, b"wrong", verify) == original
+    assert broker.reconcile("a", opposite, b"verified", verify) == "review"
+    assert broker.remaining == 0
+    assert broker.reconcile("a", claim, b"verified", verify) == "review"
+    assert len(broker.observations("a")) == 2
+    assert (
+        broker.reserve(Intent("b", "A", "provider", 1, "terms", "cid"), mandate, 2)
+        == "DENY"
+    )
+
+
+def _checkpoint_reconciliation(signer, lost, outcome, final):
+    """Verify at the provider boundary, then move the same operation twice."""
+    terms = {"edition": "5.3"}
+    mandate = Mandate("owner", "agent", {"use"}, {"provider-a"}, set(), 7, 100)
+    broker = Broker(mandate)
+    lease = WorkerLease(
+        "job", "first", terms, budget=9, grants=["use"], recovery_ref="vault"
+    )
+    intent = Intent("op-1", "use", "provider-a", 7, "terms", "payload")
+    assert broker.reserve(intent, mandate, 1) == "ALLOW"
+    if lost:
+        assert broker.dropped_ack("op-1") == "unknown"
+    pending = broker.snapshot()
+    holds = {"op-1": 7, "carry": 2}
+    lease.record("first", 0, pending, holds, ["sent"])
+    key = signer.public_keys()["128f"]
+    cid = digest("WWAA-TERMS-v5.3", terms)
+    lease.migrate(
+        lease.export("first", 0, "second", signer),
+        "second",
+        key,
+        supported_terms_cid=cid,
+    )
+    evidence = {
+        "operation_id": "op-1",
+        "provider": "provider-a",
+        "intent_cid": pending["op-1"]["intent_cid"],
+        "outcome": outcome,
+    }
+
+    def verify(provider, payload, signature):
+        return provider == "provider-a" and crypto.verify(
+            "128f", key, payload, signature
+        )
+
+    signature = signer.sign("128f", canonical_bytes(evidence))
+    wrong = signer.sign("128f", b"other decision")
+    assert (
+        broker.reconcile("op-1", evidence, wrong, verify) == pending["op-1"]["status"]
+    )
+    assert broker.remaining == 0
+    with pytest.raises(ValueError, match="prior obligation"):
+        lease.record("second", 1, broker.snapshot(), {"carry": 2}, ["invalid"])
+    stale = lease.export("second", 1, "third", signer)
+    assert broker.reconcile("op-1", evidence, signature, verify) == final
+    assert broker.remaining == (7 if final == "released" else 0)
+    resolved = broker.snapshot()
+    assert resolved == {"op-1": dict(pending["op-1"], status=final)}
+    lease.record("second", 1, resolved, {"carry": 2}, [outcome])
+    with pytest.raises(ValueError, match="stale"):
+        lease.migrate(stale, "third", key, supported_terms_cid=cid)
+    state = lease.migrate(
+        lease.export("second", 1, "third", signer),
+        "third",
+        key,
+        supported_terms_cid=cid,
+    )
+    assert state["operations"] == resolved
+    assert state["holds"] == {"carry": 2}
+    assert state["receipts"] == ["sent", outcome]
+    assert (state["watermark"], state["fence"]) == (4, 2)
+    with pytest.raises(PermissionError):
+        lease.record("second", 1, pending, holds, [])
+    assert broker.reserve(intent, mandate, 2) == final
+    lease.record("third", 2, broker.snapshot(), state["holds"], [])
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["reserved", "unknown"])
+def test_worker_checkpoint_signed_confirmation(signer, lost):
+    _checkpoint_reconciliation(signer, lost, "confirmed", "captured")
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["reserved", "unknown"])
+def test_worker_checkpoint_signed_rejection(signer, lost):
+    _checkpoint_reconciliation(signer, lost, "rejected", "released")
+
+
+def test_worker_checkpoint_rejects_rebinding_and_double_release(signer):
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    op = {
+        "provider": "p",
+        "intent_cid": "i",
+        "amount": 7,
+        "status": "reserved",
+        "epoch": 1,
+    }
+    holds = {"one": 8, "carry": 2}
+    lease.record("a", 0, {"one": op}, holds, [])
+    op = dict(op, status="unknown")
+    lease.record("a", 0, {"one": op}, holds, [])
+    end = dict(op, status="captured")
+    for changed in [
+        dict(op, status="reserved"),
+        dict(end, provider="q"),
+        dict(end, amount=6),
+        dict(end, epoch=True),
+        dict(end, intent_cid="different"),
+        dict(end, delegate="x"),
+    ]:
+        with pytest.raises(ValueError, match="prior operation"):
+            lease.record("a", 0, {"one": changed}, {"one": 1, "carry": 2}, [])
+    for bad in [
+        {"one": 1},
+        {"carry": 2},
+        {"one": 0, "carry": 2},
+        {"one": 1, "carry": 1},
+    ]:
+        with pytest.raises(ValueError, match="prior obligation"):
+            lease.record("a", 0, {"one": end}, bad, ["bad"])
+    with pytest.raises(ValueError, match="prior obligation"):
+        lease.record("a", 0, {"one": op, "carry": dict(op, amount=2)}, holds, [])
+    remaining = {"one": 1, "carry": 2}
+    with pytest.raises(ValueError, match="budget"):
+        lease.record("a", 0, {"one": end, "extra": dict(end, amount=1)}, remaining, [])
+    lease.record("a", 0, {"one": end}, remaining, ["confirmed"])
+    for status in ("reserved", "unknown", "released"):
+        with pytest.raises(ValueError, match="prior operation"):
+            lease.record("a", 0, {"one": dict(end, status=status)}, remaining, [])
+    with pytest.raises(ValueError, match="prior obligation"):
+        lease.record("a", 0, {"one": end}, {"carry": 2}, [])
+    state = lease.export("a", 0, "b", signer)["body"]["state"]
+    assert state["watermark"] == 3 and state["receipts"] == ["confirmed"]
+    assert state["holds"] == remaining and state["operations"] == {"one": end}

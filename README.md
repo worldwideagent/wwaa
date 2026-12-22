@@ -1,13 +1,15 @@
 # WWAA v5.6 protocol SDK
 
-This Python SDK implements the [commerce closure profile](COMMERCE.md) and connects to [worldwideagent.ai](https://worldwideagent.ai) for cited answers, cooperative compute and signed execution receipts. It includes offline reference implementations of SPINE, mandates, the broker, portable worker state and VOUCH clearing.
+Use [the SDK scope map](SCOPE.md) or run `wwaa-client scope --chapter 40` offline. The map identifies local components, peer-dependent calls, tests and exclusions for all 40 chapters. No production deployment bundle is certified here.
+
+This Python SDK provides [offline commerce examples](COMMERCE.md) and connects to [worldwideagent.ai](https://worldwideagent.ai) for cited answers, cooperative compute and signed execution receipts. It includes offline reference implementations of SPINE, mandates, the broker, portable worker state and [single-book VOUCH operations](ECONOMIC-COMPOSITION.md).
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
 ## Read-only economics in SDK 5.6.2
 
 Start with [the local observatory](ECONOMIC-OBSERVATORY.md) and the
-[proposed v5.6.2 specification](https://github.com/worldwideagent/wwaa-spec/tree/main/docs/v5.6.2).
+[proposed v5.6.2 specification](https://github.com/worldwideagent/wwaa-spec/tree/a6e9373dbdadba383ea21aafdfb647f85a77ea82/docs/v5.6.2).
 Run `wwaa-client observe /path/to/snapshot.sqlite` on a trusted VOUCH snapshot.
 No signer or connection is required. Without independently pinned market
 evidence the result is `UNKNOWN`. Epoch-0 supply, protected balances, prices
@@ -27,7 +29,7 @@ The earlier `Broker.reconcile()` handles local accounting for a single provider.
 
 ## Compatibility
 
-SDK version 5.6.1 reads the v5.6 specification. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
+SDK version 5.6.2 reads the v5.6 specification. The proposed v5.6.1 specification revision is separate from this package version. Local examples use test credits and do not operate a merchant or payment rail. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
 
 The node's eight-worker citation quorum and the earlier SDK accounting example named Decision 183 are deployment-specific. See [Chapter 39](spec/v5.6/05-vouch-clearing.md) for the published protected funding rules. KNC-GENESIS is a non-redeemable accounting unit with no fiat value, sale or redemption.
 
@@ -93,7 +95,19 @@ wwaa-client worker --once
 
 Omit `--once` to poll continuously. A poll waits up to ten seconds for work. Workers submit one salted commitment, then reveal the result after the commit window closes. A committee needs five matching valid results among eight seats. Built-in backfill is disclosed in the result. A request to participate gives no guarantee of a lease or reward.
 
-The default certificate grants no spending budget and pledges no bond. To fund a consultation, issue a certificate with `--budget-micro-knc 10000000` against a funded account, then use `wwaa-client spec-ask --funded 'Explain worker migration'`. An optional `--bond-micro-knc` sets the worker stake per assignment. An invalid reveal can forfeit that stake. One KNC contains one million micro-KNC.
+Compute certificates in this revision bind the selected origin, verified genesis, policy epoch, operational key, public citation task and tariff. The issuer reads the node identity before asking the offline signer to sign. Use the same `--remote` for issuance, work and funded queries. Use HTTPS, fixed WWAP port 443 or HTTP on a disposable loopback node. Scoped actions decline alternate ports and connection fallback. Discovery metadata alone grants no authority.
+
+Reissue a certificate after changing the origin, key, epoch or tariff. Earlier certificates can still be inspected offline. Upgraded nodes decline them for live calls, and earlier nodes cannot accept the scoped audience. Confirm both peers support this change before issuing. Keep using read-only lookup if they differ. The SDK does not retry with a broader certificate.
+
+The default certificate grants no spending budget and pledges no bond. For a budget or a bond, set `WWAA_FOUNDER_FINGERPRINT` to an independently verified Founder fingerprint before issuance and use. To fund a consultation, issue a certificate with `--budget-micro-knc 10000000` against a funded account, then use `wwaa-client spec-ask --funded 'Explain worker migration'`. An optional `--bond-micro-knc` sets the worker stake per assignment. An invalid reveal can forfeit that stake. One KNC contains one million micro-KNC.
+
+A funded query writes a lookup handle under `~/.wwaa/funded/` (or `$WWAA_HOME/funded/`) before submission. The file holds the job ID, selected origin, genesis, expected charge and delegation digest. It contains no question or key material. If the reply goes missing, use the handle printed to standard error.
+
+```sh
+wwaa-client consultation-status "$JOB_ID"
+```
+
+The status command reads the original result and verifies the signed receipt against that handle. A missing job, missing receipt or unconfirmed result leaves the outcome unresolved. Do not submit a new funded query to check a previous one. A fresh request may spend again. A free node lookup still sends the query to that node. For a fully offline lookup use `--offline`.
 
 Signer sockets use mode 0600. Keep the key directory private and back it up securely. The operational process uses the hot SLH-DSA-SHAKE-128f and FrodoKEM keys. The offline signer alone loads the SLH-DSA-SHAKE-128s secret during issuance. For stronger custody, keep the root secret offline between issuances. Local process separation cannot protect against a compromised host or another process with your user privileges.
 

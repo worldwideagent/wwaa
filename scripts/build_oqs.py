@@ -1,7 +1,7 @@
 """Build the pinned native shared library for the WWAA client and signer."""
 import argparse
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 WORK = Path(__file__).resolve().parents[1] / ".build/pqc"
 REVISION = "5a1a854b0dc9f2141bdc771c555ee60c37950183"

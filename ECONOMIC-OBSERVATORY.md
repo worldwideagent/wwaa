@@ -34,6 +34,12 @@ wwaa-client observe /path/to/next.sqlite --scope scope.json \
 
 The [integration fixture](tests/test_liquidity_observer.py) constructs complete sample windows. [Synthetic sales](tests/test_liquidity_sales.py) show how to represent pending, reversed, mirrored and subsidized work. The local replay registry grows with unique units and cost lots since the supplied history began. Retain the entire private chain. A fresh history cannot identify reuse before its first checkpoint.
 
+## Keep a private audit trail
+
+Pass `--journal /path/to/private-directory` to retain canonical reports. Start at the first cut. Keep the directory private and separate from every account database. A replay leaves the original file unchanged. When supplying `--previous`, the matching report must already exist in this directory. Copy the entire directory for recovery and keep the latest trusted digest separately. This local archive cannot detect deletion of a whole history by its operator.
+
+For the same normalized evidence and preceding inputs, disagreements between observers leave both reports on disk and stop the command. Repeating the command or citing that history cannot resolve a disagreement. Have the owners review both records. A digest is an integrity check and carries no posting permission. Archive raw sources separately under their access rules. The archive requires local atomic hard links. Without this option the original read-only command writes only to standard output.
+
 ## Interpret the result
 
 | State | Reading |

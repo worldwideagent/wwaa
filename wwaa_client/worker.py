@@ -2,23 +2,41 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 
 import httpx
 
 from wwaa_core.canonical import b64
-from wwaa_core.spec_network import delegate, worker_once
+from wwaa_core.spec_network import (
+    compute_audience,
+    delegate,
+    require_audience,
+    worker_once,
+)
 from wwaa_core.vouch import live_value
 
 from .receipts import read_json, verify_portable, write_json
 from .remote import Remote, normalize_remote
 
 
-def authorize(path, root, hot, *, duration, budget_micro_knc, bond_micro_knc):
+def _current_node(origin, spends):
+    expected = os.getenv("WWAA_FOUNDER_FINGERPRINT")
+    if spends and not expected:
+        raise PermissionError(
+            "set an independently verified WWAA_FOUNDER_FINGERPRINT for funding or bonds"
+        )
+    with Remote(origin) as remote:
+        return remote.current_genesis(expected, now=time.time)
+
+
+def authorize(path, root, hot, *, origin, duration, budget_micro_knc, bond_micro_knc):
+    genesis = _current_node(origin, budget_micro_knc or bond_micro_knc)
     cert = delegate(
         root,
         hot,
+        audience=compute_audience(genesis, origin),
         duration=duration,
         budget_micro_knc=budget_micro_knc,
         bond_micro_knc=bond_micro_knc,
@@ -31,15 +49,31 @@ def authorize(path, root, hot, *, duration, budget_micro_knc, bond_micro_knc):
     }
 
 
-def credentials(path, hot):
+def credentials(path, hot, origin):
     cert = read_json(path)
     if cert["claims"]["delegate_pk"] != b64(hot.public_keys()["128f"]):
         raise PermissionError("delegation belongs to another operational key")
+    claims = cert["claims"]
+    target = claims["audience"]
+    if not isinstance(target, dict) or target.get("origin") != origin:
+        raise PermissionError(
+            "compute origin mismatch or legacy grant; issue a new grant"
+        )
+    genesis = _current_node(
+        origin, claims["budget_micro_knc"] or claims["bond_micro_knc"]
+    )
+    require_audience(claims, genesis, origin)
     return cert
 
 
 def lookup_result(
-    remote: Remote, job_id: str, root_fp: str, commitment: str, *, timeout=15
+    remote: Remote,
+    job_id: str,
+    root_fp: str,
+    commitment: str,
+    *,
+    timeout=15,
+    expected_genesis_id: str | None = None,
 ):
     """Check the signed inclusion of this submission and its exact share payout."""
     if not re.fullmatch("[0-9a-f]{48,64}", job_id):
@@ -55,7 +89,9 @@ def lookup_result(
     receipt = result["receipt"]
     if not receipt:
         raise ValueError("missing settlement receipt")
-    verify_portable(remote, receipt)
+    verify_portable(remote, receipt, expected_genesis_id=expected_genesis_id)
+    if receipt.get("kind") != "SPEC_CONSULTATION":
+        raise ValueError("worker settlement requires a consultation receipt")
     payload = receipt["payload"]
     settled = result["status"] == "SETTLED"
     if (
@@ -117,7 +153,7 @@ def lookup_result(
 def run(remote, path, hot, *, once, emit):
     remote = normalize_remote(remote)
     while True:
-        cert = credentials(path, hot)
+        cert = credentials(path, hot, remote)
         try:
             result = worker_once(remote, cert, hot)
         except httpx.HTTPStatusError as exc:
@@ -137,6 +173,7 @@ def run(remote, path, hot, *, once, emit):
                     result["job_id"],
                     cert["claims"]["root_fp"],
                     result["local_commitment"],
+                    expected_genesis_id=cert["claims"]["audience"]["genesis_id"],
                 )
         elif result.get("status") not in ("IDLE", "SUBMISSION_REJECTED"):
             raise ValueError("worker did not receive a valid acknowledgement")

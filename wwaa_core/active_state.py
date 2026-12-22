@@ -9,6 +9,58 @@ from .canonical import b64, canonical_bytes, digest, unb64
 from .crypto import verify
 
 PROFILE = "WWAA-ACTIVE-STATE-v5.3"
+_FINAL = ("captured", "released")
+_NEXT = {
+    "reserved": ("unknown", *_FINAL),
+    "unknown": _FINAL,
+    "captured": (),
+    "released": (),
+}
+
+
+def _settlements(previous, operations):
+    """Bound each one-time release by the original operation, never its replacement."""
+    settled = {}
+    for key, before in previous.items():
+        after = operations.get(key)
+        # Use the signed representation for *all* non-status fields, including
+        # extensions. Python equality alone conflates booleans and integers.
+        if after is None or canonical_bytes(
+            dict(after, status=before["status"])
+        ) != canonical_bytes(before):
+            raise ValueError("prior operation altered")
+        status = after["status"]
+        if status == before["status"]:
+            continue
+        if status not in _NEXT[before["status"]]:
+            raise ValueError("prior operation altered")
+        if status in _FINAL:
+            settled[key] = before["amount"]
+    return settled
+
+
+def _check_holds(state, operations, holds):
+    settled = _settlements(state["operations"], operations)
+    for key, held in state["holds"].items():
+        # A later operation cannot adopt a pre-existing independent obligation.
+        if key in operations and key not in state["operations"]:
+            raise ValueError("prior obligation altered")
+        if holds.get(key) == held:
+            continue
+        reduction = held - holds.get(key, 0)
+        if key not in settled or not 0 <= reduction <= settled[key]:
+            raise ValueError("prior obligation altered")
+
+
+def _exposure(operations, holds):
+    """Only a pending operation can overlap its own hold."""
+    used = sum(holds.values())
+    for key, op in operations.items():
+        if op["status"] == "captured":
+            used += op["amount"]
+        elif op["status"] in {"reserved", "unknown"}:
+            used += max(0, op["amount"] - holds.get(key, 0))
+    return used
 
 
 class WorkerLease:
@@ -57,47 +109,50 @@ class WorkerLease:
     def record(
         self, owner: str, fence: int, operations: dict, holds: dict, receipts: list[str]
     ):
-        """Append authorized evidence. A checkpoint cannot drop or rewrite prior duties."""
+        """Checkpoint a trusted reconciler's snapshot, never an unverified reply.
+
+        Reduce a same-ID hold alongside its operation's first final decision.
+        Differently named holds stay independent, even for equal amounts.
+        """
         with self._lock:
             self._check(owner, fence)
             state = self._state
-            if any(
-                operations.get(key) != op for key, op in state["operations"].items()
-            ):
-                raise ValueError("prior operation altered")
-            if any(holds.get(key) != hold for key, hold in state["holds"].items()):
-                raise ValueError("prior obligation altered")
+            operations, holds = deepcopy(operations), deepcopy(holds)
             for key, op in operations.items():
                 if (
-                    not key
+                    not isinstance(key, str)
+                    or not key
+                    or not isinstance(op, dict)
                     or not op.get("provider")
                     or not op.get("intent_cid")
-                    or op.get("status")
-                    not in ("reserved", "unknown", "released", "captured")
+                    or not isinstance(op.get("status"), str)
+                    or op["status"] not in _NEXT
                     or type(op.get("amount")) is not int
                     or op["amount"] < 0
                 ):
                     raise ValueError("incomplete operation")
             if any(
-                not key or type(value) is not int or value < 0
+                not isinstance(key, str)
+                or not key
+                or type(value) is not int
+                or value < 0
                 for key, value in holds.items()
             ):
                 raise ValueError("invalid hold")
-            captured = sum(
-                v["amount"] for v in operations.values() if v["status"] == "captured"
-            )
-            pending = sum(
-                v["amount"]
-                for v in operations.values()
-                if v["status"] in {"reserved", "unknown"}
-            )
-            # Holds collateralize pending obligations. Neither representation
-            # may exceed the uncaptured budget, even after a partial import.
-            if captured + max(pending, sum(holds.values())) > state["budget"]:
+            _check_holds(state, operations, holds)
+            prior = _exposure(state["operations"], state["holds"])
+            # An older writer may have pooled unrelated collateral. Allow
+            # recovery of existing obligations without admitting new work.
+            if prior > state["budget"] and (
+                operations.keys() - state["operations"].keys()
+                or holds.keys() - state["holds"].keys()
+            ):
+                raise ValueError("budget shortfall requires reconciliation")
+            if _exposure(operations, holds) > max(prior, state["budget"]):
                 raise ValueError("aggregate budget exceeded")
             state.update(
-                operations=deepcopy(operations),
-                holds=deepcopy(holds),
+                operations=operations,
+                holds=holds,
                 watermark=state["watermark"] + 1,
                 receipts=state["receipts"] + list(receipts),
             )
@@ -138,6 +193,11 @@ class WorkerLease:
         with self._lock:
             if canonical_bytes(body["state"]) != canonical_bytes(self._state):
                 raise ValueError("stale or incomplete snapshot")
+            if (
+                _exposure(self._state["operations"], self._state["holds"])
+                > self._state["budget"]
+            ):
+                raise ValueError("budget shortfall requires reconciliation")
             self._state["owner"] = target
             self._state["fence"] += 1
             self._state["watermark"] += 1

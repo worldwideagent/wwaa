@@ -144,6 +144,7 @@ def test_worker_verifies_committed_payout(monkeypatch):
     }
     receipt = {
         "receipt_id": "a",
+        "kind": "SPEC_CONSULTATION",
         "payload": {
             "job_id": job,
             "decision": "VERIFIED",
@@ -158,7 +159,7 @@ def test_worker_verifies_committed_payout(monkeypatch):
             assert path == "/api/compute/results/" + job
             return {"status": "SETTLED", "receipt": receipt}
 
-    monkeypatch.setattr(worker, "verify_portable", lambda *_: None)
+    monkeypatch.setattr(worker, "verify_portable", lambda *_, **__: None)
     result = worker.lookup_result(Service(), job, root, sealed)
     assert result["verified"] and result["payout_micro_knc"] == 190_000
     posting["deltas"]["acct:" + root] -= 1

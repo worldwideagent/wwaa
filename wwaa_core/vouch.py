@@ -8,6 +8,8 @@ is displayed separately and cannot be spent by any account.
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, dataclass
+from functools import wraps
 
 from .canonical import canonical_bytes, digest
 
@@ -20,6 +22,7 @@ RIGHTS_POOL = "UPSTREAM_SPEC_RIGHTS_POOL"
 AUDIT_POOL = "VERIFIER_AUDIT_POOL"
 TREASURY = "FOUNDER_CUSTODIAN_TREASURY"
 ENDOWMENT = "HUMAN_CONTINUITY_ENDOWMENT"
+SHARE_ASSET = "KNC-GENESIS:share"
 BUILTINS = tuple(f"worker_builtin_{i}" for i in range(8))
 GENESIS_ACCOUNTS = {
     SPEC_POOL: 8_000_000 * MICRO,
@@ -86,6 +89,42 @@ def split_shares(total: int, weights: dict[str, int]) -> dict[str, int]:
     return parts
 
 
+@dataclass(frozen=True)
+class ShareClaim:
+    """An entire, independently identified source slice on this D183 book."""
+
+    source_slice: str
+    debtor: str
+    creditor: str
+    asset: str
+    shares: int
+    matures_at: int
+    terms: str
+
+
+def _atomic_event(method):
+    """Keep receipts, postings and hold or clearing state in one savepoint."""
+
+    @wraps(method)
+    def apply(self, conn, *args, **kwargs):
+        # The caller may catch a statement error and commit unrelated work.
+        # A top-level SAVEPOINT would let RELEASE commit the event on its own.
+        if not conn.in_transaction:
+            raise ValueError("a VOUCH transaction is required")
+        conn.execute("SAVEPOINT vouch_event")
+        try:
+            result = method(self, conn, *args, **kwargs)
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO vouch_event")
+                conn.execute("RELEASE vouch_event")
+            raise
+        conn.execute("RELEASE vouch_event")
+        return result
+
+    return apply
+
+
 class Vouch:
     """Use the caller's database transaction for every posting and receipt."""
 
@@ -107,6 +146,11 @@ class Vouch:
         CREATE TABLE IF NOT EXISTS vouch_holds (
             hold_id TEXT PRIMARY KEY, payer TEXT, seller TEXT, principal INTEGER,
             expected_end INTEGER, shares INTEGER, status TEXT);
+        CREATE TABLE IF NOT EXISTS vouch_clear (
+            batch TEXT PRIMARY KEY, source_slice TEXT NOT NULL, claim TEXT NOT NULL,
+            phase TEXT NOT NULL, disputed INTEGER NOT NULL DEFAULT 0);
+        CREATE UNIQUE INDEX IF NOT EXISTS vouch_clear_exclusive
+            ON vouch_clear(source_slice) WHERE phase != 'ABORTED';
         """)
         with db.tx() as conn:
             if not conn.execute("SELECT 1 FROM vouch_clock").fetchone():
@@ -148,8 +192,6 @@ class Vouch:
 
     @staticmethod
     def _existing(conn, op_id, request):
-        if not conn.in_transaction:
-            raise ValueError("a VOUCH transaction is required")
         if not op_id:
             raise ValueError("missing operation ID")
         prev = conn.execute(
@@ -199,6 +241,7 @@ class Vouch:
             )
         return result
 
+    @_atomic_event
     def transfer(self, conn, source, dest, amount: int, op_id: str):
         req = ["transfer", source, dest, amount]
         old = self._existing(conn, op_id, req)
@@ -218,6 +261,123 @@ class Vouch:
             {"amount_micro_knc": amount},
         )
 
+    @staticmethod
+    def clear_status(conn, batch):
+        row = conn.execute(
+            "SELECT * FROM vouch_clear WHERE batch=?", (batch,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "batch": batch,
+            "claim": json.loads(row["claim"]),
+            "phase": row["phase"],
+            "disputed": bool(row["disputed"]),
+        }
+
+    @_atomic_event
+    def clear(self, conn, batch, claim: ShareClaim, action, authorize):
+        """Reserve or dispose one mature share claim in the caller's transaction.
+
+        The trusted book supplies canonical source identities and a read-only
+        authorization check over (batch, claim, prior phase, action). No network
+        vote, external payment, partial discharge or cross-book netting occurs.
+        Replays return the original event. Query clear_status for current state.
+        """
+        if type(claim) is not ShareClaim or any(
+            type(v) is not str or not v.strip()
+            for v in (
+                batch,
+                claim.source_slice,
+                claim.terms,
+                claim.debtor,
+                claim.creditor,
+            )
+        ):
+            raise ValueError("invalid share claim")
+        if (
+            claim.asset != SHARE_ASSET
+            or not _uint(claim.shares)
+            or claim.debtor in (claim.creditor, TREASURY, ENDOWMENT)
+            or claim.creditor == ENDOWMENT
+            or claim.debtor.startswith("hold:")
+            or claim.creditor.startswith("hold:")
+        ):
+            raise ValueError("invalid share asset or parties")
+        transitions = {
+            None: {"PREPARE": "PREPARED"},
+            "PREPARED": {
+                "COMMIT": "COMMITTED",
+                "ABORT": "ABORTED",
+                "DISPUTE": "DISPUTED",
+            },
+            "DISPUTED": {"RESOLVE_COMMIT": "COMMITTED", "RESOLVE_ABORT": "ABORTED"},
+        }
+        maturity = _uint(claim.matures_at)
+        fields = asdict(claim)
+        request = [action, batch, fields]
+        op = "clear:" + action + ":" + batch
+        prior = self._existing(conn, op, request)
+        if prior:
+            return prior
+        current = self.clear_status(conn, batch)
+        if current and current["claim"] != fields:
+            raise ValueError("different claim for batch")
+        if action == "DISPUTE" and current and current["disputed"]:
+            return {"batch": batch, "phase": "DISPUTED", "claim": fields}
+        phase = current["phase"] if current else None
+        target = transitions.get(phase, {}).get(action)
+        if not target:
+            raise ValueError("invalid clearing transition")
+        wire = canonical_bytes(fields).decode()
+        account = "hold:clear:" + batch
+        if phase is None and (
+            conn.execute(
+                "SELECT 1 FROM vouch_clear WHERE source_slice=? AND (phase!='ABORTED' OR claim!=?)",
+                (claim.source_slice, wire),
+            ).fetchone()
+            or conn.execute(
+                "SELECT 1 FROM vouch_holds WHERE hold_id=?", ("clear:" + batch,)
+            ).fetchone()
+        ):
+            raise ValueError("source slice or hold already claimed")
+        if authorize(batch, claim, phase, action) is not True:
+            raise ValueError("missing clearing authority")
+        now, idx = self._clock(conn, write=True)
+        if now < maturity:
+            raise ValueError("claim not mature")
+        if phase and self._owned(conn, account) != claim.shares:
+            raise ValueError("prepared shares missing")
+        event = {"batch": batch, "phase": target, "claim": fields}
+        if target == "DISPUTED":
+            conn.execute(
+                "UPDATE vouch_clear SET phase=?,disputed=1 WHERE batch=?",
+                (target, batch),
+            )
+            return event
+        recipient = claim.creditor if target == "COMMITTED" else claim.debtor
+        receipt = self._post(
+            conn,
+            op,
+            request,
+            now,
+            idx,
+            account if phase else claim.debtor,
+            {recipient if phase else account: claim.shares},
+            event,
+        )
+        if phase is None:
+            conn.execute(
+                "INSERT INTO vouch_clear(batch,source_slice,claim,phase) VALUES(?,?,?,?)",
+                (batch, claim.source_slice, wire, target),
+            )
+        else:
+            conn.execute(
+                "UPDATE vouch_clear SET phase=? WHERE batch=?", (target, batch)
+            )
+        return receipt
+
+    @_atomic_event
     def bounty(self, conn, root_fp: str):
         if not root_fp or root_fp.startswith("acct:"):
             raise ValueError("invalid root")
@@ -239,6 +399,7 @@ class Vouch:
             {"amount_micro_knc": amount},
         )
 
+    @_atomic_event
     def open_hold(
         self,
         conn,
@@ -259,6 +420,13 @@ class Vouch:
             return old
         if (
             not hold_id
+            or (
+                hold_id.startswith("clear:")
+                and conn.execute(
+                    "SELECT 1 FROM vouch_clear WHERE batch=?",
+                    (hold_id.removeprefix("clear:"),),
+                ).fetchone()
+            )
             or not payer
             or not seller
             or not _uint(principal)
@@ -301,6 +469,7 @@ class Vouch:
         )
         return result
 
+    @_atomic_event
     def _close(self, conn, hold_id, cancel, allocations, tariff=None, recipients=None):
         if tariff is None:
             if recipients is not None:
@@ -415,7 +584,7 @@ class Vouch:
             held = sum(
                 live_value(row[0], idx)
                 for row in conn.execute(
-                    "SELECT shares FROM vouch_holds WHERE status='OPEN'"
+                    "SELECT shares FROM vouch_accounts WHERE substr(account,1,5)='hold:'"
                 )
             )
             done = conn.execute(

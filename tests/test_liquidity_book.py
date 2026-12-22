@@ -176,6 +176,10 @@ def test_liq_t07_fixed_arithmetic_and_clock(host):
     assert replay_ticks(replay_ticks(Q64, a, 234), a, 43200 - 234) == replay_ticks(
         Q64, a, 43200
     )
+    research = 18446743020813230425
+    day = replay_ticks(Q64, research, 1440)
+    assert day == replay_ticks(replay_ticks(Q64, research, 777), research, 663)
+    assert day != advance_index(Q64, 86400)
     assert decay_numerator(1, Q64, Q64 - 1) == 1
     assert Q64 // Q64 - (Q64 - 1) // Q64 == 1
     assert checked_product(2**64 - 1, 2**64 + 1) == 2**128 - 1

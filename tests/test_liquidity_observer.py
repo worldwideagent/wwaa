@@ -264,6 +264,11 @@ def test_offline_cli_uses_only_supplied_files(payer, tmp_path, capsys, monkeypat
     assert cli.main(args) == 0
     result = capsys.readouterr().out
     assert json.loads(result) == run(book, manifest)
+    directory = tmp_path / "journal"
+    assert cli.main(args + ["--journal", str(directory)]) == 0
+    assert capsys.readouterr().out == result
+    (saved,) = directory.glob("*.json")
+    assert json.loads(saved.read_bytes()) == json.loads(result)
     assert "buyer-1" not in result and "operator-1" not in result
     assert cli.main(["observe", str(payer.path)]) == 0
     assert json.loads(capsys.readouterr().out)["state"] == "UNKNOWN"
@@ -307,3 +312,70 @@ def test_append_only_vintage_and_freshness(payer):
     fixed["as_of"] += day_limit
     stale = run(book, fixed, first)
     assert stale["state"] == "UNKNOWN" and "STALE_MARKET" in stale["stop_reasons"]
+
+
+def test_conflicting_readers_preserve_both_and_pause(payer, tmp_path):
+    from wwaa_client.observation_journal import append
+
+    book, manifest = cut(payer)
+    first = run(book, manifest)
+    archive = tmp_path / "history"
+    path = append(archive, manifest, first)
+    assert append(archive, manifest, first) == path
+    assert json.loads(path.read_bytes()) == first
+    other = dict(manifest, observer="a" * 64)
+    second = run(book, other)
+    assert second["report_digest"] != first["report_digest"]
+    append(archive, other, second)
+    next_book, following = cut(payer, day=2, prior=first["report_digest"])
+    later = run(next_book, following, first)
+    with pytest.raises(ValueError, match="predecessor"):
+        append(tmp_path / "empty", following, later)
+    append(archive, following, later)
+    # A second implementation returned a conflicting, internally sealed result.
+    bad = dict(second, state="MIXED")
+    del bad["report_digest"]
+    bad["report_digest"] = digest("VOUCH-LIQUIDITY/0.1/report", bad)
+    with pytest.raises(ValueError, match="disagreement"):
+        append(archive, other, bad)
+    assert len(list(archive.glob("*.json"))) == 4
+    for source, result in [(manifest, first), (following, later)]:
+        with pytest.raises(ValueError, match="disagreement"):
+            append(archive, source, result)
+    with pytest.raises(ValueError, match="pinned"):
+        append(archive, manifest, observe(book, manifest))
+
+
+def test_diagnostic_grid_and_inclusive_endpoints(payer):
+    from fractions import Fraction
+
+    from wwaa_core.liquidity import Window, _classify
+
+    _, manifest = cut(payer)
+    windows = []
+    for changes in (
+        {"funding_refusals": 0},
+        {"funding_refusals": 1},
+        {"funding_refusals": 0, "idle_float": True},
+        {"funding_refusals": 0, "spare_slots": 0, "capacity_refusals": 1},
+    ):
+        windows.append(
+            Window.model_validate(
+                dict(manifest, conditions=dict(manifest["conditions"], **changes))
+            )
+        )
+    for g in range(80, 121):
+        ratio = Fraction(g, 100)
+        for price in range(80, 121):
+            amount = manifest["policy"]["reference_micro"] * price // 100
+            sales = {"price_low_micro": amount, "price_high_micro": amount}
+            neutral, scarce, idle, exhausted = [
+                _classify(w, ratio, ratio, sales, set()) for w in windows
+            ]
+            assert (neutral == "IN_BAND") == (95 <= g <= 105 and 90 <= price <= 110)
+            assert (scarce == "TIGHT_REVIEW") == (g > 105 and price < 90)
+            assert (idle == "LOOSE_REVIEW") == (g < 95 and price > 110)
+            assert exhausted == "CAPACITY_REVIEW"
+            assert (
+                _classify(windows[-1], ratio, ratio, sales, {"OWNER_GAP"}) == "UNKNOWN"
+            )

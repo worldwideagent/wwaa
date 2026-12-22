@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -16,7 +17,11 @@ from wwaa_core import __version__
 from wwaa_core.canonical import b64, digest
 from wwaa_core.ledger import verify_receipt
 from wwaa_core.signer_client import SignerClient, socket_path
-from wwaa_core.spec_network import signed_request
+from wwaa_core.spec_network import (
+    COST,
+    funded_job_id,
+    signed_request,
+)
 
 from . import receipts, worker
 from .remote import DEFAULT_REMOTE, Remote, normalize_remote
@@ -56,11 +61,18 @@ def parser():
     _common(p)
     commands = p.add_subparsers(dest="command", required=True)
 
-    obs = commands.add_parser("observe", help="read a local Epoch-0 book without a signer")
+    obs = commands.add_parser(
+        "observe", help="read a local Epoch-0 book without a signer"
+    )
     obs.add_argument("book", type=Path, help="existing VOUCH SQLite snapshot")
-    obs.add_argument("--scope", type=Path, help="private account and lot classification JSON")
+    obs.add_argument(
+        "--scope", type=Path, help="private account and lot classification JSON"
+    )
     obs.add_argument("--manifest", type=Path, help="owner-verified daily evidence JSON")
     obs.add_argument("--expected-digest", help="independently pinned manifest digest")
+    obs.add_argument(
+        "--journal", type=Path, help="private append-only observation directory"
+    )
     obs.add_argument("--previous", type=Path, help="preceding observation report")
 
     def command(name, description):
@@ -69,6 +81,8 @@ def parser():
         return item
 
     command("ping", "read the service status")
+    scope = commands.add_parser("scope", help="show SDK coverage and gaps offline")
+    scope.add_argument("--chapter", type=int, choices=range(1, 41), metavar="1..40")
     spec = command("spec-ask", "request a cited specification answer")
     spec.add_argument("question", nargs="+")
     modes = spec.add_mutually_exclusive_group()
@@ -79,6 +93,8 @@ def parser():
     modes.add_argument(
         "--offline", action="store_true", help="open the bundled v5.6 reading guide"
     )
+    status = command("consultation-status", "read a funded job without resubmitting")
+    status.add_argument("job_id")
     grant = command("delegate", "issue a compute credential with the offline signer")
     grant.add_argument(
         "--duration", type=int, default=86400, help="validity in seconds"
@@ -91,6 +107,10 @@ def parser():
     receipt.add_argument("operation", choices=("export",))
     receipt.add_argument("cid")
     receipt.add_argument("--out", type=Path)
+    receipt.add_argument(
+        "--expect-block",
+        help="require the containing block hash from an independent checkpoint",
+    )
     ch = command("challenge", "request a signed challenge")
     ch.add_argument("--out", type=Path)
     solve = command("solve", "submit a local proposal")
@@ -447,7 +467,35 @@ def _salon(remote, args, hot, root):
     return result
 
 
+def _funded_status(remote, home, job_id):
+    if not re.fullmatch("[0-9a-f]{64}", job_id):
+        raise ValueError("invalid funded consultation handle")
+    record = receipts.read_json(home / "funded" / (job_id + ".json"))
+    if record["origin"] != remote.url or record["job_id"] != job_id:
+        raise ValueError("consultation belongs to a different origin")
+    genesis, _ = remote.genesis()
+    if record["genesis_id"] != genesis["genesis_id"]:
+        raise ValueError("consultation belongs to a different genesis")
+    result = remote.call("/api/compute/results/" + job_id)
+    receipt = result["receipt"]
+    if not receipt:
+        # An interruption may leave no receipt. Keep this observation provisional.
+        return {"job_id": job_id, "status": "UNCONFIRMED", "verified": False}
+    status = result["status"]
+    receipts.verify_funded(remote, receipt, record, status)
+    return {
+        "job_id": job_id,
+        "status": status,
+        "receipt_id": receipt["receipt_id"],
+        "verified": True,
+    }
+
+
 def execute(args):
+    if args.command == "scope":
+        from .scope import inventory
+
+        return inventory(args.chapter)
     if args.command == "spec-ask" and args.offline:
         from .spec_help import reading_guide
 
@@ -465,6 +513,7 @@ def execute(args):
             cert_path,
             root,
             hot,
+            origin=origin,
             duration=args.duration,
             budget_micro_knc=args.budget_micro_knc,
             bond_micro_knc=args.bond_micro_knc,
@@ -472,17 +521,35 @@ def execute(args):
     if args.command == "worker":
         return worker.run(origin, cert_path, hot, once=args.once, emit=emit)
     with Remote(origin) as remote:
+        if args.command == "consultation-status":
+            return _funded_status(remote, home, args.job_id)
         if args.command == "ping":
             return remote.call("/api/ping")
         if args.command == "receipts":
-            return receipts.export(remote, args.cid, args.out)
+            return receipts.export(
+                remote, args.cid, args.out, expected_block_hash=args.expect_block
+            )
         if args.command == "spec-ask":
-            data = {"q": " ".join(args.question)}
+            data: dict = {"q": " ".join(args.question)}
             if args.local:
                 data["local"] = 1
             if args.funded:
-                data = signed_request(
-                    worker.credentials(cert_path, hot), hot, "fund", data
+                cert = worker.credentials(cert_path, hot, origin)
+                data = signed_request(cert, hot, "fund", data)
+                job_id = funded_job_id(data["request"])
+                record = {
+                    "job_id": job_id,
+                    "funding_authority_cid": data["request"]["delegation_cid"],
+                    "origin": origin,
+                    "genesis_id": cert["claims"]["audience"]["genesis_id"],
+                    "cost_micro_knc": COST,
+                }
+                receipts.write_json(
+                    home / "funded" / (job_id + ".json"),
+                    record,
+                )
+                print(
+                    f"Funded consultation handle {job_id}", file=sys.stderr, flush=True
                 )
             result = remote.call("/api/spec-ask", data)
             receipt = result.pop("receipt", None)
@@ -495,8 +562,13 @@ def execute(args):
             ):
                 raise ValueError("missing consultation receipt")
             if receipt:
-                receipts.verify_portable(remote, receipt)
+                if args.funded:
+                    receipts.verify_funded(remote, receipt, record, "SETTLED")
+                else:
+                    receipts.verify_portable(remote, receipt)
                 payload = receipt["payload"]
+                if args.local:
+                    raise ValueError("unexpected settlement for a local lookup")
                 signed_fields = (
                     "job_id",
                     "decision",
@@ -507,7 +579,8 @@ def execute(args):
                     "committee_mode",
                 )
                 if receipt["kind"] != "SPEC_CONSULTATION" or any(
-                    payload[k] != result[k] for k in signed_fields
+                    type(payload[k]) is not type(result[k]) or payload[k] != result[k]
+                    for k in signed_fields
                 ):
                     raise ValueError("invalid answer receipt")
                 if result.get("claim_cid") != digest(

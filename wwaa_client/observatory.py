@@ -30,12 +30,17 @@ def inspect_local(args):
         scope["lots"] = [Lot(**item) for item in scope.get("lots", [])]
         if manifest is not None:
             scope.setdefault("as_of_stamp", manifest["end"])
-        return observe(
+        report = observe(
             read_book(args.book, **scope),
             manifest,
             expected_digest=args.expected_digest,
             previous=previous,
         )
+        if args.journal:
+            from .observation_journal import append
+
+            append(args.journal, manifest, report)
+        return report
     except (
         sqlite3.Error,
         KeyError,

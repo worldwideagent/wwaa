@@ -267,3 +267,36 @@ def test_correction_cannot_change_maturity_origin_or_create_fee_coverage():
     )
     assert measure(market(3), group_cap_bps=3333)["price_micro"] is None
     assert measure(market(3), group_cap_bps=3334)["price_micro"] == 12_000_000
+
+
+def test_correction_cannot_flip_payment_or_erase_a_refund():
+    void = sale(payment="VOID")
+    pending = revision(void, 3, payment="PENDING")
+    charged = sale()
+    partial = revision(charged, 4, refund_micro=2_000_000)
+    full = revision(partial, 5, refund_micro=12_000_000)
+    for chain in (
+        [void, revision(void, 2, payment="CAPTURED")],
+        [void, pending, revision(pending, 4, payment="CAPTURED")],
+        [charged, revision(charged, 2, payment="VOID")],
+        [charged, partial, revision(partial, 6, refund_micro=1_000_000)],
+        [charged, partial, full, revision(full, 6, refund_micro=0)],
+    ):
+        # Enough unrelated work to expose a missing stop, even in a deep market.
+        result = measure([*reversed(chain), *market()[1:]])
+        assert "BROKEN_REVISION" in result["stop_reasons"]
+        assert result["price_micro"] is None and result["units"] == 3
+    assert measure([void, pending])["excluded"] == {"PENDING": 1}
+    assert measure([charged, partial])["turnover_micro"] == 10_000_000
+    assert measure([charged, partial, full])["excluded"] == {"REVERSED": 1}
+
+
+def test_zero_fee_use_is_distinct_from_positive_fees_below_the_floor():
+    free = sale(1, fee_micro=0, audit_micro=0)
+    fully_credited = sale(2, offset_micro=240_000)
+    below = sale(3, offset_micro=239_999)
+    at_floor = sale(4, offset_micro=239_990)
+    result = measure([free, fully_credited, below, at_floor], fee_floor=10)
+    assert result["excluded"] == {"ZERO_FEE": 2, "LOW_FEE": 1}
+    assert result["units"] == 1
+    assert measure([fully_credited], fee_floor=0)["units"] == 0

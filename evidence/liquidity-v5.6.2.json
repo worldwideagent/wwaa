@@ -77,14 +77,15 @@
     }
   ],
   "sha256": {
-    "tests/test_liquidity_book.py": "6196528e39db02e741df833d2daffaea377b1f8e16d1cc368879f850dee893f9",
-    "tests/test_liquidity_observer.py": "d313e453e61a6930d4426e73ec49f4824e9bbc2c0926477ea6fbd227586f60a6",
-    "tests/test_liquidity_sales.py": "0d73b53080f249b072f36c7c79e945b82c1fdb1e110c7e8d6c4dadc779696175",
-    "wwaa_client/cli.py": "be43a3f0cb2b3080b8982528ed830d32e9554e19c0c3f732c36cbbccb2942c97",
-    "wwaa_client/observatory.py": "5d47079811db11deb6e1c678a2ecdbbc97cfdf1274b7bb595d65bdb31ee5c6d1",
+    "tests/test_liquidity_book.py": "627b91e56e307c93e2b191f44052acd95818b6b67e620c9a8e453fc4600636d9",
+    "tests/test_liquidity_observer.py": "6673dc6547d7b49f143d33a6df8bc542fed7bcd3f6cd0073d3157a5d005805bc",
+    "tests/test_liquidity_sales.py": "5f430ceca51aaf01bf5d1bcaa6c64661025c608af8d5ca6afdc2648a959b7f69",
+    "wwaa_client/cli.py": "659e2068818c0a0fa9a97c74901e4f9e1ee172f875e827f960d01a933487f4a0",
+    "wwaa_client/observation_journal.py": "ff314a615cdeacef54b676f1b5e002893567d5b4233141a68f0fe6359a6edabb",
+    "wwaa_client/observatory.py": "83b5a9abb30568d589e12ba1045c7c316aa7f8a2c5ad97fd7fe8f297b5cadfca",
     "wwaa_core/liquidity.py": "26d9dadbe2b929c17eba081127d0e5f8e483a53da2a960951366eddfa6d7d461",
     "wwaa_core/liquidity_book.py": "c57c078a142623132fd3655cd9f6cfc3aa74f812894838f2b570d28d1c647385",
-    "wwaa_core/liquidity_sales.py": "b5304fd3a846162cd5aaa225b01db8310138fa134d2009e8cee06fdf6e69756b",
-    "wwaa_core/vouch.py": "c0f5fb6b0febf508fcf2410e0d5b9c156f6f9851b6320a58431476146d3aca91"
+    "wwaa_core/liquidity_sales.py": "80981ac99631c39de21303a00909d86dde9ea497785000b807c813b407d4579c",
+    "wwaa_core/vouch.py": "a1791d9aa83c385cf7fb4a4307a8b6aabe6a7e025ddd3d802d141de10c67f0df"
   }
 }

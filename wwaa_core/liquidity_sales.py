@@ -128,6 +128,7 @@ def revision_digest(row):
 def _latest(rows):
     ordered = sorted(rows, key=lambda r: r["revision"])
     prior = None
+    disposition = None
     fixed = (
         *_GROUPS,
         "funding",
@@ -143,9 +144,16 @@ def _latest(rows):
             return None
         if n and (
             row["time"] < ordered[n - 1]["time"]
+            or row["refund_micro"] < ordered[n - 1]["refund_micro"]
             or any(row[k] != ordered[0][k] for k in fixed)
         ):
             return None
+        # A contested cut can suspend reliance. It cannot erase the original
+        # disposition. A reversal of a capture adds to the cumulative refund.
+        if row["payment"] != "PENDING":
+            if disposition is not None and row["payment"] != disposition:
+                return None
+            disposition = row["payment"]
         prior = revision_digest(row)
     return ordered[-1]
 
@@ -249,9 +257,12 @@ def _exclude(row, links, components, first, as_of, maturity, fee_floor):
         return "NON_MARKET"
     if row["time"] + maturity > as_of:
         return "IMMATURE"
-    if row["fee_micro"] - row["offset_micro"] > _price(row):
+    net_fee = row["fee_micro"] - row["offset_micro"]
+    if net_fee > _price(row):
         return "UNATTRIBUTED_FEE"
-    if row["fee_micro"] - row["offset_micro"] < max(1, fee_floor):
+    if not net_fee:
+        return "ZERO_FEE"
+    if net_fee < fee_floor:
         return "LOW_FEE"
 
 
