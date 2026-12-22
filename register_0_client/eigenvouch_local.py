@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 
 def personalized_pagerank(
@@ -47,3 +48,67 @@ def personalized_pagerank(
         if delta < 1e-12:
             break
     return scores
+
+
+@dataclass(frozen=True, order=True)
+class Outcome:
+    """Caller-verified local evidence, with canonical operator and lot IDs."""
+
+    observer: str
+    scope: str
+    outcome: str
+    origin: str
+    collateral: str
+    source: str
+    target: str
+    status: str
+    sponsor: str = ""
+
+
+def rank_outcomes(
+    observer: str, scope: str, seeds: Iterable[str], observations: Iterable[Outcome]
+):
+    """Rank one observer's complete policy snapshot and return excluded evidence.
+
+    The caller resolves aliases and binds scope to domain and model revision.
+    Missing provenance, shared funding, linked outcomes and cycles need review.
+    A score provides no authorization, verdict, payout or collateral.
+    """
+    if not observer or not scope:
+        raise ValueError("observer and scope required")
+    rows = {r for r in observations if r.observer == observer and r.scope == scope}
+    outcomes = Counter(r.outcome for r in rows)
+    origins = Counter(r.origin for r in rows)
+    lots = Counter(r.collateral for r in rows)
+    eligible = {
+        r
+        for r in rows
+        if r.status == "EARNED"
+        and r.sponsor == ""
+        and all(
+            v.strip() for v in (r.outcome, r.origin, r.collateral, r.source, r.target)
+        )
+        and outcomes[r.outcome] == origins[r.origin] == lots[r.collateral] == 1
+    }
+    # Include return paths through disputed or sponsored evidence. Removing
+    # their scores first must not turn a linked cycle into independent votes.
+    graph = defaultdict(set)
+    for r in rows:
+        if r.source.strip() and r.target.strip():
+            graph[r.source].add(r.target)
+
+    def cyclic(r):
+        pending = [r.target]
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if node == r.source:
+                return True
+            if node not in seen:
+                seen.add(node)
+                pending.extend(graph.get(node, ()))
+        return False
+
+    accepted = {r for r in eligible if not cyclic(r)}
+    edges = {(r.source, r.target) for r in accepted}
+    return personalized_pagerank(seeds, edges), tuple(sorted(rows - accepted))
