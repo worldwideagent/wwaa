@@ -202,7 +202,71 @@ def test_pre_upgrade_release_checked_before_budget_can_be_reused(tmp_path, valid
 def test_old_sql_writer_cannot_dispatch_through_a_cutover(tmp_path):
     r = Rig(tmp_path)
     r.start()
-    with sqlite3.connect(r.b.path) as old:
-        with pytest.raises(sqlite3.DatabaseError):
-            old.execute("UPDATE purchases SET spent=0 WHERE op='A'")
+    with sqlite3.connect(r.b.path) as old, pytest.raises(sqlite3.DatabaseError):
+        old.execute("UPDATE purchases SET spent=0 WHERE op='A'")
     assert r.b.remaining == 2
+
+
+@pytest.mark.parametrize("observe", ["poll", "retry", "after_signing"])
+def test_funding_loss_sticks_without_a_receipt(tmp_path, observe):
+    funded = [True]
+    r = Rig(
+        tmp_path, verify_funding=lambda *_: funded[0], funding_clock=lambda: (2, Q64)
+    )
+    cover = Coverage("backing", "lien", "6", "2", str(Q64), 6, 50)
+
+    def lose_funding(payload):
+        funded[0] = False
+        return r.sign("guest")(payload)
+
+    if observe == "after_signing":
+        r.b.signer = lose_funding
+        with pytest.raises(Refused):
+            r.start(coverage=cover)
+    else:
+        r.start(coverage=cover)
+        funded[0] = False
+        if observe == "poll":
+            r.b.check_horizon("A", 3, Q64)
+        else:
+            with pytest.raises(Refused):
+                r.b.execute("A", r.auth, 3, retry=True)
+    funded[0] = True
+    r.b = r.broker()
+    assert r.b.status("A", 4)["coverage"] == "COVERAGE_BREACH"
+    with pytest.raises(Refused):
+        r.b.execute("A", r.auth, 4, retry=True)
+    r.all(r.close())
+    assert r.b.remaining == 2
+    assert r.b.status("A", 6)["next_action"] == "REVIEW"
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("expiry", ["mandate", "retry"])
+def test_recheck_live_time_after_signing(tmp_path, indexed, expiry):
+    from dataclasses import replace
+
+    clock = [1]
+    options = (
+        {"funding_clock": lambda: (clock[0], Q64), "verify_funding": allowed}
+        if indexed
+        else {"decision_clock": lambda: clock[0]}
+    )
+    r = Rig(tmp_path, **options)
+    grant = replace(r.auth, expires_at=4) if expiry == "mandate" else r.auth
+    cover = Coverage("backing", "lien", "6", "2", str(Q64), 6, 120) if indexed else None
+    r.b.reserve(r.p, "need", grant, 1, review_at=120, coverage=cover)
+
+    def pause(payload):
+        clock[0] = 4 if expiry == "mandate" else 90
+        return r.sign("guest")(payload)
+
+    r.b.signer = pause
+    clock[0] = 2
+    with pytest.raises(Refused):
+        r.b.execute("A", grant, 2)
+    with sqlite3.connect(r.b.path) as db:
+        assert not db.execute("SELECT 1 FROM signed_commands").fetchone()
+    assert r.b.status("A", clock[0])["exposure"] == 8
+    with pytest.raises(Refused):
+        r.broker().execute("A", grant, 2, retry=True)

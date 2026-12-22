@@ -30,6 +30,10 @@ class Refused(ValueError):
     """A command cannot be admitted. Query the journal before resubmitting."""
 
 
+class _LostCover(Exception):
+    """Abort the attempted instruction but commit a scoped funding stop."""
+
+
 def check(condition, message):
     if not condition:
         raise Refused(message)
@@ -529,6 +533,7 @@ class ClosureBroker:
         restore_refunds=True,
         verify_funding=None,
         funding_clock=None,
+        decision_clock=None,
         review_channel="principal",
         poll_seconds=60,
     ):
@@ -549,9 +554,11 @@ class ClosureBroker:
         self.path, self.root, self.signer, self.verify = path, root, signer, verify
         self.writer, self.asset, self.restore_refunds = writer, asset, restore_refunds
         self.verify_funding = verify_funding
-        self._binding = encode(
-            [policy(root), asset, restore_refunds, verify_funding is not None]
+        check(
+            decision_clock is None or callable(decision_clock), "invalid decision clock"
         )
+        self.decision_clock = decision_clock
+        self._binding = self._policy_binding()
         self._read_only = False
         with transaction(path) as db:
             db.execute(
@@ -643,6 +650,26 @@ class ClosureBroker:
         db.execute("UPDATE purchases SET spent=? WHERE op=?", (p.intent.amount, p.op))
         return "REVIEW"
 
+    def _policy_binding(self):
+        parts = [
+            policy(self.root),
+            self.asset,
+            self.restore_refunds,
+            self.verify_funding is not None,
+        ]
+        if self.decision_clock is not None:
+            parts.append("live-decision-clock")
+        return encode(parts)
+
+    def _instant(self, now):
+        samples = [now]
+        if self.decision_clock is not None:
+            samples.append(self.decision_clock())
+        if self.funding_clock is not None:
+            samples.append(self.funding_clock()[0])
+        check(all(amount(t) for t in samples), "invalid decision time")
+        return max(samples)
+
     def _writable(self):
         check(
             not self._read_only and self.writer() is True, "read-only or stale writer"
@@ -651,6 +678,7 @@ class ClosureBroker:
     @contextmanager
     def _write(self):
         """Recheck an external lease after callbacks, while still serialized."""
+        lost = False
         with transaction(self.path) as db:
             self._writable()
             self._writer_connection(db)
@@ -660,19 +688,23 @@ class ClosureBroker:
             check(
                 binding
                 and binding[0] == self._binding
-                and self._binding
-                == encode(
-                    [
-                        policy(self.root),
-                        self.asset,
-                        self.restore_refunds,
-                        self.verify_funding is not None,
-                    ]
-                ),
+                and self._binding == self._policy_binding(),
                 "dedicated budget or policy mismatch",
             )
-            yield db
+            db.execute("SAVEPOINT attempt")
+            try:
+                yield db
+            except _LostCover as exc:
+                db.execute("ROLLBACK TO attempt")
+                db.execute(
+                    "UPDATE purchases SET stopped=1,breached=1 WHERE op=?",
+                    (exc.args[0],),
+                )
+                lost = True
+            db.execute("RELEASE attempt")
             self._writable()
+        if lost:
+            raise Refused("funding unavailable")
 
     @staticmethod
     def _row(db, op):
@@ -902,7 +934,6 @@ class ClosureBroker:
                 ).fetchone(),
                 "purchase under review",
             )
-            self._admit(db, p, mandate, now, grants)
             check(
                 (coverage is None) == (self.verify_funding is None),
                 "coverage required or unsupported",
@@ -928,6 +959,11 @@ class ClosureBroker:
                         "funding lot reused",
                     )
                     db.execute("INSERT INTO funding_lots VALUES(?,?)", (lot, p.op))
+            instant = self._instant(now)
+            check(instant < review_at, "review deadline passed")
+            if coverage is not None:
+                coverage.check(p.intent.amount, instant)
+            self._admit(db, p, mandate, instant, grants)
             db.execute(
                 """INSERT INTO purchases
                 (op,plan,choice,generation,delegate,grant_digest,spent,state,stopped,coverage,review_at)
@@ -967,9 +1003,21 @@ class ClosureBroker:
             prior = self._predecessor(db, row["choice"], row["generation"] - 1)
             self._need(remaining_need, prior, p)
         self._check_budget(db, mandate)
-        if row["coverage"]:
-            Coverage(**strict_loads(row["coverage"])).check(p.intent.amount, now)
-            check(not self._uncovered(row, now), "funding unavailable")
+        if row["coverage"] and self._uncovered(row, now):
+            raise _LostCover(p.op)
+        # Sample again after all local verifiers and the signer. A timestamp
+        # captured by the caller before a delay cannot extend a live grant.
+        instant = self._instant(now)
+        if (
+            row["coverage"]
+            and instant >= Coverage(**strict_loads(row["coverage"])).until
+        ):
+            raise _LostCover(p.op)
+        check(
+            instant < min(p.accept_until, p.retry_until)
+            and Broker(self.root).decide(p.intent, mandate, instant, grants) == "ALLOW",
+            "authorization expired",
+        )
 
     def _command(
         self, body, op, *, mandate=None, now=None, grants=None, remaining_need=None
@@ -1244,7 +1292,9 @@ class ClosureBroker:
             )
             cover = Coverage(**strict_loads(r["coverage"]))
             if r["state"] not in {"RELEASED", "SETTLED"} and (
-                now >= cover.until or index < int(cover.floor_index)
+                now >= cover.until
+                or index < int(cover.floor_index)
+                or self._uncovered(r, now)
             ):
                 db.execute(
                     "UPDATE purchases SET stopped=1,breached=1 WHERE op=?", (op,)
