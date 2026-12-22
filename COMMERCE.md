@@ -22,7 +22,10 @@ Use [the module](wwaa_core/commerce.py) with [these executable examples](tests/t
 4. Each `OwnerJournal` verifies the command and serializes it against its slot. Put local room or ledger updates in the optional `apply(db, purchase, kind, refund)` hook on the **same SQLite connection**. The hook must check local eligibility and remedy terms, roll back by raising on failure, and never contact a remote provider inside the transaction. Without a hook the journal models only the owner's decision. Protect status reads at the transport boundary. No caller may submit receipts as commands.
 5. On withdrawal call `close(op, close_id, authorize)`. The callback checks independent authority for this action. Deliver the signed command to all owners. A prior booking remains an effect. A separately authorized `close(op, remedy_id, authorize, refund=6)` requests reversal of an existing effect. A payment refund must match that command. Lost responses are recoverable through owner status and replay of the same command ID.
 6. Pass each complete package to `receive(op, package)`. Each package carries a signed receipt and the evidence committed by it. The broker independently checks identities, scope, action, owner manifest, epochs, child bindings, evidence and version history. It records at most one budget adjustment. Check `status(op, now)` for per-owner observations, missing evidence, next poll, exposure, review route and coverage. Route overdue cases to the named reviewer. Timers grant no release.
-7. To reserve B, reuse the same choice and slice and pass `predecessor=A.op`, its exact `generation`, and `remaining_need=confirm_still_needed`. The callback receives both plans. Check continued capability of every adapter in that decision. The transaction rechecks A's closure, B's mandate and budget, advances the generation and creates B's outbox entry. Two clients cannot both commit the same generation, even for a free stay.
+7. To reserve B, reuse the same choice and slice and pass `predecessor=A.op`, its exact `generation`, and `remaining_need=confirm_still_needed`. The callback receives both plans. Check continued capability of every adapter in that decision. The transaction rechecks all prior closures and accounting, B's mandate and budget, advances the generation and creates B's outbox entry. Two clients cannot both commit the same generation, even for a free stay.
+8. For **every successor handoff**, including retries, call `execute(B.op, mandate, now, remaining_need=confirm_still_needed)`. This is required on the v5.6.1 SDK even for a successor already reserved by a v5.6 client. The callback can run several times inside a writer transaction. Keep it local, repeatable and free of side effects. Return true only while the need, authority and capability checks are current. Hold external permissions through commit. Missing confirmation withholds the instruction. A failed handoff may already have marked possible delivery. Query status and recover the same operation.
+
+The adapter retains the original profile and accepted plan. For an older operation keep its original terms, slot identities, barriers, issuer verification and evidence. If current authority or the old profile cannot be established, continue recovery and withhold dependent execution. A contradictory authenticated receipt can suspend several generations of one choice. The broker retains every scoped observation, restores the disputed exposure and counts any outstanding successor separately. Review any instruction already delivered to a provider. A local freeze cannot retract it.
 
 ### Operational boundaries
 
@@ -34,7 +37,7 @@ Use [the module](wwaa_core/commerce.py) with [these executable examples](tests/t
 
 ## Acceptance coverage
 
-Run `python -m pytest -v tests/test_commerce.py` after installing the SDK test dependencies. The test names match [Chapter 40, pages 744–745](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/40-commerce-closure-and-replacement.md#page-744).
+Run `python -B -m pytest -p no:cacheprovider -v tests/test_commerce*.py` after installing the SDK test dependencies. The first sixteen cases match [Chapter 40, pages 744–745](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/40-commerce-closure-and-replacement.md#page-744). [CLS-T17](tests/test_commerce_t17.py) exercises their composition. The [audit](COMMERCE-AUDIT.md) documents the baseline and defect reproducers.
 
 | ID | What the local test exercises |
 | --- | --- |
@@ -54,5 +57,36 @@ Run `python -m pytest -v tests/test_commerce.py` after installing the SDK test d
 | CLS-T14 | Retain conflicting signed evidence and suspend the affected choice. |
 | CLS-T15 | Preserve indexed claims, exclusive lien and unused credit with and without a prior poll. |
 | CLS-T16 | Keep a silent owner's exposure visible, route to review and schedule another check. |
+| CLS-T17-A | Void A at its original payment slot, withhold the evidence, race B and C after release, then deliver A's delayed capture. |
+| CLS-T17-B | Capture first. Deny paid and free substitutes through a pending refund, then allow one claim. |
+| CLS-T17-C | Overlap both claims with the first decisive evidence. Force all six journal orders and check a stale read against a competing generation. |
+| CLS-T17-D | Replay aliases, the original charge and later reversal. Count actual payment postings. |
+| CLS-T17-E | Retain an authenticated conflicting charge before admission, around dispatch and after another generation. Recheck unaffected choices. |
+| CLS-T17-F | Retain exposure for a live order after a partial refund. Verify 8 charged, 6 refunded, 2 retained under net and gross limits. |
+| CLS-T17-G | Require an offline child's fence. Refuse a stale snapshot and an old writer through transfer. |
+| CLS-T17-H | Interrupt both sides of owner, evidence, generation, outbox and signing commits. Reopen the databases and retry after losing a delivery acknowledgement. |
+| CLS-T17-I | Withhold payment evidence beyond every deadline, route review and resume only on a confirmed decision. |
 
 These cases exercise the local state machine. Repeat them against each integrated owner, its durable store, actual dispatch paths, funding source and failover service before enabling automatic replacement for that deployment.
+
+### Reproducing a concurrent result
+
+[The fixture](tests/commerce_schedule.py) runs four workers. Capture X and void V compete on one payment database. Independent broker clients B and C enter reservation before the decisive receipt R can commit. R is the signed void or final reversal after a capture. B and C target the same generation. The broker starts with 100 units, A reserves 8 and each rival asks for 7 or 0. One operator or three operators sign the room, inventory and payment facts. Each role has its own file and a transactional business table. Barriers and waits run outside the database locks. The observed order comes from entering the SQLite write transaction and checking its contents. A refused transaction has no committed changes.
+
+The [recorded 100 schedules](evidence/commerce-t17.json) include launch order, observed writer order, both first attempts, whether a retry was needed, final winner and duration. Each observation identifies the worker, A's status, the visible generation and the transaction outcome. The seed reproduces launches and parameters. Operating system scheduling can change actual outcomes. To replay an observed serialization, select its transaction order, first payment decision, price and operator configuration. For example, the following runs a capture with R before both paid claims under one operator.
+
+```sh
+python -B -m pytest -p no:cacheprovider -v \
+  'tests/test_commerce_t17.py::test_CLS_T17_concurrent_payment_finality_and_successor_admission[RBC-capture-paid-single]'
+```
+
+Run a longer sample locally with the same test as the extended CI job.
+
+```sh
+WWAA_CLS_T17_RUNS=10000 WWAA_CLS_T17_SEED=561017 \
+  WWAA_CLS_T17_REPORT=commerce-extended.json \
+  python -B -m pytest -p no:cacheprovider -vs \
+  tests/test_commerce_t17.py::test_CLS_T17_combined_stress
+```
+
+[SDK CI](.github/workflows/commerce.yml) builds the pinned native library and runs the full suite, including all forced orders and 100 combined schedules, for pull requests, hardening and main branch pushes, version tags and published releases. The Sunday 03:17 UTC schedule and manual workflow also run at least 10,000 combined schedules. Choose the workflow in Actions and set the `runs` and `seed` inputs. Download the `commerce-routine` or `commerce-extended` artifact for JSON observations, including any failing index and partial trace. A green local run alone does not qualify a production rail.

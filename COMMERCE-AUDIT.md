@@ -46,3 +46,38 @@ an eight-unit purchase and disposable Ed25519 identities.
 | Withdraw funding between the execution outbox and signing | Original command was signed | Keep exposure and withhold the command |
 | Signer offline, three owners refer to the unsigned close outbox entry | RELEASED | Keep the claim under review |
 | After release, payment owner signs a reversal citing an unknown remedy | Receipt rejected before retention | Keep both accounts of the event and hold the disputed ceiling |
+
+## Verification after repair
+
+The original seven [witnesses](tests/test_commerce_composition.py) were
+committed in `4e7b931`, before the SDK repair in `0df1fc4`. They all pass
+with that repair. The existing 30 Chapter 40 cases also pass. Neither the
+signed schema nor an accepted purchase changes. A successor caller must now
+supply fresh need confirmation at execution. A lost owner or broker lease
+rolls the transaction back. The broker verifies command issuance and
+revalidates the closure evidence and credited amount of each consumed
+generation before another commitment and its dispatch.
+
+The additional 89 collected CLS-T17 cases passed in three local runs.
+Forty-eight forced combinations and one stress test passed in 65.61 s.
+The other A–G cases passed in 10.92 s and the recovery, authority and
+negative controls passed in 9.75 s. These are separate pytest measurements.
+
+The [stress record](evidence/commerce-t17.json) covers 100 fresh file-backed
+histories in 40.977 s, seed 561017. Capture won 52 times, void 48. B won
+47 and C won 53. In 35 histories both initial claims were refused before
+R and a second race admitted one successor. All six broker orders occurred.
+The [replay instructions](COMMERCE.md#reproducing-a-concurrent-result)
+explain the event labels, failure traces and longer CI job.
+
+The oracle reads raw business postings, evidence, purchase states, spending,
+generation, adjustment, outbox and signature records independently of the
+broker's eligibility decision. Fixture-only negative controls remove required
+evidence, duplicate credits, change spending, reuse generations, add another
+winner, issue an unauthorized command or remove an outbox entry on a copy.
+Each invalid projection fails the oracle. Commit interruptions use exceptions
+around real database transactions, aborting SQLite triggers and reopened
+connections. These checks do not simulate media loss, a power failure, a
+malicious database administrator or a network partition between authorities.
+The longer 10,000-schedule workflow is configurable. This local record
+covers only the 100-schedule sample.
