@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
+
 from wwaa_core.spine_journal import StaleRevision, StateJournal
 
 
@@ -57,7 +58,7 @@ def test_spine_dependency_retraction(tmp_path, withdraw_first):
             assert b.read("answer") == "old"
             c1 = b.stage("worker", "queued", depends=[b1])
             b.decide("queue", c1, key)
-            assert_supported(path, dict(source=a1, other=safe, answer=b1, worker=c1))
+            assert_supported(path, {"source": a1, "other": safe, "answer": b1, "worker": c1})
             a.decide("withdraw", a1, key, retract=True)
             assert b.decide("use", b1, key) == 3  # replay returns history, no resurrection
             assert {a1, b1, c1} == set(b.history()[-1][-1])
@@ -70,7 +71,7 @@ def test_spine_dependency_retraction(tmp_path, withdraw_first):
     with sqlite3.connect(cache) as stale:
         assert stale.execute("SELECT revision FROM projection WHERE name='source'").fetchone() == (a1,)
     with pytest.raises(AssertionError):
-        assert_supported(path, dict(source=a1, other=safe))
+        assert_supported(path, {"source": a1, "other": safe})
     with pytest.raises(StaleRevision):
         b.decide("replay", b1, key)
     a2 = a.stage("source", "corrected")
@@ -91,7 +92,7 @@ def test_spine_dependency_retraction(tmp_path, withdraw_first):
         b.advance(cache, i)
     assert b.projected(cache, "source") == ("CURRENT", a2)
     assert b.read("answer") == "new"
-    assert_supported(path, dict(source=a2, other=safe, answer=b2))
+    assert_supported(path, {"source": a2, "other": safe, "answer": b2})
 
 
 def test_correction_invalidating_own_support_is_atomic(tmp_path):
