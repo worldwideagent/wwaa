@@ -33,7 +33,9 @@ def test_owner_loses_current_lease_during_local_effect(tmp_path):
     r.current = 1
     assert owner.status(r.p, 4)["receipt"]["disposition"] == "PENDING"
     with sqlite3.connect(owner.path) as db:
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='attempted'").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='attempted'"
+        ).fetchone()
 
 
 def test_lease_lost_during_successor_check_does_not_claim_generation(tmp_path):
@@ -46,8 +48,16 @@ def test_lease_lost_during_successor_check_does_not_claim_generation(tmp_path):
         return True
 
     with pytest.raises(Refused):
-        r.b.reserve(stay("B"), "need", r.auth, 7, predecessor="A",
-                    generation=1, review_at=120, remaining_need=stale)
+        r.b.reserve(
+            stay("B"),
+            "need",
+            r.auth,
+            7,
+            predecessor="A",
+            generation=1,
+            review_at=120,
+            remaining_need=stale,
+        )
     r.writer = True
     assert r.replace(op="C") == "RESERVED"
 
@@ -63,7 +73,9 @@ def test_successor_without_current_need_cannot_dispatch(tmp_path):
 
 def test_outbox_loses_funding_before_signature(tmp_path, monkeypatch):
     funded = [True]
-    r = Rig(tmp_path, verify_funding=lambda *_: funded[0], funding_clock=lambda: (2, Q64))
+    r = Rig(
+        tmp_path, verify_funding=lambda *_: funded[0], funding_clock=lambda: (2, Q64)
+    )
     cover = Coverage("backing", "lien", "6", "2", str(Q64), 6, 50)
     command = r.b._command
 
@@ -102,10 +114,16 @@ def test_authenticated_unknown_remedy_is_preserved_and_blocks_choice(tmp_path):
     r.start()
     r.all(r.close())
     payment = r.p.owners[2]
-    item = statement(r.p, payment, "EFFECT_REVERSED", 2, 7,
-                     close_id="unrecognized", refund=6)
+    item = statement(
+        r.p, payment, "EFFECT_REVERSED", 2, 7, close_id="unrecognized", refund=6
+    )
     item["receipt"] = signed(item["receipt"], RECEIPT, r.sign(payment.issuer))
     assert r.b.receive("A", item) == "REVIEW"
     assert r.b.remaining == 2
     with sqlite3.connect(r.b.path) as db:
-        assert db.execute("SELECT count(*) FROM observations WHERE slot='A-PAYMENT'").fetchone()[0] == 2
+        assert (
+            db.execute(
+                "SELECT count(*) FROM observations WHERE slot='A-PAYMENT'"
+            ).fetchone()[0]
+            == 2
+        )

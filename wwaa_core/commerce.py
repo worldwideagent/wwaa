@@ -384,6 +384,7 @@ class OwnerJournal:
                 "INSERT OR IGNORE INTO commerce_children VALUES(?,?,?)",
                 (slot, p.cid, child),
             )
+            self._slot(p)  # the delegator must still hold its lease at commit
 
     def process(self, p, command, now):
         body = checked(command, REQUEST, p.principal, self.verify_request)
@@ -431,7 +432,7 @@ class OwnerJournal:
                         refund=refund,
                     )
                     if self.apply:
-                        self.apply(db, p, kind, refund)
+                        self.apply(db, p, kind, item["proof"]["refund"])
                 # Persist the decision before signing. The command log is also
                 # the replayable receipt outbox following a lost acknowledgment.
                 db.execute(
@@ -442,6 +443,9 @@ class OwnerJournal:
                     "INSERT INTO commerce_commands VALUES(?,?,?,?)",
                     (slot, key, encode(body), encode(item)),
                 )
+            # An effect hook may have lost its lease. Roll it back with the
+            # slot and outbox, before any signed response leaves this writer.
+            self._slot(p)
         return self._deliver(item)
 
 
@@ -582,6 +586,31 @@ class ClosureBroker:
             not self._read_only and self.writer() is True, "read-only or stale writer"
         )
 
+    @contextmanager
+    def _write(self):
+        """Recheck an external lease after callbacks, while still serialized."""
+        with transaction(self.path) as db:
+            self._writable()
+            binding = db.execute(
+                "SELECT binding FROM closure_policy WHERE id=1"
+            ).fetchone()
+            check(
+                binding
+                and binding[0] == self._binding
+                and self._binding
+                == encode(
+                    [
+                        policy(self.root),
+                        self.asset,
+                        self.restore_refunds,
+                        self.verify_funding is not None,
+                    ]
+                ),
+                "dedicated budget or policy mismatch",
+            )
+            yield db
+            self._writable()
+
     @staticmethod
     def _row(db, op):
         row = db.execute("SELECT * FROM purchases WHERE op=?", (op,)).fetchone()
@@ -615,8 +644,10 @@ class ClosureBroker:
             amount(at) and type(index) is int and 0 < index <= Q64,
             "invalid funding snapshot",
         )
-        return max(at, now if now is not None else at) >= c.until or index < int(
-            c.floor_index
+        return (
+            max(at, now if now is not None else at) >= c.until
+            or index < int(c.floor_index)
+            or self.verify_funding(Purchase.load(r["plan"]), c) is not True
         )
 
     def status(self, op, now):
@@ -630,6 +661,10 @@ class ClosureBroker:
                 for o in p.owners
                 if o.key not in known
                 or known[o.key]["receipt"]["disposition"] == "PENDING"
+                or (
+                    r["state"] == "CLOSING"
+                    and known[o.key]["receipt"]["disposition"] == "EFFECT_FINAL"
+                )
             ]
             breach = r["breached"] or self._uncovered(r, now)
             active = r["state"] not in {"RELEASED", "SETTLED"}
@@ -700,6 +735,37 @@ class ClosureBroker:
             "budget exceeded",
         )
 
+    def _predecessor(self, db, choice, generation):
+        """Revalidate every consumed generation, including the financial posting."""
+        prior = None
+        count = 0
+        for row in db.execute(
+            """SELECT p.*, a.charged, a.returned
+               FROM purchases p LEFT JOIN adjustments a USING(op)
+               WHERE p.choice=? AND p.generation<=? ORDER BY p.generation""",
+            (choice, generation),
+        ):
+            count += 1
+            prior = Purchase.load(row["plan"])
+            check(
+                row["generation"] == count
+                and row["state"] == "RELEASED"
+                and not row["breached"]
+                and row["charged"] == row["spent"]
+                and row["returned"] == prior.intent.amount - row["spent"]
+                and self._closed(db, prior) == row["spent"],
+                "closure no longer verifiable",
+            )
+        check(count == generation, "missing predecessor")
+        return prior
+
+    @staticmethod
+    def _need(remaining_need, prior, p):
+        check(
+            callable(remaining_need) and remaining_need(prior, p) is True,
+            "remaining need not confirmed",
+        )
+
     def reserve(
         self,
         p: Purchase,
@@ -717,6 +783,7 @@ class ClosureBroker:
         """Compare-and-swap the private choice and create one durable outbox row."""
         check(
             text_id(choice_id)
+            and amount(now)
             and amount(generation)
             and amount(review_at)
             and review_at > now,
@@ -724,21 +791,31 @@ class ClosureBroker:
         )
         wire = encode(asdict(p))
         choice = encode([choice_id, p.slice_id])
-        with transaction(self.path) as db:
-            self._writable()
+        with self._write() as db:
             existing = db.execute(
                 "SELECT * FROM purchases WHERE op=?", (p.op,)
             ).fetchone()
             if existing:
+                prior = db.execute(
+                    "SELECT op FROM purchases WHERE choice=? AND generation=?",
+                    (choice, generation),
+                ).fetchone()
                 check(
                     existing["plan"] == wire
                     and existing["choice"] == choice
+                    and existing["generation"] == generation + 1
+                    and existing["review_at"] == review_at
+                    and (prior["op"] if prior else None) == predecessor
                     and existing["coverage"]
                     == (encode(asdict(coverage)) if coverage else None)
                     and existing["grant_digest"] == policy(mandate),
                     "operation conflict",
                 )
                 return existing["state"]
+            check(
+                not db.execute("SELECT 1 FROM dispatch WHERE id=?", (p.op,)).fetchone(),
+                "command ID conflict",
+            )
             previous = self._current(db, choice)
             if previous:
                 check(
@@ -748,14 +825,8 @@ class ClosureBroker:
                     and not previous["breached"],
                     "prior commitment unresolved or choice already claimed",
                 )
-                prior = Purchase.load(previous["plan"])
-                check(
-                    self._closed(db, prior) is not None, "closure no longer verifiable"
-                )
-                check(
-                    callable(remaining_need) and remaining_need(prior, p) is True,
-                    "remaining need not confirmed",
-                )
+                prior = self._predecessor(db, choice, generation)
+                self._need(remaining_need, prior, p)
             else:
                 check(predecessor is None and generation == 0, "missing predecessor")
             check(
@@ -774,11 +845,15 @@ class ClosureBroker:
                 coverage.check(p.intent.amount, now)
                 check(
                     not self._uncovered(
-                        {"coverage": encode(asdict(coverage)), "state": "RESERVED"}, now
+                        {
+                            "coverage": encode(asdict(coverage)),
+                            "state": "RESERVED",
+                            "plan": wire,
+                        },
+                        now,
                     ),
                     "funding horizon unavailable",
                 )
-                check(self.verify_funding(p, coverage) is True, "unverified funding")
                 for lot in (coverage.backing_lot, coverage.lien_lot):
                     check(
                         not db.execute(
@@ -809,69 +884,92 @@ class ClosureBroker:
             )
         return "RESERVED"
 
-    def _command(self, body, op, *, mandate=None):
+    def _dispatchable(self, db, row, mandate, now, grants, remaining_need):
+        p = Purchase.load(row["plan"])
+        check(
+            mandate is not None
+            and not row["stopped"]
+            and not row["breached"]
+            and self._current(db, row["choice"])["op"] == p.op
+            and amount(now)
+            and now < min(p.accept_until, p.retry_until)
+            and row["grant_digest"] == policy(mandate)
+            and Broker(self.root).decide(p.intent, mandate, now, grants) == "ALLOW",
+            "execute disabled",
+        )
+        if row["generation"] > 1:
+            prior = self._predecessor(db, row["choice"], row["generation"] - 1)
+            self._need(remaining_need, prior, p)
+        self._check_budget(db, mandate)
+        if row["coverage"]:
+            Coverage(**strict_loads(row["coverage"])).check(p.intent.amount, now)
+            check(not self._uncovered(row, now), "funding unavailable")
+
+    def _command(
+        self, body, op, *, mandate=None, now=None, grants=None, remaining_need=None
+    ):
         # The outbox and lease survive a signer crash. Never return a second
         # signature for a command already handed to the transport.
-        with transaction(self.path) as db:
-            self._writable()
+        with self._write() as db:
             r = self._row(db, op)
             check(r["state"] != "REVIEW", "purchase under review")
             if body["kind"] == "EXECUTE":
-                check(
-                    mandate is not None
-                    and not r["stopped"]
-                    and not r["breached"]
-                    and not self._uncovered(r)
-                    and r["state"] == "UNKNOWN",
-                    "execute withdrawn",
-                )
-                # Another writer may have reconciled a conflicting receipt
-                # since execute() committed the outbox, even for a retry.
-                self._check_budget(db, mandate)
+                check(r["state"] == "UNKNOWN", "execute withdrawn")
+                self._dispatchable(db, r, mandate, now, grants, remaining_need)
             command_id = body["command_id"]
+            check(
+                db.execute(
+                    "SELECT 1 FROM dispatch WHERE id=? AND op=? AND sent=1 AND payload=?",
+                    (command_id, op, encode(body)),
+                ).fetchone(),
+                "command not in outbox",
+            )
             existing = db.execute(
                 "SELECT envelope FROM signed_commands WHERE id=?", (command_id,)
             ).fetchone()
             if existing:
                 return strict_loads(existing["envelope"])
             envelope = signed(body, REQUEST, self.signer)
+            if body["kind"] == "EXECUTE":
+                self._dispatchable(db, r, mandate, now, grants, remaining_need)
             db.execute(
                 "INSERT INTO signed_commands VALUES(?,?)",
                 (command_id, encode(envelope)),
             )
             return envelope
 
-    def execute(self, op, mandate, now, *, grants=None, retry=False):
-        """Mark possibly sent before signing. Retry requires explicit continuing intent."""
-        with transaction(self.path) as db:
-            self._writable()
+    def execute(
+        self, op, mandate, now, *, grants=None, retry=False, remaining_need=None
+    ):
+        """Mark possible delivery before signing. Recheck need for each successor handoff."""
+        with self._write() as db:
             r = self._row(db, op)
             p = Purchase.load(r["plan"])
             d = db.execute("SELECT * FROM dispatch WHERE id=?", (op,)).fetchone()
             check(
-                not r["stopped"]
-                and not r["breached"]
-                and r["state"] in {"RESERVED", "UNKNOWN"}
-                and bool(d["sent"]) == retry
-                and now < min(p.accept_until, p.retry_until)
-                and r["grant_digest"] == policy(mandate)
-                and Broker(self.root).decide(p.intent, mandate, now, grants) == "ALLOW",
+                r["state"] in {"RESERVED", "UNKNOWN"}
+                and d
+                and d["op"] == op
+                and bool(d["sent"]) is retry
+                and d["payload"] == encode(request(p, "EXECUTE", op)),
                 "execute disabled",
             )
-            self._check_budget(db, mandate)
-            if r["coverage"]:
-                cover = Coverage(**strict_loads(r["coverage"]))
-                cover.check(p.intent.amount, now)
-                check(self.verify_funding(p, cover) is True, "funding unavailable")
+            self._dispatchable(db, r, mandate, now, grants, remaining_need)
             db.execute("UPDATE purchases SET state='UNKNOWN' WHERE op=?", (op,))
             db.execute("UPDATE dispatch SET sent=1 WHERE id=?", (op,))
             body = strict_loads(d["payload"])
-        return self._command(body, op, mandate=mandate)
+        return self._command(
+            body,
+            op,
+            mandate=mandate,
+            now=now,
+            grants=grants,
+            remaining_need=remaining_need,
+        )
 
     def close(self, op, command_id, authorize, *, refund=None):
         """Stop EXECUTE and persist a separately authorized close or linked remedy."""
-        with transaction(self.path) as db:
-            self._writable()
+        with self._write() as db:
             r = self._row(db, op)
             p = Purchase.load(r["plan"])
             kind = "CLOSE" if refund is None else "REVERSE"
@@ -893,13 +991,63 @@ class ClosureBroker:
                 )
         return self._command(body, op)
 
+    @staticmethod
+    def _issued(db, p, kind, command_id, refund=0):
+        """An unsigned outbox entry alone cannot authorize a receipt."""
+        row = db.execute(
+            """SELECT d.payload,s.envelope FROM dispatch d JOIN signed_commands s USING(id)
+               WHERE d.op=? AND d.id=? AND d.sent=1""",
+            (p.op, command_id),
+        ).fetchone()
+        if not row:
+            return False
+        envelope = strict_loads(row["envelope"])
+        signature = envelope.pop("signature", None)
+        return (
+            text_id(signature)
+            and row["payload"] == encode(envelope)
+            and envelope == request(p, kind, command_id, refund)
+        )
+
+    def _supported(self, db, p, owner, item):
+        """Classify authenticated statements against the pinned native adapter."""
+        body = item["receipt"]
+        state = body["disposition"]
+        if set(body["child_refs"]) != set(p.children(owner)):
+            return False
+        key = body.get("close_request_id")
+        if state == "PENDING":
+            return key is None
+        if int(body["fence_version"]) != (2 if state == "EFFECT_REVERSED" else 1):
+            return False
+        if state == "FENCED_UNUSED" and key:
+            return self._issued(db, p, "CLOSE", key)
+        if not self._issued(db, p, "EXECUTE", p.op):
+            return False
+        stamp = int(datetime.fromisoformat(body["effective_at"]).timestamp())
+        if state == "FENCED_UNUSED":
+            return stamp >= p.accept_until
+        if state == "EFFECT_FINAL":
+            return key is None and stamp < p.accept_until
+        if not key:
+            return False
+        cmd = db.execute(
+            "SELECT payload FROM dispatch WHERE id=? AND op=?", (key, p.op)
+        ).fetchone()
+        if not cmd:
+            return False
+        refund = strict_loads(cmd["payload"])["refund"]
+        return (
+            owner.role != "PAYMENT" or refund == item["proof"]["refund"]
+        ) and self._issued(db, p, "REVERSE", key, refund)
+
     def _latest(self, db, p):
         latest, versions, conflict = {}, {}, False
         for row in db.execute("SELECT * FROM observations WHERE op=?", (p.op,)):
             item = strict_loads(row["package"])
             owner = next(o for o in p.owners if o.key == row["slot"])
             body = validate(item, p, owner, self.verify)
-            if set(body["child_refs"]) != set(p.children(owner)):
+            if not self._supported(db, p, owner, item):
                 conflict = True
             version = int(body["fence_version"])
             history = versions.setdefault(owner.key, {})
@@ -939,8 +1087,7 @@ class ClosureBroker:
     def receive(self, op, package):
         """Verify, retain, and adjust once. Conflicting evidence stays inspectable."""
         package = strict_loads(canonical_bytes(package))
-        with transaction(self.path) as db:
-            self._writable()
+        with self._write() as db:
             r = self._row(db, op)
             p = Purchase.load(r["plan"])
             check(
@@ -951,26 +1098,8 @@ class ClosureBroker:
             owner = next((o for o in p.owners if o.key == slot), None)
             check(owner is not None, "unplanned owner")
             body = validate(package, p, owner, self.verify)
-            close_id = body.get("close_request_id")
-            if close_id:
-                cmd = db.execute(
-                    "SELECT payload FROM dispatch WHERE op=? AND id=?", (op, close_id)
-                ).fetchone()
-                check(cmd is not None, "unknown close or remedy")
-                req = strict_loads(cmd["payload"])
-                if body["disposition"] == "EFFECT_REVERSED":
-                    check(
-                        req["kind"] == "REVERSE"
-                        and (
-                            owner.role != "PAYMENT"
-                            or req["refund"] == package["proof"]["refund"]
-                        ),
-                        "wrong remedy",
-                    )
-                else:
-                    check(req["kind"] == "CLOSE", "wrong close command")
-            elif body["disposition"] == "EFFECT_REVERSED":
-                raise Refused("missing remedy link")
+            # Keep authenticated, correctly scoped contradictions. _latest
+            # classifies every record, including earlier generations on replay.
             db.execute(
                 "INSERT OR IGNORE INTO observations VALUES(?,?,?,?)",
                 (op, slot, digest(PROFILE + "/RECORD", body), encode(package)),
@@ -1038,8 +1167,7 @@ class ClosureBroker:
 
     def check_horizon(self, op, now, index):
         """Record loss of coverage without moving any claim, lot or credit."""
-        with transaction(self.path) as db:
-            self._writable()
+        with self._write() as db:
             r = self._row(db, op)
             check(
                 r["coverage"]

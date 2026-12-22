@@ -439,11 +439,11 @@ def test_CLS_T13_partial_and_stale_migration(r):
     with pytest.raises(Refused):
         other.resume(snapshot, key)
     with pytest.raises(Refused):
-        other.execute("B", r.auth, 8)
+        other.execute("B", r.auth, 8, remaining_need=allowed)
     other.resume(r.b.export(key), key)
-    other.execute("B", r.auth, 9)
+    other.execute("B", r.auth, 9, remaining_need=allowed)
     with pytest.raises(Refused):
-        r.b.execute("B", r.auth, 9)
+        r.b.execute("B", r.auth, 9, remaining_need=allowed)
 
 
 def test_CLS_T14_conflicting_terminal_evidence(r):
