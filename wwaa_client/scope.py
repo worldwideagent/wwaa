@@ -1,6 +1,7 @@
 """Offline inventory. This information never grants runtime authority."""
 
 from wwaa_core import __version__ as version
+from wwaa_core.wwap_wire import SUBPROTOCOLS, WWAP_RELEASE
 
 _SOURCE = "https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6"
 _CHAPTERS = (
@@ -373,6 +374,8 @@ def inventory(chapter=None):
         raise ValueError("Unknown v5.6 chapter")
     return {
         "sdk_version": version,
+        "wwap_release": WWAP_RELEASE,
+        "wwap_subprotocols": list(SUBPROTOCOLS),
         "protocol_baseline": "5.6",
         "source": _SOURCE,
         "production_qualified_bundles": [],

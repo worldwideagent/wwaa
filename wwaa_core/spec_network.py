@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from collections.abc import Iterable
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -284,9 +285,24 @@ def verify_request(
     return claims, request
 
 
+def ordered_folios(pages: Iterable[int | str]) -> list[int | str]:
+    """Preserve typed labels, sorting each numbered page before its inserts."""
+    labels = {}
+    for page in pages:
+        # Validate before deduplication so True or 1.0 cannot alias page 1.
+        if type(page) is int and page > 0:
+            key = (page, "")
+        elif isinstance(page, str) and re.fullmatch(r"(?:0|[1-9][0-9]*)[a-z]", page):
+            key = (int(page[:-1]), page[-1])
+        else:
+            raise ValueError("invalid citation folio")
+        labels[key] = page
+    return [labels[key] for key in sorted(labels)]
+
+
 def citation_result(candidates: list[dict]) -> dict:
     ordered = sorted(candidates, key=lambda item: item["procedure_id"])
-    pages = sorted({p for item in ordered for p in item["cited_pages"]})
+    pages = ordered_folios(p for item in ordered for p in item["cited_pages"])
     ids = [item["procedure_id"] for item in ordered]
     answer = "\n\n".join(item["answer"] for item in ordered)
     return {
