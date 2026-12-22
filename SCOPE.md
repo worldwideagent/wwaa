@@ -85,6 +85,18 @@ named holds and any residual survive. Never match a legacy hold by amount.
 Capture still consumes the principal's budget. A single provider's release
 does not prove another owner closed a booking.
 
+Count all holds and captures, then add any part of each pending amount that
+its own hold does not cover. In a 10-unit budget, a capture of 7 and an
+independent carry of 3 leave nothing for a new reservation. A pending 7 and
+a differently named hold of 7 require 14 units, even in an old snapshot.
+
+Keep an underfunded legacy snapshot and its evidence for review. Do not
+rename a hold, increase the budget or drop history to force an import.
+An existing writer can still record verified outcomes for the original IDs
+that do not increase exposure. New work and migration must wait until a
+checkpoint fits the original budget. If the shortfall persists, use the
+contract's recovery process.
+
 Serialize reconciliation and cutover at the local writer. Stop transfer on
 conflicting decisions (`review`) and retain both originals for reconciliation.
 An exported snapshot cannot establish current authority at a remote service.

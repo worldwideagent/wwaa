@@ -52,6 +52,17 @@ def _check_holds(state, operations, holds):
             raise ValueError("prior obligation altered")
 
 
+def _exposure(operations, holds):
+    """Only a pending operation can overlap its own hold."""
+    used = sum(holds.values())
+    for key, op in operations.items():
+        if op["status"] == "captured":
+            used += op["amount"]
+        elif op["status"] in {"reserved", "unknown"}:
+            used += max(0, op["amount"] - holds.get(key, 0))
+    return used
+
+
 class WorkerLease:
     """Single local writer authority for the offline exit drill."""
 
@@ -129,17 +140,15 @@ class WorkerLease:
             ):
                 raise ValueError("invalid hold")
             _check_holds(state, operations, holds)
-            captured = sum(
-                v["amount"] for v in operations.values() if v["status"] == "captured"
-            )
-            pending = sum(
-                v["amount"]
-                for v in operations.values()
-                if v["status"] in {"reserved", "unknown"}
-            )
-            # Holds collateralize pending obligations. Neither representation
-            # may exceed the uncaptured budget, even after a partial import.
-            if captured + max(pending, sum(holds.values())) > state["budget"]:
+            prior = _exposure(state["operations"], state["holds"])
+            # An older writer may have pooled unrelated collateral. Allow
+            # recovery of existing obligations without admitting new work.
+            if prior > state["budget"] and (
+                operations.keys() - state["operations"].keys()
+                or holds.keys() - state["holds"].keys()
+            ):
+                raise ValueError("budget shortfall requires reconciliation")
+            if _exposure(operations, holds) > max(prior, state["budget"]):
                 raise ValueError("aggregate budget exceeded")
             state.update(
                 operations=operations,
@@ -184,6 +193,11 @@ class WorkerLease:
         with self._lock:
             if canonical_bytes(body["state"]) != canonical_bytes(self._state):
                 raise ValueError("stale or incomplete snapshot")
+            if (
+                _exposure(self._state["operations"], self._state["holds"])
+                > self._state["budget"]
+            ):
+                raise ValueError("budget shortfall requires reconciliation")
             self._state["owner"] = target
             self._state["fence"] += 1
             self._state["watermark"] += 1
