@@ -44,7 +44,7 @@ def test_live_request_rechecks_scope_after_certificate_cache_hit(grant):
     hot, cert = grant
     envelope = signed_request(cert, hot, "fund", {"q": "SPINE"})
     now = int(time.time())
-    claims, body = verify_request(envelope, now, {"fund"}, GENESIS)
+    claims, body = verify_request(envelope, now, {"fund"}, GENESIS, ORIGIN)
     assert claims == cert["claims"]
     assert funded_job_id(body) == funded_job_id(deepcopy(body))
     second = signed_request(cert, hot, "fund", {"q": "SPINE"})
@@ -56,7 +56,7 @@ def test_live_request_rechecks_scope_after_certificate_cache_hit(grant):
         {"node_pk": "rotated"},
     ):
         with pytest.raises(ValueError):
-            verify_request(envelope, now, {"fund"}, {**GENESIS, **changed})
+            verify_request(envelope, now, {"fund"}, {**GENESIS, **changed}, ORIGIN)
     for key, changed in (
         ("cost_micro_knc", COST + 1),
         ("policy_epoch", True),
@@ -66,13 +66,25 @@ def test_live_request_rechecks_scope_after_certificate_cache_hit(grant):
         altered = deepcopy(claims)
         altered["audience"][key] = changed
         with pytest.raises(ValueError):
-            require_audience(altered, GENESIS)
+            require_audience(altered, GENESIS, ORIGIN)
     with pytest.raises(ValueError):
-        verify_request({**envelope, "local": True}, now, {"fund"}, GENESIS)
+        verify_request({**envelope, "local": True}, now, {"fund"}, GENESIS, ORIGIN)
     with pytest.raises(ValueError):
         signed_request(cert, hot, "fund", {"q": "SPINE", "local": True})
     with pytest.raises(ValueError):
         signed_request(cert, hot, "lease", {"draft": "change fee"})
+
+
+def test_verifier_requires_the_actual_transport_even_for_a_cached_grant(grant):
+    hot, cert = grant
+    envelope = signed_request(cert, hot, "fund", {"q": "SPINE"})
+    now = int(time.time())
+    assert verify_request(envelope, now, {"fund"}, GENESIS, ORIGIN + ":443")
+    for origin in (None, "wwap://reader.invalid", ORIGIN + ":8443"):
+        with pytest.raises(ValueError):
+            verify_request(envelope, now, {"fund"}, GENESIS, origin)
+    with pytest.raises(ValueError):
+        verify_request(envelope, now, {"fund"}, origin=ORIGIN)
 
 
 def test_wrong_endpoint_is_refused_before_contact_or_signing(

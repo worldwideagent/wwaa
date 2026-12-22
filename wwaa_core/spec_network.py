@@ -30,6 +30,7 @@ def compute_audience(genesis: dict, origin: str) -> dict:
     if (
         not url.hostname
         or url.username is not None
+        or url.netloc.endswith(":")
         or url.port == 0
         or origin != f"{url.scheme}://{url.netloc}"
         or any(ord(c) < 33 or c in "\\%?#" for c in origin)
@@ -59,14 +60,28 @@ def compute_audience(genesis: dict, origin: str) -> dict:
 
 
 def require_audience(claims: dict, genesis: dict, origin: str | None = None):
-    """Compare canonical bytes so numbers and booleans cannot alias each other."""
+    """Match an independently selected endpoint, including its transport."""
+    if origin is None:
+        raise ValueError("scoped requests require a verified origin")
     target = claims["audience"]
-    if not isinstance(target, dict) or canonical_bytes(target) != canonical_bytes(
-        compute_audience(genesis, target["origin"] if origin is None else origin)
+    expected = compute_audience(genesis, origin)
+    if isinstance(target, dict) and canonical_bytes(target) == canonical_bytes(
+        expected
     ):
-        raise ValueError(
-            "compute destination, epoch or price changed; issue a new grant"
+        return
+    # Only default-port spelling is interchangeable. Derive both forms from
+    # the actual endpoint and keep the signed claims byte-for-byte intact.
+    url = urlsplit(origin)
+    default = 80 if url.scheme == "http" else 443
+    if url.port in (None, default):
+        expected["origin"] = (
+            f"{origin}:{default}" if url.port is None else origin.rsplit(":", 1)[0]
         )
+        if isinstance(target, dict) and canonical_bytes(target) == canonical_bytes(
+            expected
+        ):
+            return
+    raise ValueError("compute destination, epoch or price changed; issue a new grant")
 
 
 def funded_job_id(request: dict) -> str:
@@ -181,16 +196,20 @@ def _verified_root_signature(pk: bytes, claims: bytes, signature: bytes):
 
 
 def verify_request(
-    envelope: dict, now: int, actions, genesis: dict | None = None
+    envelope: dict,
+    now: int,
+    actions,
+    genesis: dict | None = None,
+    origin: str | None = None,
 ) -> tuple[dict, dict]:
-    """Verify both signatures before any reservation or queue mutation."""
+    """Scoped use requires both trusted genesis and actual receiving origin."""
     from .crypto import verify
 
     cert, request = envelope["delegation"], envelope["request"]
     claims = cert["claims"]
     if genesis is not None:
-        require_audience(claims, genesis)
-    elif claims["audience"] != "worldwideagent.ai":
+        require_audience(claims, genesis, origin)
+    elif origin is not None or claims["audience"] != "worldwideagent.ai":
         raise ValueError("scoped requests require a verified genesis")
     if (
         set(envelope) != {"delegation", "request", "signature"}
