@@ -68,6 +68,27 @@ The 40 chapters include 13 with a mapped **local** component, 5 with a **client*
 Trace the last system able to act. Bind its issuer, operation, scope, time window and replay protection to the decision. If it can still act independently, retain exposure and offer status or supervised reconciliation. Keep unrelated safe work available within its own budget. A matching code path or a link to a test file only identifies where to start the review.
 
 See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and [the public conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
+
+## Checkpoint a worker after a lost reply
+
+Use the original operation ID and call `Broker.reconcile` with a trusted provider
+verifier. Feed `Broker.snapshot()` to `WorkerLease.record` from the trusted
+local writer. The lease stores a checkpoint. It has no provider keys and cannot
+authenticate a caller's status string. Never expose it as a peer endpoint.
+
+A reservation can become unknown. Either pending state can become captured or
+released once. Keep every other field identical. For a hold that collateralizes
+one operation, use that operation ID as its key from the start. Reduce it in
+the **same checkpoint** as the verified decision, by at most the original
+amount. Omit a fully discharged hold or set it to zero. Carry, differently
+named holds and any residual survive. Never match a legacy hold by amount.
+Capture still consumes the principal's budget. A single provider's release
+does not prove another owner closed a booking.
+
+Serialize reconciliation and cutover at the local writer. Stop transfer on
+conflicting decisions (`review`) and retain both originals for reconciliation.
+An exported snapshot cannot establish current authority at a remote service.
+
 ## Compatibility at the compute boundary
 
 The receiver of a scoped request must supply both a verified genesis and an independently established receiving origin to `verify_request`. The previous four-argument form for scoped verification now refuses the request. Recheck the actual scheme and port. A proxy that cannot carry trusted external listener metadata must withhold funded and worker actions. Public lookup and original-job recovery remain separate. A bare Host or forwarding header cannot establish the destination. The legacy unscoped fixture is restricted to the path without a supplied genesis or origin. It provides no scoped admission.
