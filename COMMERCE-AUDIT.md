@@ -29,3 +29,20 @@ computes integer funding floors. Local test units never move a VOUCH account.
 The adapter depends on trusted time, issuer assignments, transactional local
 effects, independently enforceable writer leases and the caller's funding
 and offline-rights checks. It cannot coordinate arbitrary external rails.
+
+## Defect traces before implementation
+
+Running `python -B -m pytest -p no:cacheprovider -q --tb=short tests/test_commerce_composition.py`
+against the original implementation produced seven failures in 2.34 seconds.
+The test file is the executable reproducer. Each trace uses a fresh directory,
+an eight-unit purchase and disposable Ed25519 identities.
+
+| Sequence | Observed before repairs | Required result |
+| --- | --- | --- |
+| Execute all roles, request six back | ORDER, INVENTORY and PAYMENT callbacks each received six | Only PAYMENT handles money |
+| Revoke owner lease in transactional payment hook | Owner published a final decision | Roll back both the effect and its record |
+| Revoke writer during the successor need check | B claimed the generation | C can claim after authority returns |
+| Close A, admit B, restart without a current need check | Client obtained executable B | Withhold dependent dispatch |
+| Withdraw funding between the execution outbox and signing | Original command was signed | Keep exposure and withhold the command |
+| Signer offline, three owners refer to the unsigned close outbox entry | RELEASED | Keep the claim under review |
+| After release, payment owner signs a reversal citing an unknown remedy | Receipt rejected before retention | Keep both accounts of the event and hold the disputed ceiling |
