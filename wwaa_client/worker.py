@@ -9,7 +9,6 @@ import time
 import httpx
 
 from wwaa_core.canonical import b64
-from wwaa_core.identity import verify_genesis
 from wwaa_core.spec_network import (
     compute_audience,
     delegate,
@@ -29,9 +28,7 @@ def _current_node(origin, spends):
             "set an independently verified WWAA_FOUNDER_FINGERPRINT for funding or bonds"
         )
     with Remote(origin) as remote:
-        genesis, _ = remote.genesis()
-    verify_genesis(genesis, expected, active_at=int(time.time()))
-    return genesis
+        return remote.current_genesis(expected, now=time.time)
 
 
 def authorize(path, root, hot, *, origin, duration, budget_micro_knc, bond_micro_knc):

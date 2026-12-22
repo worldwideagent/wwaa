@@ -123,9 +123,23 @@ class Remote:
         response.raise_for_status()
         return strict_loads(response.content)
 
-    def genesis(self):
+    def _genesis_document(self, expected=None):
         identity = self.call("/genesis_block.json")
         if not _loopback(self.host) and identity["domain"] != self.host:
             raise ValueError("genesis domain mismatch")
-        pk = verify_genesis(identity, os.getenv("WWAA_FOUNDER_FINGERPRINT"))
-        return identity, pk
+        # Keep the preflight pin even if it is cleared during the request.
+        pin = os.getenv("WWAA_FOUNDER_FINGERPRINT", expected)
+        if expected is not None and pin != expected:
+            raise ValueError("untrusted founder fingerprint")
+        return identity, pin
+
+    def genesis(self):
+        """Authenticate the receipt anchor, including past signing epochs."""
+        identity, pin = self._genesis_document()
+        return identity, verify_genesis(identity, pin)
+
+    def current_genesis(self, expected, *, now):
+        """Require live delegations at response time for new operations."""
+        identity, pin = self._genesis_document(expected)
+        verify_genesis(identity, pin, active_at=int(now()))
+        return identity

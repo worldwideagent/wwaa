@@ -2,11 +2,12 @@
 
 import time
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from test_protocol_invariants import TestSigner
 
-from wwaa_client import cli, receipts, worker
+from wwaa_client import cli, receipts, remote, worker
 from wwaa_core.spec_network import (
     COST,
     compute_audience,
@@ -118,6 +119,49 @@ def test_unpinned_spending_stops_before_discovery(monkeypatch):
     monkeypatch.delenv("WWAA_FOUNDER_FINGERPRINT", raising=False)
     monkeypatch.setattr(worker, "Remote", lambda *_: pytest.fail("contacted peer"))
     with pytest.raises(PermissionError):
+        worker._current_node(ORIGIN, COST)
+
+
+def test_current_node_verifies_once_at_response_time_and_history_stays_readable(
+    monkeypatch,
+):
+    checks = []
+    now = 9
+
+    def fetch(self, path):
+        nonlocal now
+        assert path == "/genesis_block.json"
+        now += 1
+        return GENESIS
+
+    def verify(identity, pin, *, active_at=None):
+        assert identity == GENESIS
+        checks.append((pin, active_at))
+        if active_at is not None and active_at >= 11:
+            raise ValueError("expired delegation")
+        return b"node"
+
+    monkeypatch.setenv("WWAA_FOUNDER_FINGERPRINT", "founder")
+    monkeypatch.setattr(worker, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(remote.Remote, "call", fetch)
+    monkeypatch.setattr(remote, "verify_genesis", verify)
+    assert worker._current_node(ORIGIN, COST) == GENESIS
+    with pytest.raises(ValueError, match="expired delegation"):
+        worker._current_node(ORIGIN, COST)
+    with remote.Remote(ORIGIN) as client:
+        assert client.genesis() == (GENESIS, b"node")
+    assert checks == [("founder", 10), ("founder", 11), ("founder", None)]
+
+
+def test_founder_change_during_discovery_cannot_replace_the_original_pin(monkeypatch):
+    def fetch(self, path):
+        monkeypatch.setenv("WWAA_FOUNDER_FINGERPRINT", "replacement")
+        return GENESIS
+
+    monkeypatch.setenv("WWAA_FOUNDER_FINGERPRINT", "original")
+    monkeypatch.setattr(remote.Remote, "call", fetch)
+    monkeypatch.setattr(remote, "verify_genesis", lambda *a, **kw: b"node")
+    with pytest.raises(ValueError, match="founder fingerprint"):
         worker._current_node(ORIGIN, COST)
 
 
