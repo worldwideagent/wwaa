@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
+from functools import wraps
 
 from .canonical import canonical_bytes, digest
 
@@ -101,6 +102,29 @@ class ShareClaim:
     terms: str
 
 
+def _atomic_event(method):
+    """Keep receipts, postings and hold or clearing state in one savepoint."""
+
+    @wraps(method)
+    def apply(self, conn, *args, **kwargs):
+        # The caller may catch a statement error and commit unrelated work.
+        # A top-level SAVEPOINT would let RELEASE commit the event on its own.
+        if not conn.in_transaction:
+            raise ValueError("a VOUCH transaction is required")
+        conn.execute("SAVEPOINT vouch_event")
+        try:
+            result = method(self, conn, *args, **kwargs)
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO vouch_event")
+                conn.execute("RELEASE vouch_event")
+            raise
+        conn.execute("RELEASE vouch_event")
+        return result
+
+    return apply
+
+
 class Vouch:
     """Use the caller's database transaction for every posting and receipt."""
 
@@ -168,8 +192,6 @@ class Vouch:
 
     @staticmethod
     def _existing(conn, op_id, request):
-        if not conn.in_transaction:
-            raise ValueError("a VOUCH transaction is required")
         if not op_id:
             raise ValueError("missing operation ID")
         prev = conn.execute(
@@ -219,6 +241,7 @@ class Vouch:
             )
         return result
 
+    @_atomic_event
     def transfer(self, conn, source, dest, amount: int, op_id: str):
         req = ["transfer", source, dest, amount]
         old = self._existing(conn, op_id, req)
@@ -252,6 +275,7 @@ class Vouch:
             "disputed": bool(row["disputed"]),
         }
 
+    @_atomic_event
     def clear(self, conn, batch, claim: ShareClaim, action, authorize):
         """Reserve or dispose one mature share claim in the caller's transaction.
 
@@ -260,22 +284,6 @@ class Vouch:
         vote, external payment, partial discharge or cross-book netting occurs.
         Replays return the original event. Query clear_status for current state.
         """
-        if not conn.in_transaction:
-            raise ValueError("a VOUCH transaction is required")
-        # A caller may handle a statement failure and commit other business
-        # in the same transaction. Never leave an unrecorded reservation.
-        conn.execute("SAVEPOINT vouch_clear_event")
-        try:
-            result = self._clear_event(conn, batch, claim, action, authorize)
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK TO vouch_clear_event")
-                conn.execute("RELEASE vouch_clear_event")
-            raise
-        conn.execute("RELEASE vouch_clear_event")
-        return result
-
-    def _clear_event(self, conn, batch, claim, action, authorize):
         if type(claim) is not ShareClaim or any(
             type(v) is not str or not v.strip()
             for v in (
@@ -369,6 +377,7 @@ class Vouch:
             )
         return receipt
 
+    @_atomic_event
     def bounty(self, conn, root_fp: str):
         if not root_fp or root_fp.startswith("acct:"):
             raise ValueError("invalid root")
@@ -390,6 +399,7 @@ class Vouch:
             {"amount_micro_knc": amount},
         )
 
+    @_atomic_event
     def open_hold(
         self,
         conn,
@@ -459,6 +469,7 @@ class Vouch:
         )
         return result
 
+    @_atomic_event
     def _close(self, conn, hold_id, cancel, allocations, tariff=None, recipients=None):
         if tariff is None:
             if recipients is not None:

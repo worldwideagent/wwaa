@@ -216,6 +216,88 @@ def test_CLEAR_statement_failure_does_not_orphan_shares_inside_a_larger_transact
     assert book.v.clear_status(book.conn, "batch")["phase"] == "PREPARED"
 
 
+@pytest.mark.parametrize(
+    "action,expected",
+    [("open_hold", "OPEN"), ("settle", "SETTLED"), ("cancel", "VOID")],
+)
+def test_vouch_hold_failure_preserves_prior_state_and_retry(book, action, expected):
+    opening = action == "open_hold"
+    if not opening:
+        with book.tx() as db:
+            book.v.open_hold(db, "a", SPEC_POOL, "seller", 7)
+
+    def apply(db):
+        if opening:
+            return book.v.open_hold(db, "a", SPEC_POOL, "seller", 7)
+        return getattr(book.v, action)(db, "a")
+
+    def statuses():
+        return dict(book.conn.execute("SELECT hold_id,status FROM vouch_holds"))
+
+    with book.tx() as db:
+        book.v.transfer(db, SPEC_POOL, "other", 4, "unrelated")
+        statement = "INSERT" if opening else "UPDATE"
+        db.execute(f"""CREATE TEMP TRIGGER reject_hold BEFORE {statement} ON vouch_holds
+                       BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="synthetic write failure"):
+            apply(db)
+    book.restart()
+    assert not book.conn.execute(
+        "SELECT 1 FROM vouch_ops WHERE op_id=?", ("lock:a" if opening else "close:a",)
+    ).fetchone()
+    assert statuses() == ({} if opening else {"a": "OPEN"})
+    balances = book.check()
+    assert balances["other"] == 4
+    assert balances["hold:a"] == (0 if opening else 7)
+    assert balances["seller"] == 0
+    with book.tx() as db:
+        receipt = apply(db)
+        assert apply(db) == receipt
+    assert statuses() == {"a": expected}
+    balances = book.check()
+    assert balances["hold:a"] == (7 if opening else 0)
+    assert balances["seller"] == (7 if action == "settle" else 0)
+
+
+@pytest.mark.parametrize("action", ["transfer", "bounty"])
+def test_vouch_second_posting_failure_rolls_back_only_this_event(book, action):
+    def apply(db):
+        if action == "transfer":
+            return book.v.transfer(db, SPEC_POOL, "recipient", 7, "transfer")
+        return book.v.bounty(db, "solver")
+
+    with book.tx() as db:
+        book.v.transfer(db, SPEC_POOL, "other", 4, "unrelated")
+        book.time += 1
+        db.execute("""CREATE TEMP TRIGGER reject_leg BEFORE INSERT ON vouch_postings
+                      WHEN EXISTS (SELECT 1 FROM vouch_postings WHERE op_id=NEW.op_id)
+                      BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="synthetic write failure"):
+            apply(db)
+    book.restart()
+    assert [r[0] for r in book.conn.execute("SELECT op_id FROM vouch_ops")] == [
+        "unrelated"
+    ]
+    assert book.conn.execute("SELECT stamp FROM vouch_clock").fetchone()[0] == 1
+    assert book.check()["other"] == 4
+    with book.tx() as db:
+        receipt = apply(db)
+        assert apply(db) == receipt
+    balances = book.check()
+    assert balances["recipient" if action == "transfer" else "acct:solver"] > 0
+
+
+def test_vouch_requires_and_respects_outer_transaction(book):
+    with pytest.raises(ValueError, match="VOUCH transaction"):
+        book.v.open_hold(book.conn, "a", SPEC_POOL, "seller", 7)
+    with pytest.raises(RuntimeError), book.tx() as db:
+        book.v.open_hold(db, "a", SPEC_POOL, "seller", 7)
+        raise RuntimeError("before outer commit")
+    book.restart()
+    assert not book.conn.execute("SELECT 1 FROM vouch_ops").fetchone()
+    assert book.check()["hold:a"] == 0
+
+
 def funded(book, tmp_path):
     with book.tx() as db:
         buyer = book.v.open_hold(db, "principal", SPEC_POOL, "seller", 6, 20)
