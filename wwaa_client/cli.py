@@ -68,6 +68,8 @@ def parser():
         return item
 
     command("ping", "read the service status")
+    scope = commands.add_parser("scope", help="show SDK coverage and gaps offline")
+    scope.add_argument("--chapter", type=int, choices=range(1, 41), metavar="1..40")
     spec = command("spec-ask", "request a cited specification answer")
     spec.add_argument("question", nargs="+")
     modes = spec.add_mutually_exclusive_group()
@@ -491,6 +493,10 @@ def _funded_status(remote, home, job_id):
 
 
 def execute(args):
+    if args.command == "scope":
+        from .scope import inventory
+
+        return inventory(args.chapter)
     if args.command == "spec-ask" and args.offline:
         from .spec_help import reading_guide
 
