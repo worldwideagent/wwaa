@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS head(
 CREATE TABLE IF NOT EXISTS decision(
   seq INTEGER PRIMARY KEY, op TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL,
   revision TEXT NOT NULL, action TEXT NOT NULL, withdrawn BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS revision_by_name ON revision(name, revision);
+CREATE INDEX IF NOT EXISTS decision_by_revision ON decision(revision);
 """
 
 
@@ -34,7 +36,9 @@ class StaleRevision(ValueError):
 
 @contextmanager
 def connection(path: Path, *, write=False) -> Iterator[sqlite3.Connection]:
-    db = sqlite3.connect(path, timeout=5, isolation_level=None)
+    # Observing a missing cache or journal must never create a new file.
+    target = path if write else Path(path).resolve().as_uri() + "?mode=ro"
+    db = sqlite3.connect(target, timeout=5, isolation_level=None, uri=not write)
     try:
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
@@ -58,37 +62,59 @@ class StateJournal:
             if db.execute("SELECT tenant FROM domain").fetchall() != [(tenant,)]:
                 raise PermissionError("different tenant")
 
+    @staticmethod
+    def _head(db, name):
+        row = db.execute("SELECT revision FROM head WHERE name=?", (name,)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _last_promotion(db, name):
+        # Every create/withdraw cycle has a unique promotion, even if another
+        # name's retraction removed this head by cascading through dependencies.
+        row = db.execute(
+            """SELECT revision FROM revision JOIN decision USING(revision)
+               WHERE name=? AND action='promote' ORDER BY seq DESC LIMIT 1""",
+            (name,),
+        ).fetchone()
+        return row[0] if row else None
+
     def stage(self, name: str, payload, *, depends=(), expected=None) -> str:
-        """Ingress has no power to make a candidate current."""
+        """Require this exact head, or absence when expected is None."""
         parents = sorted(depends)
-        if not name or len(parents) != len(set(parents)):
+        if not isinstance(name, str) or not name or len(parents) != len(set(parents)):
             raise ValueError("missing name or duplicate dependency")
         body = {"name": name, "payload": payload, "parents": parents, "expected": expected}
-        revision = digest("spine.state.candidate", [self.tenant, body])
         with connection(self.path, write=True) as db:
+            if self._head(db, name) != expected:
+                raise StaleRevision("expected head changed")
+            if expected is None:
+                after = self._last_promotion(db, name)
+                if after is not None:
+                    body["absent_after"] = after
             for parent in parents:
                 if db.execute("SELECT 1 FROM head WHERE revision=?", (parent,)).fetchone() is None:
                     raise StaleRevision(parent)
+            revision = digest("spine.state.candidate", [self.tenant, body])
             db.execute(
                 "INSERT OR IGNORE INTO revision VALUES(?,?,?)", (revision, name, canonical_bytes(body))
             )
         return revision
 
-    @staticmethod
-    def _check(db, rev, retract):
+    @classmethod
+    def _check(cls, db, rev, retract):
         row = db.execute("SELECT name,body FROM revision WHERE revision=?", (rev,)).fetchone()
         if not row:
             raise ValueError("unknown revision")
         name, raw = row
         candidate = json.loads(raw)
-        current = db.execute("SELECT revision FROM head WHERE name=?", (name,)).fetchone()
-        prior = current[0] if current else None
+        prior = cls._head(db, name)
         if retract:
             if prior != rev:
                 raise StaleRevision("retraction requires the exact head")
         else:
             if (
                 prior != candidate["expected"]
+                or (prior is None and candidate.get("absent_after") != cls._last_promotion(db, name))
                 or db.execute("SELECT 1 FROM decision WHERE revision=?", (rev,)).fetchone()
             ):
                 raise StaleRevision("head changed or revision already decided")
@@ -149,15 +175,23 @@ class StateJournal:
                 )
             ]
 
-    def read(self, name: str):
+    def read_head(self, name: str):
+        """Read (revision, payload) atomically. Only an absent head returns None."""
         with connection(self.path) as db:
             row = db.execute(
-                "SELECT body FROM head JOIN revision USING(revision) WHERE head.name=?", (name,)
+                "SELECT revision,body FROM head JOIN revision USING(revision) WHERE head.name=?", (name,)
             ).fetchone()
-            return None if not row else json.loads(row[0])["payload"]
+            return None if not row else (row[0], json.loads(row[1])["payload"])
+
+    def read(self, name: str):
+        """Payload only. Use read_head to distinguish JSON null from absence."""
+        row = self.read_head(name)
+        return None if row is None else row[1]
 
     def advance(self, replica: Path, seq: int) -> int:
         """Pull the exact local outbox row. Never ingest a supplied event body."""
+        if type(seq) is not int or seq < 0:
+            raise ValueError("nonnegative integer sequence required")
         if Path(replica).resolve() == Path(self.path).resolve():
             raise ValueError("replica must use a separate file")
         with connection(self.path) as source, connection(replica, write=True) as cache:
@@ -166,6 +200,10 @@ class StateJournal:
             row = cache.execute("SELECT tenant,seq FROM cursor").fetchone()
             if row and row[0] != self.tenant:
                 raise PermissionError("different tenant")
+            if row is None:
+                if cache.execute("SELECT 1 FROM projection LIMIT 1").fetchone():
+                    raise StaleRevision("projection has no watermark")
+                cache.execute("INSERT INTO cursor VALUES(?,0)", (self.tenant,))
             watermark = row[1] if row else 0
             if seq <= watermark:
                 return watermark
@@ -186,8 +224,18 @@ class StateJournal:
 
     def projected(self, replica: Path, name: str):
         """Return only a checked observation. Approval always checks again at commit."""
+        if not Path(replica).is_file() or not Path(self.path).is_file():
+            return "UNCERTAIN", None
         with connection(replica) as cache, connection(self.path) as source:
-            tenant, seq = cache.execute("SELECT tenant,seq FROM cursor").fetchone()
+            tables = cache.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('cursor','projection')"
+            ).fetchone()[0]
+            if tables != 2:
+                return "UNCERTAIN", None
+            row = cache.execute("SELECT tenant,seq FROM cursor").fetchone()
+            if row is None:
+                return "UNCERTAIN", None
+            tenant, seq = row
             if tenant != self.tenant:
                 raise PermissionError("different tenant")
             cached = cache.execute("SELECT revision FROM projection WHERE name=?", (name,)).fetchone()
