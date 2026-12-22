@@ -1,11 +1,11 @@
 """JNY-02. Schedule stale evaluations outside the writer and inspect real durable state."""
+
 import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
-
 from wwaa_core.spine_journal import StaleRevision, StateJournal
 
 

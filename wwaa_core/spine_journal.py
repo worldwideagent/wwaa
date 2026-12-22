@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 from .canonical import canonical_bytes, digest
 
@@ -69,7 +69,9 @@ class StateJournal:
             for parent in parents:
                 if db.execute("SELECT 1 FROM head WHERE revision=?", (parent,)).fetchone() is None:
                     raise StaleRevision(parent)
-            db.execute("INSERT OR IGNORE INTO revision VALUES(?,?,?)", (revision, name, canonical_bytes(body)))
+            db.execute(
+                "INSERT OR IGNORE INTO revision VALUES(?,?,?)", (revision, name, canonical_bytes(body))
+            )
         return revision
 
     @staticmethod
@@ -85,9 +87,10 @@ class StateJournal:
             if prior != rev:
                 raise StaleRevision("retraction requires the exact head")
         else:
-            if prior != candidate["expected"] or db.execute(
-                "SELECT 1 FROM decision WHERE revision=?", (rev,)
-            ).fetchone():
+            if (
+                prior != candidate["expected"]
+                or db.execute("SELECT 1 FROM decision WHERE revision=?", (rev,)).fetchone()
+            ):
                 raise StaleRevision("head changed or revision already decided")
             for parent in candidate["parents"]:
                 if not db.execute("SELECT 1 FROM head WHERE revision=?", (parent,)).fetchone():
@@ -115,11 +118,17 @@ class StateJournal:
             name, prior, parents = self._check(db, rev, retract)
             withdrawn = []
             if prior:
-                withdrawn = [r[0] for r in db.execute("""
+                withdrawn = [
+                    r[0]
+                    for r in db.execute(
+                        """
                     WITH RECURSIVE affected(id) AS (
                       VALUES (?) UNION SELECT child FROM edge JOIN affected ON parent=affected.id
                     ) SELECT revision FROM head JOIN affected ON revision=id ORDER BY revision
-                """, (prior,))]
+                """,
+                        (prior,),
+                    )
+                ]
                 if set(parents).intersection(withdrawn) and not retract:
                     raise StaleRevision("replacement invalidates its own support")
                 db.executemany("DELETE FROM head WHERE revision=?", ((r,) for r in withdrawn))
@@ -133,9 +142,12 @@ class StateJournal:
 
     def history(self):
         with connection(self.path) as db:
-            return [(s, op, rev, action, json.loads(w)) for s, op, rev, action, w in db.execute(
-                "SELECT seq,op,revision,action,withdrawn FROM decision ORDER BY seq"
-            )]
+            return [
+                (s, op, rev, action, json.loads(w))
+                for s, op, rev, action, w in db.execute(
+                    "SELECT seq,op,revision,action,withdrawn FROM decision ORDER BY seq"
+                )
+            ]
 
     def read(self, name: str):
         with connection(self.path) as db:
@@ -164,7 +176,9 @@ class StateJournal:
             if seq != watermark + 1 or not item:
                 raise StaleRevision("non-contiguous watermark")
             name, rev, action, withdrawn = item
-            cache.executemany("DELETE FROM projection WHERE revision=?", ((r,) for r in json.loads(withdrawn)))
+            cache.executemany(
+                "DELETE FROM projection WHERE revision=?", ((r,) for r in json.loads(withdrawn))
+            )
             if action == "promote":
                 cache.execute("INSERT OR REPLACE INTO projection VALUES(?,?)", (name, rev))
             cache.execute("INSERT OR REPLACE INTO cursor VALUES(?,?)", (self.tenant, seq))
