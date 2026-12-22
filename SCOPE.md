@@ -6,7 +6,7 @@ The SDK version is independent of the [v5.6 protocol baseline](https://github.co
 
 ## Read the map
 
-The 40 chapters include 12 with a mapped **local** component, 5 with a **client** call requiring a compatible peer, and 23 **outside** this SDK's implementation scope. Each chapter has one primary category. A chapter can include several obligations, including ones owned by entirely different actors. These counts do not measure conformance. None of the five deployment bundles has a production qualification in this package.
+The 40 chapters include 13 with a mapped **local** component, 5 with a **client** call requiring a compatible peer, and 22 **outside** this SDK's implementation scope. Each chapter has one primary category. A chapter can include several obligations, including ones owned by entirely different actors. These counts do not measure conformance. None of the five deployment bundles has a production qualification in this package.
 
 | Bundle | What a developer can try | What blocks a broader claim |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ The 40 chapters include 12 with a mapped **local** component, 5 with a **client*
 | 5. Publisher rights | local | [Conjunctive rights over caller-supplied fresh grants](wwaa_core/mandate.py) · [test](tests/test_protocol_invariants.py) | An entitlement issuer, every later disclosure or propagation of revocation |
 | 6. Scarcity | outside | No scarce-use authority | Last-seat admission, embargo enforcement and spendable supply |
 | 7. Value and royalties | local | [Integer share allocation and tariff postings in a supplied transaction](wwaa_core/vouch.py) · [test](tests/test_vouch_d183.py) | Proving real use, rights lineage or independent beneficiary payment |
-| 8. Multilateral clearing | outside | Local transfers and holds are separate primitives | Prepared CLEAR batches, independent participants, netting and crash recovery |
+| 8. Multilateral clearing | local | [Reserve, dispute, abort or post one mature share claim in one local book](wwaa_core/vouch.py) · [test](tests/test_economic_composition.py) | Independent consent, multilateral netting, cross-book finality and external recovery |
 | 9. Commons research | outside | Named local pools appear in accounting examples | Program governance and operating a Commons |
 | 10. Human continuity | outside | No endowment administrator | Eligibility, disbursement and continuity on appeal |
 | 11. Utilization | outside | No general utilization meter | Authoritative usage evidence, late corrections and ongoing royalty accrual |
@@ -38,7 +38,7 @@ The 40 chapters include 12 with a mapped **local** component, 5 with a **client*
 | 14. Portable evidence | client | [Verify receipt contents and inclusion against supplied node material](wwaa_core/ledger.py) · [test](tests/test_protocol_invariants.py) | An independent archive, live grant, authority continuity or proof of non-use |
 | 15. Economic models | outside | No economic simulator | Calibrate models against operating markets |
 | 16. Pricing and abuse controls | outside | The broker consumes a supplied all-in amount | Price formation, adaptive limits or pricing policy enforcement across providers |
-| 17. Trust and outcomes | local | [Local observer-relative scoring helper](register_0_client/eigenvouch_local.py) | Anti-collusion outcomes, adjudication or a spending mandate |
+| 17. Trust and outcomes | local | [Filter linked evidence before scoring an observer snapshot](register_0_client/eigenvouch_local.py) · [test](tests/test_economic_composition.py) | Verify identity, provenance and collateral externally. Scores grant no adjudication or spend |
 | 18. Finance evaluation | outside | No finance evaluation service | Collateral supervision and external repayment verification |
 | 19. Multiple ledgers | outside | Each tested balance uses a single accounting domain | Cross-ledger conservation, compartment controls and atomic asset exchange |
 | 20. Routing and discovery | client | [Select and contact an explicit origin with limited transport fallback](wwaa_client/remote.py) · [test](tests/test_wwap_wire.py) | Federated discovery, routing authority, AgentFacts, NANDA, MCP or A2A gateways |
@@ -73,3 +73,15 @@ See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](
 The receiver of a scoped request must supply both a verified genesis and an independently established receiving origin to `verify_request`. The previous four-argument form for scoped verification now refuses the request. Recheck the actual scheme and port. A proxy that cannot carry trusted external listener metadata must withhold funded and worker actions. Public lookup and original-job recovery remain separate. A bare Host or forwarding header cannot establish the destination. The legacy unscoped fixture is restricted to the path without a supplied genesis or origin. It provides no scoped admission.
 
 Persist the lookup handle before transmission. The SDK syncs the file and its directory entries on supported local filesystems. A sync failure stops the send. Use a durable state directory and retain lookup handles until outstanding jobs have been reconciled. See [recovery tests](tests/test_receipt_durability.py) and [origin checks](tests/test_compute_scope.py).
+
+
+## Cross-authority checks
+
+[Six local histories](tests/test_cross_authority.py) exercise a changed endpoint, reassignment,
+a public evidence export, offline reconciliation, device rotation and checkpoint migration.
+The worker binds the consultation receipt to the selected network and operation.
+The public exporter withholds private openings even if their historical inclusion verifies.
+
+[Local economic checks](ECONOMIC-COMPOSITION.md) cover prepared debt, indexed funding
+and observer scoring. One book can serialize a claim while other participants remain unknown.
+These tests do not establish remote delivery, remote fencing or independent settlement.

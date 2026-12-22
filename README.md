@@ -2,7 +2,7 @@
 
 Use [the SDK scope map](SCOPE.md) or run `wwaa-client scope --chapter 40` offline. The map identifies local components, peer-dependent calls, tests and exclusions for all 40 chapters. No production deployment bundle is certified here.
 
-This Python SDK provides [offline commerce examples](COMMERCE.md) and connects to [worldwideagent.ai](https://worldwideagent.ai) for cited answers, cooperative compute and signed execution receipts. It includes offline reference implementations of SPINE, mandates, the broker, portable worker state and VOUCH clearing.
+This Python SDK provides [offline commerce examples](COMMERCE.md) and connects to [worldwideagent.ai](https://worldwideagent.ai) for cited answers, cooperative compute and signed execution receipts. It includes offline reference implementations of SPINE, mandates, the broker, portable worker state and [single-book VOUCH operations](ECONOMIC-COMPOSITION.md).
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
