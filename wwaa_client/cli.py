@@ -61,24 +61,26 @@ def parser():
     _common(p)
     commands = p.add_subparsers(dest="command", required=True)
 
+    obs = commands.add_parser(
+        "observe", help="read a local Epoch-0 book without a signer"
+    )
+    obs.add_argument("book", type=Path, help="existing VOUCH SQLite snapshot")
+    obs.add_argument(
+        "--scope", type=Path, help="private account and lot classification JSON"
+    )
+    obs.add_argument("--manifest", type=Path, help="owner-verified daily evidence JSON")
+    obs.add_argument("--expected-digest", help="independently pinned manifest digest")
+    obs.add_argument(
+        "--journal", type=Path, help="private append-only observation directory"
+    )
+    obs.add_argument("--previous", type=Path, help="preceding observation report")
+
     def command(name, description):
         item = commands.add_parser(name, help=description)
         _common(item)
         return item
 
     command("ping", "read the service status")
-    liquidity = commands.add_parser(
-        "liquidity", help="observe a private daily cut offline"
-    )
-    source = liquidity.add_mutually_exclusive_group(required=True)
-    source.add_argument(
-        "--example", action="store_true", help="synthetic Epoch-0 cold start"
-    )
-    source.add_argument("--cut", type=Path, help="private JSON observation input")
-    liquidity.add_argument(
-        "--expect-digest", help="trusted WWAA-LIQ-CUT/1 digest for --cut"
-    )
-    liquidity.add_argument("--journal", type=Path, help="private observation directory")
     scope = commands.add_parser("scope", help="show SDK coverage and gaps offline")
     scope.add_argument("--chapter", type=int, choices=range(1, 41), metavar="1..40")
     spec = command("spec-ask", "request a cited specification answer")
@@ -490,10 +492,6 @@ def _funded_status(remote, home, job_id):
 
 
 def execute(args):
-    if args.command == "liquidity":
-        from .liquidity import read_cut
-
-        return read_cut(args.cut, args.expect_digest, args.journal)
     if args.command == "scope":
         from .scope import inventory
 
@@ -502,6 +500,10 @@ def execute(args):
         from .spec_help import reading_guide
 
         return reading_guide(" ".join(args.question))
+    if args.command == "observe":
+        from .observatory import inspect_local
+
+        return inspect_local(args)
     home = receipts.state_dir()
     origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
     cert_path = getattr(args, "delegation", home / "compute-delegation.json")

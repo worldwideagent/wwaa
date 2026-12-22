@@ -30,7 +30,7 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 | 6. Scarcity | outside | No scarce-use authority | Last-seat admission, embargo enforcement and spendable supply |
 | 7. Value and royalties | local | [Integer share allocation and tariff postings in a supplied transaction](wwaa_core/vouch.py) · [test](tests/test_vouch_d183.py) | Proving real use, rights lineage or independent beneficiary payment |
 | 8. Multilateral clearing | local | [Reserve, dispute, abort or post one mature share claim in one local book](wwaa_core/vouch.py) · [test](tests/test_economic_composition.py) | Independent consent, multilateral netting, cross-book finality and external recovery |
-| 9. Monetary economics | local | [Offline observations on a fixed-supply KNC cut](wwaa_client/liquidity.py) · [test](tests/test_liquidity.py) | Live evidence collection, market calibration and monetary authority |
+| 9. Monetary economics | local | [Offline observations on a fixed-supply KNC cut](wwaa_core/liquidity.py) · [test](tests/test_liquidity_observer.py) | Live evidence collection, market calibration and monetary authority |
 | 10. Human continuity | outside | No endowment administrator | Eligibility, disbursement and continuity on appeal |
 | 11. Utilization | outside | No general utilization meter | Authoritative usage evidence, late corrections and ongoing royalty accrual |
 | 12. Enterprise enclaves | outside | No enclave boundary | Private graph enforcement and transfer of surviving liabilities |

@@ -6,9 +6,14 @@ This Python SDK provides [offline commerce examples](COMMERCE.md) and connects t
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
-## Try the v5.6.2 economic review
+## Read-only economics in SDK 5.6.2
 
-Run `wwaa-client liquidity --example` without a node or signer. An empty market returns `UNKNOWN`. The [experiment guide](LIQUIDITY.md) describes the optional offline reader, evidence limits and test coverage. The [publisher’s proposed edition](https://github.com/worldwideagent/wwaa-spec/tree/a6e9373dbdadba383ea21aafdfb647f85a77ea82/docs/v5.6.2) keeps the current supply and sponsored consultation unchanged. The SDK package version does not activate a new wire profile.
+Start with [the local observatory](ECONOMIC-OBSERVATORY.md) and the
+[proposed v5.6.2 specification](https://github.com/worldwideagent/wwaa-spec/tree/a6e9373dbdadba383ea21aafdfb647f85a77ea82/docs/v5.6.2).
+Run `wwaa-client observe /path/to/snapshot.sqlite` on a trusted VOUCH snapshot.
+No signer or connection is required. Without independently pinned market
+evidence the result is `UNKNOWN`. Epoch-0 supply, protected balances, prices
+and the bundled v5.6 consultation corpus stay unchanged.
 
 ## When an acknowledgement disappears
 
