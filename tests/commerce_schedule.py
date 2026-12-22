@@ -293,6 +293,7 @@ def run_race(world, price, *, first=None, order=None, launch="BCXV", diagnostics
             winner = tag
         assert event["result"] == "COMMIT"
         oracle(event["after"], price=price, payment=prior, winner=winner)
+    retry = {}
     if winner is None:
         assert actual.endswith("R")
         retry = world.contend(price)
@@ -303,12 +304,18 @@ def run_race(world, price, *, first=None, order=None, launch="BCXV", diagnostics
     )
     oracle(snapshot(world), price=price, payment=outcome, winner=winner)
     world.dispatch(winner)
-    oracle(snapshot(world), price=price, payment=outcome, winner=winner, sent=True)
+    durable = snapshot(world)
+    oracle(durable, price=price, payment=outcome, winner=winner, sent=True)
     assert world.b.remaining == world.auth.budget - price
     return {
         "payment": "".join(gate.pay_order),
         "transactions": actual,
         "claims": {op: results[op] for op in "BC"},
+        "retry_claims": retry,
+        "journal": {
+            key: durable[key]
+            for key in ("operations", "adjustments", "outbox", "signed")
+        },
         "winner": winner,
         "retry": actual.endswith("R"),
         "price": price,
