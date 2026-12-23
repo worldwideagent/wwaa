@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 from test_commerce import Rig, allowed, stay
 
+from wwaa_core import commerce
 from wwaa_core.commerce import Q64, RECEIPT, Coverage, Refused, signed, statement
 
 
@@ -325,13 +326,111 @@ def test_successor_keeps_the_agreed_review_route(tmp_path, changed):
     key = bytes(range(32))
     bundle = r.b.export(key)
     r.options = agreed | changed
+    with pytest.raises(Refused, match="review route or interval"):
+        r.broker()
+    # The export carries them as well, for a copy whose record was altered.
+    with sqlite3.connect(r.b.path) as db:
+        db.execute("DELETE FROM closure_review")
     successor = r.broker()
-    with pytest.raises(Refused):
+    with pytest.raises(Refused, match="handoff"):
         successor.resume(bundle, key)
     with pytest.raises(Refused):
         successor.close("A", "close-early", allowed)
+    with sqlite3.connect(r.b.path) as db:
+        db.execute("DELETE FROM closure_review")
     r.options = agreed
     successor = r.broker()
     successor.resume(bundle, key)
     assert successor.status("A", 120)["review_channel"] == "agreed"
     successor.close("A", "close-late", allowed)
+
+
+def released_by_an_earlier_version(r, monkeypatch, reason="UNNEGOTIATED_V99"):
+    """Earlier versions released a choice whatever the final reason said."""
+    r.start()
+    with monkeypatch.context() as earlier:
+        earlier.setitem(commerce.REASONS, "FENCED_UNUSED", reason)
+        r.all(r.close())
+        assert r.b.status("A", 6)["status"] == "RELEASED" and r.b.remaining == 10
+
+
+def test_opening_reviews_an_old_release_with_an_unfamiliar_reason(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    released_by_an_earlier_version(r, monkeypatch)
+    opened = r.broker()
+    assert opened.status("A", 6)["status"] == "REVIEW" and opened.remaining == 2
+    with pytest.raises(Refused):
+        opened.reserve(stay("C", price=7), "other", r.auth, 7, review_at=120)
+    with sqlite3.connect(r.b.path) as db:
+        before = list(db.iterdump())
+    assert r.broker().remaining == 2
+    with sqlite3.connect(r.b.path) as db:
+        assert list(db.iterdump()) == before
+
+
+def test_client_without_a_lease_reviews_old_releases_before_its_first_write(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    released_by_an_earlier_version(r, monkeypatch)
+    r.writer = False
+    opened = r.broker()
+    assert opened.status("A", 6)["next_action"] == "REVIEW"
+    with pytest.raises(Refused):
+        opened.reserve(stay("C", price=7), "other", r.auth, 7, review_at=120)
+    r.writer = True
+    with pytest.raises(Refused):
+        opened.reserve(stay("C", price=7), "other", r.auth, 7, review_at=120)
+    assert opened.reserve(stay("C", price=2), "small", r.auth, 7, review_at=120) == "RESERVED"
+    assert opened.status("A", 7)["status"] == "REVIEW" and opened.remaining == 0
+
+
+def test_opening_keeps_releases_with_native_or_agreed_reasons(tmp_path, monkeypatch):
+    for folder, reason, options in (
+        ("native", commerce.REASONS["FENCED_UNUSED"], {}),
+        ("agreed", "ACQUIRER_EXPIRED", dict(agreed_reasons=("ACQUIRER_EXPIRED",))),
+    ):
+        (tmp_path / folder).mkdir()
+        r = Rig(tmp_path / folder, **options)
+        released_by_an_earlier_version(r, monkeypatch, reason)
+        assert r.broker().remaining == 10
+
+
+@pytest.mark.parametrize("kind", ["EXECUTE", "REVERSE"])
+@pytest.mark.parametrize("how", ["commit", "rollback", "script"])
+def test_effect_hook_cannot_end_the_journal_transaction(tmp_path, kind, how):
+    r = Rig(tmp_path)
+    command, state = r.start(), "PENDING"
+    if kind == "REVERSE":
+        r.owner(0).process(r.p, command, 3)
+        command, state = r.close(refund=0), "EFFECT_FINAL"
+
+    def hook(db, *args):
+        db.execute("CREATE TABLE business (id TEXT)")
+        if how == "script":
+            db.executescript("INSERT INTO business VALUES('x')")
+        else:
+            getattr(db, how)()
+        return False
+
+    with pytest.raises((Refused, sqlite3.DatabaseError)):
+        r.owner(0, apply=hook).process(r.p, command, 4)
+    owner = r.owner(0)
+    with sqlite3.connect(owner.path) as db:
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='business'").fetchone()
+    assert owner.status(r.p, 4)["receipt"]["disposition"] == state
+
+
+def test_effect_hook_may_use_a_savepoint(tmp_path):
+    r = Rig(tmp_path)
+
+    def hook(db, *args):
+        db.execute("CREATE TABLE business (id TEXT)")
+        db.execute("SAVEPOINT part")
+        db.execute("INSERT INTO business VALUES('dropped')")
+        db.execute("ROLLBACK TO part")
+        db.execute("RELEASE part")
+        db.execute("INSERT INTO business VALUES('kept')")
+
+    owner = r.owner(0, apply=hook)
+    assert owner.process(r.p, r.start(), 3)["receipt"]["disposition"] == "EFFECT_FINAL"
+    with sqlite3.connect(owner.path) as db:
+        assert db.execute("SELECT id FROM business").fetchall() == [("kept",)]

@@ -391,6 +391,11 @@ def _write_business(op, table, column, database, trigger):
     return _read_business(op, table, column, database, trigger)
 
 
+def _keep_transaction(op, table, column, database, trigger):
+    # Without strict checks a hook may run any SQL, but the journal commits.
+    return sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION else sqlite3.SQLITE_OK
+
+
 class OwnerJournal:
     """One signing authority. All admission paths must share this database.
 
@@ -502,7 +507,12 @@ class OwnerJournal:
     def _apply_effect(self, db, p, kind, refund):
         if self.read_effect is None:
             if self.apply:
-                check(self.apply(db, p, kind, refund) is not False, "application refused effect")
+                db.set_authorizer(_keep_transaction)
+                try:
+                    result = self.apply(db, p, kind, refund)
+                finally:
+                    db.set_authorizer(None)
+                check(result is not False, "application refused effect")
             return None
 
         def expected(action, returned):
@@ -747,7 +757,7 @@ class ClosureBroker:
         )
         self.decision_clock = decision_clock
         self._binding = self._policy_binding()
-        self._read_only = False
+        self._read_only = self._recheck = False
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS closure_policy (id INTEGER PRIMARY KEY, binding TEXT)"
@@ -761,6 +771,17 @@ class ClosureBroker:
                 ]
                 == self._binding,
                 "dedicated budget or policy mismatch",
+            )
+            # CLS-022: the review route and interval stay as agreed. The first
+            # opening after an upgrade records them.
+            db.execute("""CREATE TABLE IF NOT EXISTS closure_review(
+                id INTEGER PRIMARY KEY, channel TEXT, seconds INTEGER)""")
+            agreed = (review_channel, poll_seconds)
+            db.execute("INSERT OR IGNORE INTO closure_review VALUES (1,?,?)", agreed)
+            check(
+                tuple(db.execute("SELECT channel,seconds FROM closure_review")
+                      .fetchone()) == agreed,
+                "review route or interval differs from this journal",
             )
             db.execute("""CREATE TABLE IF NOT EXISTS purchases(
                 op TEXT PRIMARY KEY, plan TEXT, choice TEXT, generation INTEGER,
@@ -794,6 +815,14 @@ class ClosureBroker:
         versions = [r[0] for r in db.execute("SELECT version FROM closure_format")]
         if versions:
             check(versions == [2], "unsupported broker journal")
+            # Earlier SDK versions released on a reason that nobody agreed on.
+            if self._unfamiliar_releases(db):
+                if self.writer() is True:
+                    self._writer_connection(db)
+                    self._review_unfamiliar(db)
+                    self._writable()
+                else:
+                    self._recheck = True
             return
         populated = db.execute("SELECT 1 FROM purchases LIMIT 1").fetchone()
         if populated:
@@ -826,6 +855,20 @@ class ClosureBroker:
         db.execute("INSERT INTO closure_format VALUES (2)")
         if populated:
             self._writable()
+
+    def _unfamiliar_releases(self, db):
+        found = {}
+        for row in db.execute("""SELECT p.*, o.package FROM purchases p
+                   JOIN observations o USING(op) WHERE p.state='RELEASED'"""):
+            body = strict_loads(row["package"])["receipt"]
+            state = body["disposition"]
+            if state != "PENDING" and body["reason"] not in {REASONS[state], *self.agreed_reasons}:
+                found[row["op"]] = row
+        return found.values()
+
+    def _review_unfamiliar(self, db):
+        for row in self._unfamiliar_releases(db):
+            self._review(db, row, Purchase.load(row["plan"]))
 
     @staticmethod
     def _review(db, row, p):
@@ -881,6 +924,8 @@ class ClosureBroker:
                 and self._binding == self._policy_binding(),
                 "dedicated budget or policy mismatch",
             )
+            if self._recheck:
+                self._review_unfamiliar(db)
             db.execute("SAVEPOINT attempt")
             try:
                 yield db
@@ -893,6 +938,7 @@ class ClosureBroker:
                 lost = True
             db.execute("RELEASE attempt")
             self._writable()
+        self._recheck = False
         if lost:
             raise Refused("funding unavailable")
 
