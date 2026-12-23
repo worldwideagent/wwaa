@@ -19,13 +19,68 @@ Use [the module](wwaa_core/commerce.py) with [these executable examples](tests/t
 1. Build a `Purchase` with the principal, exact `Intent`, quote digest, acceptance and retry deadlines, asset, slice and an immutable tuple of `Owner` records. The amount is the all-in mandate ceiling in integer units. Include every execution alias and child that can create an effect. Use one payment owner and at least one order and inventory owner. Additional predeclared dependencies use `OTHER`. Reuse a stable owner key across alternate routes to the same effect.
 2. Create `ClosureBroker(path, root, signer, verify, writer)`. The signer receives domain-separated canonical bytes and returns a signature string. The verifier receives the expected issuer, bytes and signature. It must enforce the pinned issuer's authority and allowed suite. Hold the writer lease through each transaction. Select a private choice ID identifying the underlying need across hosts. Scope slices only when the terms permit independent replacement.
 3. Call `reserve(plan, choice, mandate, now, review_at=...)` before dispatch. Only a fresh reservation enables a first send. `execute(op, mandate, now)` persists possible delivery and the signed instruction before handing it to transport. A lost reply leaves `UNKNOWN`. A deliberate execution retry uses `retry=True` under continuing authorization and the original operation. Querying status never calls execute.
-4. Each `OwnerJournal` verifies the command and serializes it against its slot. Put local room or ledger updates in the optional `apply(db, purchase, kind, refund)` hook on the **same SQLite connection**. The hook must check local eligibility and remedy terms and never contact a remote provider inside the transaction. Return `False` or raise to veto and roll back. A `None` return remains successful for write-only hooks. Without a hook the journal models only the owner's decision. Protect status reads at the transport boundary. No caller may submit receipts as commands.
+4. Each `OwnerJournal` verifies the command and serializes it against its slot. Put local room or ledger updates in the optional `apply(db, purchase, kind, refund)` hook on the **same SQLite connection**. The hook must check local eligibility and remedy terms and never contact a remote provider inside the transaction. Return `False` or raise to veto and roll back. A `None` return remains successful for legacy write-only hooks. For verified local changes, enroll the owner in [strict effect checks](#strict-local-effect-checks). Without a hook the journal models only the owner's decision. Protect status reads at the transport boundary. No caller may submit receipts as commands.
 5. On withdrawal call `close(op, close_id, authorize)`. The callback checks independent authority for this action. Deliver the signed command to all owners. A prior booking remains an effect. A separately authorized `close(op, remedy_id, authorize, refund=6)` requests reversal of an existing effect. A payment refund must match that command. Lost responses are recoverable through owner status and replay of the same command ID. Replaying EXECUTE returns its original historical receipt even after REVERSE; query owner status for the current reversed disposition.
 6. Pass each complete package to `receive(op, package)`. Each package carries a signed receipt and the evidence committed by it. The broker independently checks identities, scope, action, owner manifest, epochs, child bindings, evidence and version history. It records at most one budget adjustment. Check `status(op, now)` for per-owner observations, missing evidence, next poll, exposure, review route and coverage. Route overdue cases to the named reviewer. Timers grant no release.
 7. To reserve B, reuse the same choice and slice and pass `predecessor=A.op`, its exact `generation`, and `remaining_need=confirm_still_needed`. The callback receives both plans. Check continued capability of every adapter in that decision. The transaction rechecks all prior closures and accounting, B's mandate and budget, advances the generation and creates B's outbox entry. Two clients cannot both commit the same generation, even for a free stay.
 8. For **every successor handoff**, including retries, call `execute(B.op, mandate, now, remaining_need=confirm_still_needed)`. This is required on the v5.6.1 SDK even for a successor already reserved by a v5.6 client. The callback can run several times inside a writer transaction. Keep it local, repeatable and free of side effects. Return true only while the need, authority and capability checks are current. Hold external permissions through commit. Missing confirmation withholds the instruction. A failed handoff may already have marked possible delivery. Query status and recover the same operation.
 
 The adapter retains the original profile and accepted plan. For an older operation keep its original terms, slot identities, barriers, issuer verification and evidence. If current authority or the old profile cannot be established, continue recovery and withhold dependent execution. A contradictory authenticated receipt can suspend several generations of one choice. The broker retains every scoped observation, restores the disputed exposure and counts any outstanding successor separately. Review any instruction already delivered to a provider. A local freeze cannot retract it.
+
+### Strict local effect checks
+
+The opt-in `OwnerJournal(..., apply=write, read_effect=read)` adapter checks an
+observable business transition in the owner's SQLite transaction. This is one
+implementation of receiver-side evidence. It adds no fields to commands or
+receipts and grants no authority to dispatch downstream.
+
+1. Implement `read(db, purchase, owner)` independently of the writer. Query
+   authoritative business rows on the supplied connection by the relevant
+   scoped key. Return the SDK's `LOCAL_ABSENT` sentinel only for established
+   absence. Check outstanding executable jobs and obligations before claiming
+   non-use. Otherwise project a `LocalEffect(action_cid, owner_key, kind,
+   asset, amount, refund)` from the actual records. Require the correct
+   cardinality and raise on ambiguous, unreadable or inconsistent state.
+   A missing return cannot prove absence. The adapter requires an authorized
+   business column read on each observation. Only the application can establish
+   that it queried every relevant record and interpreted them correctly.
+2. Implement `write(db, purchase, kind, refund)` with the eligibility and
+   remedy checks above. Return exactly `True` after the local changes succeed.
+   An exception or any other return, including `None`, aborts the transition.
+3. The journal checks the precondition, requires a database change for a new
+   execution or reversal and checks the projected result after staging its
+   slot and command. A new unused fence requires affirmative absence before
+   and after staging, without calling the business writer. Failure rolls back
+   application and journal together before a signed result can be issued.
+
+| Operation | Before | After |
+| --- | --- | --- |
+| EXECUTE in time | LOCAL_ABSENT | EXECUTE, zero refund |
+| CLOSE or expired EXECUTE on an empty slot | LOCAL_ABSENT | LOCAL_ABSENT |
+| REVERSE | Matching EXECUTE, zero refund | REVERSE, exact owner refund |
+
+Effect projections bind the purchase digest `purchase.cid` (including principal,
+operation, terms and owner set), owner key, asset and original purchase amount
+in integer units. Only PAYMENT uses the authorized refund. Every other owner
+observes zero. A reversal needs a durable remedy record. Deleting all evidence
+cannot establish that a remedy succeeded.
+
+Use trusted, synchronous application code. Create business tables in the
+main database before use. The reader may select business rows and the writer
+may perform local DML. The SQL hooks exclude transaction control, schema
+changes and tables with the `commerce_` or `sqlite_` prefix. They cannot
+isolate hostile Python, validate a dishonest reader, detect every unrelated side
+effect or prove what a remote service did. An executable queue entry may itself
+require authority. Enqueue success never proves downstream execution.
+
+Enrollment persists per issuer, role and owner key in this database, including
+through epoch changes. Updated writers lacking either callback cannot create
+new effects or new unused fences for that enrollment. Status and historical
+results remain available under their original authority. Replaying an old receipt adds
+no evidence about legacy writes. During migration, fence old binaries and
+alternate writers, reconcile legacy results, and re-establish enrollment after
+restore before resuming. A legacy binary or earlier snapshot cannot enforce
+the enrollment. See the [strict adapter tests](tests/test_commerce_effects.py).
 
 ### Operational boundaries
 

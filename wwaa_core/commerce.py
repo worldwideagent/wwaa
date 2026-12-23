@@ -318,12 +318,53 @@ def validate(package, p, owner, verify):
     return body
 
 
+@dataclass(frozen=True)
+class LocalEffect:
+    """A projection of authoritative local business rows. Never a wire receipt."""
+
+    action_cid: str
+    owner_key: str
+    kind: str
+    asset: str
+    amount: int
+    refund: int
+
+
+class _LocalAbsence:
+    """Only the shared sentinel marks a successful absence check."""
+
+
+LOCAL_ABSENT = _LocalAbsence()
+EffectReader = Callable[[sqlite3.Connection, Purchase, Owner], LocalEffect | _LocalAbsence]
+
+
+def _read_business(op, table, column, database, trigger):
+    if op in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE):
+        return sqlite3.SQLITE_OK
+    if (
+        op == sqlite3.SQLITE_READ
+        and database == "main"
+        and not table.lower().startswith(("commerce_", "sqlite_"))
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def _write_business(op, table, column, database, trigger):
+    # A trusted hook may perform local DML, never end the journal transaction.
+    if op in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
+        if database == "main" and not table.lower().startswith(("commerce_", "sqlite_")):
+            return sqlite3.SQLITE_OK
+    return _read_business(op, table, column, database, trigger)
+
+
 class OwnerJournal:
     """One signing authority. All admission paths must share this database.
 
     The writer callback must hold a current lease through commit. External
     actions are out of scope for this native SQLite adapter. A transactional
     effect hook may update local business tables through the same connection.
+    Supplying read_effect enrolls this owner in strict local effect checks.
     """
 
     def __init__(
@@ -334,10 +375,18 @@ class OwnerJournal:
         verify_request: VERIFY,
         current_writer,
         apply=None,
+        *,
+        read_effect: EffectReader | None = None,
     ):
         self.path, self.owner = path, owner
         self.signer, self.verify_request = signer, verify_request
         self.current_writer, self.apply = current_writer, apply
+        check(
+            read_effect is None or (callable(read_effect) and callable(apply)),
+            "strict effects require a writer and reader",
+        )
+        self.read_effect = read_effect
+        self._scope = (owner.issuer, owner.role, owner.key)
         with transaction(path) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_slots(
                 slot TEXT PRIMARY KEY, action TEXT NOT NULL, record TEXT NOT NULL)""")
@@ -345,6 +394,71 @@ class OwnerJournal:
                 slot TEXT, id TEXT, payload TEXT, result TEXT, PRIMARY KEY(slot,id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_children(
                 slot TEXT, action TEXT, child TEXT, PRIMARY KEY(slot,child))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS commerce_strict_owners(
+                issuer TEXT, role TEXT, owner_key TEXT, PRIMARY KEY(issuer,role,owner_key))""")
+            if read_effect is not None:
+                db.execute("INSERT OR IGNORE INTO commerce_strict_owners VALUES(?,?,?)", self._scope)
+
+    def _observe(self, db, p, expected):
+        # Require a business table reference even for absence. This catches
+        # constant callbacks. The application must still check the right rows.
+        referenced = False
+
+        def observe_sql(op, table, column, database, trigger):
+            nonlocal referenced
+            answer = _read_business(op, table, column, database, trigger)
+            if op == sqlite3.SQLITE_READ and answer == sqlite3.SQLITE_OK:
+                referenced = True
+            return answer
+
+        db.set_authorizer(observe_sql)
+        try:
+            actual = self.read_effect(db, p, self.owner)
+        finally:
+            db.set_authorizer(None)
+        check(referenced, "missing local business read")
+        if expected is LOCAL_ABSENT:
+            check(actual is LOCAL_ABSENT, "local absence not established")
+        else:
+            check(
+                type(actual) is LocalEffect
+                and amount(actual.amount) and amount(actual.refund)
+                and actual == expected,
+                "local effect mismatch",
+            )
+
+    def _strict_transition(self, db):
+        if self.read_effect is not None:
+            return True
+        # Check on every transition, including writers opened before enrollment.
+        check(
+            db.execute(
+                "SELECT 1 FROM commerce_strict_owners WHERE issuer=? AND role=? AND owner_key=?",
+                self._scope,
+            ).fetchone() is None,
+            "strict owner requires local evidence",
+        )
+        return False
+
+    def _apply_effect(self, db, p, kind, refund):
+        if self.read_effect is None:
+            if self.apply:
+                check(self.apply(db, p, kind, refund) is not False, "application refused effect")
+            return None
+
+        def expected(action, returned):
+            return LocalEffect(p.cid, self.owner.key, action, p.asset, p.intent.amount, returned)
+
+        self._observe(db, p, LOCAL_ABSENT if kind == "EXECUTE" else expected("EXECUTE", 0))
+        changes = db.total_changes
+        db.set_authorizer(_write_business)
+        try:
+            result = self.apply(db, p, kind, refund)
+        finally:
+            db.set_authorizer(None)
+        check(result is True, "strict application acknowledgement required")
+        check(db.in_transaction and db.total_changes > changes, "missing local change")
+        return expected(kind, refund)
 
     def _slot(self, p):
         o = self.owner
@@ -409,6 +523,10 @@ class OwnerJournal:
                 item = strict_loads(old["result"])
             else:
                 state = item["receipt"]["disposition"] if item else None
+                verify_transition = (
+                    state is None or kind == "REVERSE"
+                ) and self._strict_transition(db)
+                postcondition = LOCAL_ABSENT
                 if state is None:
                     check(kind != "REVERSE", "no prior effect")
                     state = (
@@ -425,11 +543,11 @@ class OwnerJournal:
                         children=children,
                         close_id=key if kind == "CLOSE" else None,
                     )
-                    if self.apply and state == "EFFECT_FINAL":
-                        check(
-                            self.apply(db, p, kind, 0) is not False,
-                            "application refused effect",
-                        )
+                    if state == "EFFECT_FINAL":
+                        postcondition = self._apply_effect(db, p, kind, 0)
+                    elif verify_transition:
+                        # An empty slot alone cannot establish non-use.
+                        self._observe(db, p, LOCAL_ABSENT)
                 elif kind == "REVERSE":
                     check(state == "EFFECT_FINAL", "remedy not applicable")
                     item = statement(
@@ -442,11 +560,7 @@ class OwnerJournal:
                         close_id=key,
                         refund=refund,
                     )
-                    if self.apply:
-                        check(
-                            self.apply(db, p, kind, item["proof"]["refund"]) is not False,
-                            "application refused effect",
-                        )
+                    postcondition = self._apply_effect(db, p, kind, item["proof"]["refund"])
                 # Persist the decision before signing. The command log is also
                 # the replayable receipt outbox following a lost acknowledgment.
                 db.execute(
@@ -457,6 +571,8 @@ class OwnerJournal:
                     "INSERT INTO commerce_commands VALUES(?,?,?,?)",
                     (slot, key, encode(body), encode(item)),
                 )
+                if verify_transition:
+                    self._observe(db, p, postcondition)
             # An effect hook may have lost its lease. Roll it back with the
             # slot and outbox, before any signed response leaves this writer.
             self._slot(p)
