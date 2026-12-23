@@ -532,3 +532,37 @@ def test_opening_ignores_the_reason_of_a_pending_receipt(tmp_path):
     r.b.receive("A", packet)
     r.all(r.close())
     assert r.b.remaining == 10 and r.broker().remaining == 10
+
+
+def test_a_reversal_closes_a_purchase_whose_first_answer_was_lost(tmp_path):
+    """CLS-013: an owner repeats only its newest receipt, so waiting for the first
+    one would hold the money for ever."""
+    r = Rig(tmp_path)
+    command = r.start()
+    for index in (0, 1):
+        r.b.receive("A", r.owner(index).process(r.p, command, 3))
+    r.owner(2).process(r.p, command, 3)  # this answer never arrives
+    close = r.close(refund=6)
+    for index in range(3):
+        r.b.receive("A", r.owner(index).process(r.p, close, 6))
+    assert r.b.remaining == 8
+
+
+@pytest.mark.parametrize(
+    "late, expected", [("EFFECT_FINAL", ("RELEASED", 8)), ("FENCED_UNUSED", ("REVIEW", 2))]
+)
+def test_a_late_first_answer_is_compared_with_the_reversal(tmp_path, late, expected):
+    r = Rig(tmp_path)
+    command = r.start()
+    first = [r.owner(index).process(r.p, command, 3) for index in range(3)]
+    for item in first[:2]:
+        r.b.receive("A", item)
+    close = r.close(refund=6)
+    for index in range(3):
+        r.b.receive("A", r.owner(index).process(r.p, close, 6))
+    item = first[2]
+    if late == "FENCED_UNUSED":
+        owner = r.p.owners[2]
+        item = statement(r.p, owner, late, 1, 95)
+        item["receipt"] = signed(item["receipt"], RECEIPT, r.sign(owner.issuer))
+    assert (r.b.receive("A", item), r.b.remaining) == expected

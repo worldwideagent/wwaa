@@ -297,3 +297,57 @@ def test_probe_reader_cannot_run_inside_the_journal_hook(r):
         return LOCAL_ABSENT
 
     reject(r, strict(r, read_effect=reader), r.cmd, sqlite3.DatabaseError)
+
+
+def test_writer_change_count_is_not_replaced_by_a_journal_trigger(r):
+    with sqlite3.connect(r.path_db) as db:
+        db.execute(f"""CREATE TRIGGER late_effect AFTER INSERT ON commerce_commands
+            BEGIN
+                INSERT INTO payments VALUES (
+                    '{r.p.cid}', '{r.p.owners[2].key}', 'EXECUTE',
+                    '{r.p.asset}', {r.p.intent.amount}, 0);
+            END""")
+    reject(r, strict(r, lambda *args: True), r.cmd)
+
+
+def test_effect_precondition_cannot_be_rewritten_by_the_writer(r):
+    with sqlite3.connect(r.path_db) as db:
+        write(db, r.p, "EXECUTE", 0)
+        db.commit()
+
+    def rewrite(db, p, kind, refund):
+        db.execute("DELETE FROM payments")
+        db.execute("DELETE FROM queue")
+        return write(db, p, kind, refund)
+
+    reject(r, strict(r, rewrite), r.cmd)
+
+
+def test_fence_precondition_cannot_be_erased_by_a_journal_trigger(r):
+    with sqlite3.connect(r.path_db) as db:
+        write(db, r.p, "EXECUTE", 0)
+        db.executescript("""CREATE TRIGGER erase_effect AFTER INSERT ON commerce_slots
+            BEGIN
+                DELETE FROM payments;
+                DELETE FROM queue;
+            END""")
+    reject(r, strict(r), r.close())
+
+
+def test_probe_requires_the_original_answer_after_rollback(r):
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE payments (id TEXT)")
+    owner = r.p.owners[2]
+    effect = LocalEffect(r.p.cid, owner.key, "EXECUTE", r.p.asset, r.p.intent.amount, 0)
+    answers = iter((LOCAL_ABSENT, effect, effect))
+
+    def unstable(connection, purchase, slot):
+        connection.execute("SELECT id FROM payments").fetchall()
+        return next(answers)
+
+    def mutate(connection):
+        connection.execute("INSERT INTO payments VALUES ('changed')")
+
+    with pytest.raises(Refused, match="changed its answer"):
+        probe_reader(unstable, db, r.p, owner, mutate)
+    db.close()
