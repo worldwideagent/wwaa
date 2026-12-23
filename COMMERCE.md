@@ -44,12 +44,18 @@ receipts and grants no authority to dispatch downstream.
    A missing return cannot prove absence. The adapter requires an authorized
    business column read on each observation. Only the application can establish
    that it queried every relevant record and interpreted them correctly.
+   Application tests may call `probe_reader(reader, db, purchase, owner, mutate)`
+   on a connection the application opened. The helper changes business rows
+   inside a savepoint, requires the reader to notice, and then restores the
+   rows. It does not prove that every relevant record was queried or
+   interpreted correctly.
 2. Implement `write(db, purchase, kind, refund)` with the eligibility and
    remedy checks above. Return exactly `True` after the local changes succeed.
    An exception or any other return, including `None`, aborts the transition.
-3. The journal checks the precondition, requires a database change for a new
-   execution or reversal and checks the projected result after staging its
-   slot and command. A new unused fence requires affirmative absence before
+3. The journal compares the reader's answer with the expected projection,
+   requires some change on this connection for a new execution or reversal and
+   compares the answer again after staging its slot and command. It does not
+   read the business rows itself. A new unused fence requires affirmative absence before
    and after staging, without calling the business writer. Failure rolls back
    application and journal together before a signed result can be issued.
 

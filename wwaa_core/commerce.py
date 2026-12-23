@@ -339,6 +339,35 @@ EffectReader = Callable[[sqlite3.Connection, Purchase, Owner], LocalEffect | _Lo
 StandingReader = Callable[[sqlite3.Connection, Purchase, str], str]
 
 
+def probe_reader(reader, db, purchase, owner, mutate):
+    """Test aid. OwnerJournal does not call this.
+
+    On the caller's connection, change business rows inside a savepoint and
+    require the reader to notice, then restore the rows. A different return
+    value, or an exception while the change is visible, counts as noticing.
+    The original answer is required again after the savepoint is removed.
+
+    This does not prove that the reader queried every relevant record or
+    interpreted a column correctly. Do not call it from a strict journal
+    hook: those hooks cannot use savepoints.
+    """
+    check(callable(reader) and callable(mutate), "probe requires a reader and a change")
+    before = reader(db, purchase, owner)
+    db.execute("SAVEPOINT wwaa_probe_reader")
+    try:
+        mutate(db)
+        try:
+            noticed = reader(db, purchase, owner) != before
+        except Exception:
+            noticed = True
+        check(noticed, "reader ignored the probed business-row change")
+    finally:
+        db.execute("ROLLBACK TO wwaa_probe_reader")
+        db.execute("RELEASE wwaa_probe_reader")
+    check(reader(db, purchase, owner) == before, "reader changed its answer after the probe rolled back")
+    return before
+
+
 def _read_business(op, table, column, database, trigger):
     if op in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE):
         return sqlite3.SQLITE_OK
