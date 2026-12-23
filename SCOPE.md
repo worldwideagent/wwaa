@@ -77,7 +77,10 @@ local writer. The lease stores a checkpoint. It has no provider keys and cannot
 authenticate a caller's status string. Never expose it as a peer endpoint.
 
 A reservation can become unknown. Either pending state can become captured or
-released once. Keep every other field identical. For a hold that collateralizes
+released once. If the provider later signs the opposite answer, the broker
+reports `review`. The lease records it from any state, keeps it for good and
+counts the full amount again. It records this even over budget and then admits
+no new work until the exposure fits. Keep every other field identical. For a hold that collateralizes
 one operation, use that operation ID as its key from the start. Reduce it in
 the **same checkpoint** as the verified decision, by at most the original
 amount. Omit a fully discharged hold or set it to zero. Carry, differently
