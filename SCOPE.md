@@ -67,7 +67,7 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 
 Trace the last system able to act. Bind its issuer, operation, scope, time window and replay protection to the decision. If it can still act independently, retain exposure and offer status or supervised reconciliation. Keep unrelated safe work available within its own budget. A matching code path or a link to a test file only identifies where to start the review.
 
-See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and the [historical v5.6.1 conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
+See [commerce deployment assumptions](COMMERCE.md), [the experimental evidence helper](RELIANCE.md), [SPINE projection recovery](SPINE.md) and the [historical v5.6.1 conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
 
 ## Checkpoint a worker after a lost reply
 
