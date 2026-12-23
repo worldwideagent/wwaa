@@ -1,6 +1,6 @@
 # A replacement booking after a lost acknowledgement
 
-The WWAA 5.6 SDK includes a reference implementation of [WWAP-COMMERCE-CLOSE/1.0](spec/v5.6/10-commerce-closure.md). It covers a **single exclusive purchase slice**, priced in one asset, using separate durable SQLite journals for the broker and participating owners. It runs locally. Enabling this module changes no existing payment rail.
+The WWAA 5.6.2 SDK includes a local reference implementation of published v5.6 [WWAP-COMMERCE-CLOSE/1.0](spec/v5.6/10-commerce-closure.md), plus experimental opt-in receiver checks for proposed CORE-102. It covers a **single exclusive purchase slice**, priced in one asset, using separate durable SQLite journals for the broker and participating owners. It runs locally. Enabling this module changes no existing payment rail.
 
 A guest with 10 units reserves 8 at host A. The connection drops. The order, inventory and payment owners report no matching entry. The guest still has **2 available**, even after the quote deadline. The original request may be travelling or an effect may have committed just before expiry.
 
@@ -23,15 +23,16 @@ Use [the module](wwaa_core/commerce.py) with [these executable examples](tests/t
 5. On withdrawal call `close(op, close_id, authorize)`. The callback checks independent authority for this action. Deliver the signed command to all owners. A prior booking remains an effect. A separately authorized `close(op, remedy_id, authorize, refund=6)` requests reversal of an existing effect. A payment refund must match that command. Lost responses are recoverable through owner status and replay of the same command ID. Replaying EXECUTE returns its original historical receipt even after REVERSE; query owner status for the current reversed disposition.
 6. Pass each complete package to `receive(op, package)`. Each package carries a signed receipt and the evidence committed by it. The broker independently checks identities, scope, action, owner manifest, epochs, child bindings, evidence and version history. It records at most one budget adjustment. Check `status(op, now)` for per-owner observations, missing evidence, next poll, exposure, review route and coverage. Route overdue cases to the named reviewer. Timers grant no release.
 7. To reserve B, reuse the same choice and slice and pass `predecessor=A.op`, its exact `generation`, and `remaining_need=confirm_still_needed`. The callback receives both plans. Check continued capability of every adapter in that decision. The transaction rechecks all prior closures and accounting, B's mandate and budget, advances the generation and creates B's outbox entry. Two clients cannot both commit the same generation, even for a free stay.
-8. For **every successor handoff**, including retries, call `execute(B.op, mandate, now, remaining_need=confirm_still_needed)`. This is required on the v5.6.1 SDK even for a successor already reserved by a v5.6 client. The callback can run several times inside a writer transaction. Keep it local, repeatable and free of side effects. Return true only while the need, authority and capability checks are current. Hold external permissions through commit. Missing confirmation withholds the instruction. A failed handoff may already have marked possible delivery. Query status and recover the same operation.
+8. For **every successor handoff**, including retries, call `execute(B.op, mandate, now, remaining_need=confirm_still_needed)`. This is required on SDK 5.6.1 and later even for a successor already reserved by a v5.6 client. The callback can run several times inside a writer transaction. Keep it local, repeatable and free of side effects. Return true only while the need, authority and capability checks are current. Hold external permissions through commit. Missing confirmation withholds the instruction. A failed handoff may already have marked possible delivery. Query status and recover the same operation.
 
 The adapter retains the original profile and accepted plan. For an older operation keep its original terms, slot identities, barriers, issuer verification and evidence. If current authority or the old profile cannot be established, continue recovery and withhold dependent execution. A contradictory authenticated receipt can suspend several generations of one choice. The broker retains every scoped observation, restores the disputed exposure and counts any outstanding successor separately. Review any instruction already delivered to a provider. A local freeze cannot retract it.
 
 ### Strict local effect checks
 
-The opt-in `OwnerJournal(..., apply=write, read_effect=read)` adapter checks an
+The experimental opt-in `OwnerJournal(..., apply=write, read_effect=read)` adapter checks an
 observable business transition in the owner's SQLite transaction. This is one
-implementation of receiver-side evidence. It adds no fields to commands or
+local implementation of receiver-side evidence for proposed CORE-102 and is not
+part of published v5.6. It adds no fields to commands or
 receipts and grants no authority to dispatch downstream.
 
 1. Implement `read(db, purchase, owner)` independently of the writer. Query
@@ -90,8 +91,9 @@ the enrollment. See the [strict adapter tests](tests/test_commerce_effects.py).
 
 ### Standing check by the journal
 
-Strict effect checks compare rows. They do not ask whether the effect was
-allowed. A writer that ignores a closed room, books it and returns `True`
+This experimental opt-in check implements local standing enforcement for proposed
+CORE-102 and is not part of published v5.6. Strict effect checks compare rows.
+They do not ask whether the effect was allowed. A writer that ignores a closed room, books it and returns `True`
 still receives a valid signed `EFFECT_FINAL`. Pass `read_standing` as well and
 the journal asks before the writer runs.
 
@@ -110,7 +112,8 @@ inside the open write transaction, before the writer changes the rows it
 depends on. It must read at least one business row. A fence and a lookup of an
 earlier result need no standing check. Enrollment persists in the same way as
 for strict effects. A condition that another owner controls needs evidence that
-stays valid through the commit. Answer `UNRESOLVED` without it.
+stays valid through the commit. Answer `UNRESOLVED` without it. See the
+[standing adapter tests](tests/test_commerce_standing.py).
 
 ### What a verified receipt shows
 

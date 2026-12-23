@@ -2,7 +2,7 @@
 
 Run `wwaa-client scope` to see the whole map or `wwaa-client scope --chapter 40` to inspect one boundary. Both commands return JSON offline. A missing test reference means this map makes no direct test claim.
 
-The SDK version is independent of the [v5.6 protocol baseline](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6). The packaged reading guide remains pinned to that edition. The framed transport retains WWAP/5.3, worker handoff retains its v5.3 profile and commerce retains WWAP-COMMERCE-CLOSE/1.0. The proposed CORE-101 and CLS-T17 work adds local checks. It grants no new wire authority or qualification to an earlier installation.
+The SDK version is independent of the [v5.6 protocol baseline](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6). The packaged reading guide remains pinned to that edition. The framed transport retains WWAP/5.3 frames while WebSocket negotiation prefers `wwap.v5.6.2` with `wwap.v5.3` fallback. Worker handoff retains its v5.3 profile and commerce retains WWAP-COMMERCE-CLOSE/1.0. The proposed CORE-101, CLS-T17 and CORE-102 work adds local checks. It grants no new wire authority or qualification to an earlier installation.
 
 ## Read the map
 
@@ -67,7 +67,7 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 
 Trace the last system able to act. Bind its issuer, operation, scope, time window and replay protection to the decision. If it can still act independently, retain exposure and offer status or supervised reconciliation. Keep unrelated safe work available within its own budget. A matching code path or a link to a test file only identifies where to start the review.
 
-See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and [the public conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
+See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and the [historical v5.6.1 conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
 
 ## Checkpoint a worker after a lost reply
 
