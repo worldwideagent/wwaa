@@ -10,11 +10,13 @@ from .crypto import verify
 
 PROFILE = "WWAA-ACTIVE-STATE-v5.3"
 _FINAL = ("captured", "released")
+# A provider can contradict its own final answer. "review" is sticky and holds the amount again.
 _NEXT = {
-    "reserved": ("unknown", *_FINAL),
-    "unknown": _FINAL,
-    "captured": (),
-    "released": (),
+    "reserved": ("unknown", *_FINAL, "review"),
+    "unknown": (*_FINAL, "review"),
+    "captured": ("review",),
+    "released": ("review",),
+    "review": (),
 }
 
 
@@ -52,13 +54,13 @@ def _check_holds(state, operations, holds):
             raise ValueError("prior obligation altered")
 
 
-def _exposure(operations, holds):
-    """Only a pending operation can overlap its own hold."""
+def _exposure(operations, holds, reopened=()):
+    """Only an operation without a final answer can overlap its own hold."""
     used = sum(holds.values())
     for key, op in operations.items():
-        if op["status"] == "captured":
+        if op["status"] == "captured" or key in reopened:
             used += op["amount"]
-        elif op["status"] in {"reserved", "unknown"}:
+        elif op["status"] != "released":
             used += max(0, op["amount"] - holds.get(key, 0))
     return used
 
@@ -113,6 +115,9 @@ class WorkerLease:
 
         Reduce a same-ID hold alongside its operation's first final decision.
         Differently named holds stay independent, even for equal amounts.
+
+        A contradiction ("review") is recorded even when it exceeds the budget.
+        New work then waits until the exposure fits again.
         """
         with self._lock:
             self._check(owner, fence)
@@ -140,16 +145,30 @@ class WorkerLease:
             ):
                 raise ValueError("invalid hold")
             _check_holds(state, operations, holds)
-            prior = _exposure(state["operations"], state["holds"])
+            before = state["operations"]
+            reopened = set(state.get("reopened", ()))
+            prior = _exposure(before, state["holds"], reopened)
+            contradicted = {
+                key
+                for key, op in before.items()
+                if op["status"] != operations[key]["status"] == "review"
+            }
+            # The hold of a decided operation is no longer its own cover.
+            reopened |= {k for k in contradicted if before[k]["status"] in _FINAL}
+            total = _exposure(operations, holds, reopened)
             # An older writer may have pooled unrelated collateral. Allow
             # recovery of existing obligations without admitting new work.
-            if prior > state["budget"] and (
-                operations.keys() - state["operations"].keys()
+            if (prior > state["budget"] or (contradicted and total > state["budget"])) and (
+                operations.keys() - before.keys()
                 or holds.keys() - state["holds"].keys()
             ):
                 raise ValueError("budget shortfall requires reconciliation")
-            if _exposure(operations, holds) > max(prior, state["budget"]):
+            # Everything except a contradiction has to fit.
+            settled = operations | {key: before[key] for key in contradicted}
+            if _exposure(settled, holds, reopened - contradicted) > max(prior, state["budget"]):
                 raise ValueError("aggregate budget exceeded")
+            if reopened:
+                state["reopened"] = sorted(reopened)
             state.update(
                 operations=operations,
                 holds=holds,
@@ -194,7 +213,11 @@ class WorkerLease:
             if canonical_bytes(body["state"]) != canonical_bytes(self._state):
                 raise ValueError("stale or incomplete snapshot")
             if (
-                _exposure(self._state["operations"], self._state["holds"])
+                _exposure(
+                    self._state["operations"],
+                    self._state["holds"],
+                    self._state.get("reopened", ()),
+                )
                 > self._state["budget"]
             ):
                 raise ValueError("budget shortfall requires reconciliation")

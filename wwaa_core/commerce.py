@@ -195,7 +195,8 @@ class Purchase:
 
 @contextmanager
 def transaction(path, writable=True):
-    db = sqlite3.connect(path, isolation_level=None, timeout=10)
+    # An authorizer only sees a statement when it is compiled, so keep none.
+    db = sqlite3.connect(path, isolation_level=None, timeout=10, cached_statements=0)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA synchronous=FULL")
@@ -224,6 +225,14 @@ def request(purchase, kind, command_id, refund=0):
     }
 
 
+REASONS = {
+    "PENDING": "NO_FINAL_RESULT",
+    "FENCED_UNUSED": "REFUSED_BEFORE_USE",
+    "EFFECT_FINAL": "EXECUTED",
+    "EFFECT_REVERSED": "REMEDY_FINAL",
+}
+
+
 def statement(p, owner, state, version, now, *, children=None, close_id=None, refund=0):
     """Produce a typed statement and the exact evidence committed by its hash."""
     effects = [] if state in {"PENDING", "FENCED_UNUSED"} else [owner.key]
@@ -242,12 +251,7 @@ def statement(p, owner, state, version, now, *, children=None, close_id=None, re
     body = dict(
         p.bindings(owner),
         disposition=state,
-        reason={
-            "PENDING": "NO_FINAL_RESULT",
-            "FENCED_UNUSED": "REFUSED_BEFORE_USE",
-            "EFFECT_FINAL": "EXECUTED",
-            "EFFECT_REVERSED": "REMEDY_FINAL",
-        }[state],
+        reason=REASONS[state],
         fence_version=str(version),
         effective_at=iso(now),
         effect_refs=effects,
@@ -307,8 +311,8 @@ def validate(package, p, owner, verify):
         close_id=body.get("close_request_id"),
         refund=proof["refund"],
     )
-    # The wire contract permits issuer-specific explanations. Only the typed
-    # disposition and its bound proof decide the effect.
+    # An issuer may explain itself in its own words, so the record stays valid.
+    # CLS-028: the broker decides whether it may act on an unfamiliar reason.
     check(text_id(body.get("reason")), "missing reason")
     expected["receipt"]["reason"] = body["reason"]
     check(
@@ -318,12 +322,90 @@ def validate(package, p, owner, verify):
     return body
 
 
+@dataclass(frozen=True)
+class LocalEffect:
+    """A projection of authoritative local business rows. Never a wire receipt."""
+
+    action_cid: str
+    owner_key: str
+    kind: str
+    asset: str
+    amount: int
+    refund: int
+
+
+class _LocalAbsence:
+    """Only the shared sentinel marks a successful absence check."""
+
+
+LOCAL_ABSENT = _LocalAbsence()
+EffectReader = Callable[[sqlite3.Connection, Purchase, Owner], LocalEffect | _LocalAbsence]
+StandingReader = Callable[[sqlite3.Connection, Purchase, str], str]
+
+
+def probe_reader(reader, db, purchase, owner, mutate):
+    """Test aid. OwnerJournal does not call this.
+
+    On the caller's connection, change business rows inside a savepoint and
+    require the reader to notice, then restore the rows. A different return
+    value, or an exception while the change is visible, counts as noticing.
+    The original answer is required again after the savepoint is removed.
+
+    This does not prove that the reader queried every relevant record or
+    interpreted a column correctly. Do not call it from a strict journal
+    hook: those hooks cannot use savepoints.
+    """
+    check(callable(reader) and callable(mutate), "probe requires a reader and a change")
+    before = reader(db, purchase, owner)
+    db.execute("SAVEPOINT wwaa_probe_reader")
+    try:
+        mutate(db)
+        try:
+            noticed = reader(db, purchase, owner) != before
+        except Exception:
+            noticed = True
+        check(noticed, "reader ignored the probed business-row change")
+    finally:
+        db.execute("ROLLBACK TO wwaa_probe_reader")
+        db.execute("RELEASE wwaa_probe_reader")
+    check(reader(db, purchase, owner) == before, "reader changed its answer after the probe rolled back")
+    return before
+
+
+def _read_business(op, table, column, database, trigger):
+    if op in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE):
+        return sqlite3.SQLITE_OK
+    if (
+        op == sqlite3.SQLITE_READ
+        and database == "main"
+        and not table.lower().startswith(("commerce_", "sqlite_"))
+    ):
+        return sqlite3.SQLITE_OK
+    return sqlite3.SQLITE_DENY
+
+
+def _write_business(op, table, column, database, trigger):
+    # A trusted hook may perform local DML, never end the journal transaction.
+    if op in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
+        if database == "main" and not table.lower().startswith(("commerce_", "sqlite_")):
+            return sqlite3.SQLITE_OK
+    return _read_business(op, table, column, database, trigger)
+
+
+def _keep_transaction(op, table, column, database, trigger):
+    # Without strict checks a hook may run any SQL, but the journal commits.
+    return sqlite3.SQLITE_DENY if op == sqlite3.SQLITE_TRANSACTION else sqlite3.SQLITE_OK
+
+
 class OwnerJournal:
     """One signing authority. All admission paths must share this database.
 
     The writer callback must hold a current lease through commit. External
     actions are out of scope for this native SQLite adapter. A transactional
     effect hook may update local business tables through the same connection.
+    Supplying read_effect enrolls this owner in strict local effect checks.
+    Supplying read_standing as well makes the journal itself hold a new effect
+    unless the current rows still permit it.
     """
 
     def __init__(
@@ -334,10 +416,23 @@ class OwnerJournal:
         verify_request: VERIFY,
         current_writer,
         apply=None,
+        *,
+        read_effect: EffectReader | None = None,
+        read_standing: StandingReader | None = None,
     ):
         self.path, self.owner = path, owner
         self.signer, self.verify_request = signer, verify_request
         self.current_writer, self.apply = current_writer, apply
+        check(
+            read_effect is None or (callable(read_effect) and callable(apply)),
+            "strict effects require a writer and reader",
+        )
+        check(
+            read_standing is None or (callable(read_standing) and read_effect is not None),
+            "standing check requires strict effects",
+        )
+        self.read_effect, self.read_standing = read_effect, read_standing
+        self._scope = (owner.issuer, owner.role, owner.key)
         with transaction(path) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_slots(
                 slot TEXT PRIMARY KEY, action TEXT NOT NULL, record TEXT NOT NULL)""")
@@ -345,6 +440,102 @@ class OwnerJournal:
                 slot TEXT, id TEXT, payload TEXT, result TEXT, PRIMARY KEY(slot,id))""")
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_children(
                 slot TEXT, action TEXT, child TEXT, PRIMARY KEY(slot,child))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS commerce_strict_owners(
+                issuer TEXT, role TEXT, owner_key TEXT, PRIMARY KEY(issuer,role,owner_key))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS commerce_standing_owners(
+                issuer TEXT, role TEXT, owner_key TEXT, PRIMARY KEY(issuer,role,owner_key))""")
+            for table, reader in (("strict", read_effect), ("standing", read_standing)):
+                if reader is not None:
+                    db.execute(f"INSERT OR IGNORE INTO commerce_{table}_owners VALUES(?,?,?)", self._scope)
+
+    def _read_rows(self, db, reader, *args):
+        # Require a business table reference even for absence. This catches
+        # constant callbacks. The application must still check the right rows.
+        referenced = False
+
+        def observe_sql(op, table, column, database, trigger):
+            nonlocal referenced
+            answer = _read_business(op, table, column, database, trigger)
+            if op == sqlite3.SQLITE_READ and answer == sqlite3.SQLITE_OK:
+                referenced = True
+            return answer
+
+        db.set_authorizer(observe_sql)
+        try:
+            answer = reader(db, *args)
+        finally:
+            db.set_authorizer(None)
+        check(referenced, "missing local business read")
+        return answer
+
+    def _observe(self, db, p, expected):
+        actual = self._read_rows(db, self.read_effect, p, self.owner)
+        if expected is LOCAL_ABSENT:
+            check(actual is LOCAL_ABSENT, "local absence not established")
+        else:
+            check(
+                type(actual) is LocalEffect
+                and amount(actual.amount) and amount(actual.refund)
+                and actual == expected,
+                "local effect mismatch",
+            )
+
+    def _enrolled(self, db, table):
+        return db.execute(
+            f"SELECT 1 FROM commerce_{table}_owners WHERE issuer=? AND role=? AND owner_key=?",
+            self._scope,
+        ).fetchone() is not None
+
+    def _strict_transition(self, db):
+        if self.read_effect is not None:
+            return True
+        # Check on every transition, including writers opened before enrollment.
+        check(not self._enrolled(db, "strict"), "strict owner requires local evidence")
+        return False
+
+    def _require_standing(self, db, p, kind):
+        # The write transaction is already open, so these rows cannot change
+        # before commit. Only the exact affirmative answer permits the effect.
+        if self.read_standing is None:
+            check(not self._enrolled(db, "standing"), "owner requires a standing check")
+            return
+        answer = self._read_rows(db, self.read_standing, p, kind)
+        check(
+            type(answer) is str and answer == "PRESERVED",
+            "standing " + (answer if answer in ("DEFEATED", "UNRESOLVED") else "not established"),
+        )
+
+    def _run_hook(self, db, allowed, p, kind, refund):
+        # SQLite itself can roll back on a conflict or in a trigger. Nothing
+        # that follows may then be written outside the journal's transaction.
+        def rule(*args):
+            return allowed(*args) if db.in_transaction else sqlite3.SQLITE_DENY
+
+        db.set_authorizer(rule)
+        try:
+            result = self.apply(db, p, kind, refund)
+        finally:
+            db.set_authorizer(None)
+        check(db.in_transaction, "effect hook ended the transaction")
+        return result
+
+    def _apply_effect(self, db, p, kind, refund):
+        if self.read_effect is None:
+            if self.apply:
+                result = self._run_hook(db, _keep_transaction, p, kind, refund)
+                check(result is not False, "application refused effect")
+            return None
+
+        def expected(action, returned):
+            return LocalEffect(p.cid, self.owner.key, action, p.asset, p.intent.amount, returned)
+
+        self._require_standing(db, p, kind)
+        self._observe(db, p, LOCAL_ABSENT if kind == "EXECUTE" else expected("EXECUTE", 0))
+        changes = db.total_changes
+        result = self._run_hook(db, _write_business, p, kind, refund)
+        check(result is True, "strict application acknowledgement required")
+        check(db.total_changes > changes, "missing local change")
+        return expected(kind, refund)
 
     def _slot(self, p):
         o = self.owner
@@ -409,6 +600,10 @@ class OwnerJournal:
                 item = strict_loads(old["result"])
             else:
                 state = item["receipt"]["disposition"] if item else None
+                verify_transition = (
+                    state is None or kind == "REVERSE"
+                ) and self._strict_transition(db)
+                postcondition = LOCAL_ABSENT
                 if state is None:
                     check(kind != "REVERSE", "no prior effect")
                     state = (
@@ -425,11 +620,11 @@ class OwnerJournal:
                         children=children,
                         close_id=key if kind == "CLOSE" else None,
                     )
-                    if self.apply and state == "EFFECT_FINAL":
-                        check(
-                            self.apply(db, p, kind, 0) is not False,
-                            "application refused effect",
-                        )
+                    if state == "EFFECT_FINAL":
+                        postcondition = self._apply_effect(db, p, kind, 0)
+                    elif verify_transition:
+                        # An empty slot alone cannot establish non-use.
+                        self._observe(db, p, LOCAL_ABSENT)
                 elif kind == "REVERSE":
                     check(state == "EFFECT_FINAL", "remedy not applicable")
                     item = statement(
@@ -442,11 +637,7 @@ class OwnerJournal:
                         close_id=key,
                         refund=refund,
                     )
-                    if self.apply:
-                        check(
-                            self.apply(db, p, kind, item["proof"]["refund"]) is not False,
-                            "application refused effect",
-                        )
+                    postcondition = self._apply_effect(db, p, kind, item["proof"]["refund"])
                 # Persist the decision before signing. The command log is also
                 # the replayable receipt outbox following a lost acknowledgment.
                 db.execute(
@@ -457,6 +648,8 @@ class OwnerJournal:
                     "INSERT INTO commerce_commands VALUES(?,?,?,?)",
                     (slot, key, encode(body), encode(item)),
                 )
+                if verify_transition:
+                    self._observe(db, p, postcondition)
             # An effect hook may have lost its lease. Roll it back with the
             # slot and outbox, before any signed response leaves this writer.
             self._slot(p)
@@ -542,6 +735,7 @@ class ClosureBroker:
         decision_clock=None,
         review_channel="principal",
         poll_seconds=60,
+        agreed_reasons=(),
     ):
         check(text_id(asset) and type(restore_refunds) is bool, "invalid budget policy")
         check(
@@ -560,12 +754,17 @@ class ClosureBroker:
         self.path, self.root, self.signer, self.verify = path, root, signer, verify
         self.writer, self.asset, self.restore_refunds = writer, asset, restore_refunds
         self.verify_funding = verify_funding
+        self.agreed_reasons = frozenset(agreed_reasons)
+        check(
+            type(agreed_reasons) is not str and all(map(text_id, self.agreed_reasons)),
+            "invalid agreed reasons",
+        )
         check(
             decision_clock is None or callable(decision_clock), "invalid decision clock"
         )
         self.decision_clock = decision_clock
         self._binding = self._policy_binding()
-        self._read_only = False
+        self._read_only = self._recheck = False
         with transaction(path) as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS closure_policy (id INTEGER PRIMARY KEY, binding TEXT)"
@@ -598,6 +797,8 @@ class ClosureBroker:
             db.execute("""CREATE TABLE IF NOT EXISTS adjustments(
                 op TEXT PRIMARY KEY, returned INTEGER, charged INTEGER)""")
             self._upgrade(db)
+            if not self._same_review_route(db) and self.writer() is True:
+                self._record_review_route(db)
 
     @staticmethod
     def _writer_connection(db):
@@ -612,6 +813,14 @@ class ClosureBroker:
         versions = [r[0] for r in db.execute("SELECT version FROM closure_format")]
         if versions:
             check(versions == [2], "unsupported broker journal")
+            # Earlier SDK versions released on a reason that nobody agreed on.
+            if self._unfamiliar_releases(db):
+                if self.writer() is True:
+                    self._writer_connection(db)
+                    self._review_unfamiliar(db)
+                    self._writable()
+                else:
+                    self._recheck = True
             return
         populated = db.execute("SELECT 1 FROM purchases LIMIT 1").fetchone()
         if populated:
@@ -645,6 +854,40 @@ class ClosureBroker:
         if populated:
             self._writable()
 
+    def _same_review_route(self, db):
+        """CLS-022: the review route and interval stay as agreed. False if none is recorded."""
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='closure_review'"
+        ).fetchone():
+            return False
+        recorded = db.execute("SELECT channel,seconds FROM closure_review").fetchone()
+        check(
+            tuple(recorded) == (self.review_channel, self.poll_seconds),
+            "review route or interval differs from this journal",
+        )
+        return True
+
+    def _record_review_route(self, db):
+        db.execute("CREATE TABLE closure_review(channel TEXT, seconds INTEGER)")
+        db.execute(
+            "INSERT INTO closure_review VALUES (?,?)",
+            (self.review_channel, self.poll_seconds),
+        )
+
+    def _unfamiliar_releases(self, db):
+        found = {}
+        for row in db.execute("""SELECT p.*, o.package FROM purchases p
+                   JOIN observations o USING(op) WHERE p.state='RELEASED'"""):
+            body = strict_loads(row["package"])["receipt"]
+            state = body["disposition"]
+            if state != "PENDING" and body["reason"] not in {REASONS[state], *self.agreed_reasons}:
+                found[row["op"]] = row
+        return found.values()
+
+    def _review_unfamiliar(self, db):
+        for row in self._unfamiliar_releases(db):
+            self._review(db, row, Purchase.load(row["plan"]))
+
     @staticmethod
     def _review(db, row, p):
         db.execute(
@@ -665,6 +908,8 @@ class ClosureBroker:
         ]
         if self.decision_clock is not None:
             parts.append("live-decision-clock")
+        if self.agreed_reasons:
+            parts.append(["agreed-reasons", *sorted(self.agreed_reasons)])
         return encode(parts)
 
     def _instant(self, now):
@@ -697,6 +942,10 @@ class ClosureBroker:
                 and self._binding == self._policy_binding(),
                 "dedicated budget or policy mismatch",
             )
+            if not self._same_review_route(db):
+                self._record_review_route(db)
+            if self._recheck:
+                self._review_unfamiliar(db)
             db.execute("SAVEPOINT attempt")
             try:
                 yield db
@@ -709,6 +958,7 @@ class ClosureBroker:
                 lost = True
             db.execute("RELEASE attempt")
             self._writable()
+        self._recheck = False
         if lost:
             raise Refused("funding unavailable")
 
@@ -1138,6 +1388,8 @@ class ClosureBroker:
         key = body.get("close_request_id")
         if state == "PENDING":
             return key is None
+        if body["reason"] != REASONS[state] and body["reason"] not in self.agreed_reasons:
+            return False
         if int(body["fence_version"]) != (2 if state == "EFFECT_REVERSED" else 1):
             return False
         if state == "FENCED_UNUSED" and key:
@@ -1314,7 +1566,7 @@ class ClosureBroker:
             }
 
     def _snapshot(self, db):
-        return {
+        tables = {
             t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY rowid")]
             for t in (
                 "closure_policy",
@@ -1326,6 +1578,8 @@ class ClosureBroker:
                 "signed_commands",
             )
         }
+        # CLS-022: a successor keeps the agreed review route and interval.
+        return dict(tables, review=[self.review_channel, self.poll_seconds])
 
     def export(self, key):
         """Encrypted export for handoff to a new client of the same authority."""
