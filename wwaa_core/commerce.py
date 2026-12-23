@@ -426,7 +426,10 @@ class OwnerJournal:
                         close_id=key if kind == "CLOSE" else None,
                     )
                     if self.apply and state == "EFFECT_FINAL":
-                        self.apply(db, p, kind, 0)
+                        check(
+                            self.apply(db, p, kind, 0) is not False,
+                            "application refused effect",
+                        )
                 elif kind == "REVERSE":
                     check(state == "EFFECT_FINAL", "remedy not applicable")
                     item = statement(
@@ -440,7 +443,10 @@ class OwnerJournal:
                         refund=refund,
                     )
                     if self.apply:
-                        self.apply(db, p, kind, item["proof"]["refund"])
+                        check(
+                            self.apply(db, p, kind, item["proof"]["refund"]) is not False,
+                            "application refused effect",
+                        )
                 # Persist the decision before signing. The command log is also
                 # the replayable receipt outbox following a lost acknowledgment.
                 db.execute(

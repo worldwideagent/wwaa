@@ -616,3 +616,34 @@ def test_reuse_retained_signatures_after_restart(r):
     assert restarted.execute("A", r.auth, 4, retry=True) == cmd
     close = r.close()
     assert restarted.close("A", "close-0", allowed) == close
+
+
+@pytest.mark.parametrize("kind", ["EXECUTE", "REVERSE"])
+def test_owner_apply_false_vetoes_and_none_commits(r, kind):
+    execute = r.start()
+    command, now, before, after = execute, 3, "PENDING", "EFFECT_FINAL"
+    if kind == "REVERSE":
+        r.owner(0).process(r.p, execute, now)
+        command, now, before, after = r.close(refund=0), 4, after, "EFFECT_REVERSED"
+
+    def false_veto(db, *args):
+        db.execute("CREATE TABLE business_effect (id TEXT)")
+        return False
+
+    with pytest.raises(Refused, match="application refused effect"):
+        r.owner(0, apply=false_veto).process(r.p, command, now)
+    assert r.owner(0).status(r.p, now)["receipt"]["disposition"] == before
+    with sqlite3.connect(r.owner(0).path) as db:
+        assert db.execute(
+            "SELECT name FROM sqlite_master WHERE name='business_effect'"
+        ).fetchone() is None
+
+    def write_only(db, *args):
+        db.execute("CREATE TABLE business_effect (id TEXT)")
+
+    result = r.owner(0, apply=write_only).process(r.p, command, now)
+    assert result["receipt"]["disposition"] == after
+    with sqlite3.connect(r.owner(0).path) as db:
+        assert db.execute(
+            "SELECT name FROM sqlite_master WHERE name='business_effect'"
+        ).fetchone() == ("business_effect",)
