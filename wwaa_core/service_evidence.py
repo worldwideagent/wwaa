@@ -1,0 +1,204 @@
+"""Local service evidence projection for the CORE-104 review.
+
+Only pass complete, caller-verified histories for a pinned observer and policy
+scope (including tenant, purpose, predicate, cohort and observation window).
+The caller authenticates owners, admits actual uses and their active contributors,
+checks evidence independence, maps aliases to effective control groups, and
+reconciles external effects, subsidy ancestry, rebates and common funding.
+Identifiers are scoped. Normalize mirrors and split invoices to the same original
+unit. Each unit has at most one subject per role and one qualifying paid fee.
+Use different scoped units for independently contracted, disjoint services.
+
+These are private appraisal inputs, never claims to trust from a provider.
+No networking, signature verification, posting, permission or public score.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, replace
+from typing import Literal
+
+from .canonical import digest
+from .liquidity_sales import _components
+from .vouch import ENDOWMENT, GENESIS_ACCOUNTS
+
+_EXCLUDED = {*GENESIS_ACCOUNTS, ENDOWMENT}
+
+
+def _name(value: str) -> None:
+    if type(value) is not str or not 0 < len(value) <= 256 or value.strip() != value:
+        raise ValueError("invalid scoped name")
+
+
+def _uint(value: int) -> None:
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError("expected a nonnegative safe integer")
+
+
+@dataclass(frozen=True, order=True)
+class Subject:
+    issuer: str
+    role: str
+    capability: str
+    release: str
+    binding: str = 'offline-only'
+
+    def __post_init__(self):
+        for value in (self.issuer, self.role, self.capability, self.release, self.binding):
+            _name(value)
+
+
+@dataclass(frozen=True)
+class Use:
+    """One cumulative observation, with integer seconds and exclusive expiry.
+
+    A useful outcome includes a refusal for a verified correct reason. Independent
+    refers to the outcome check. Only independent_knc asserts qualified funding
+    after the separate rights, delivery, funding and fee-policy checks. group
+    identifies the effective funder in the same namespace as issuer. net_micro
+    is the retained slice after refunds, credits and any ineligible amounts.
+    disputed concerns the use or its result. payment_disputed concerns only
+    the economic leg. A failed payment cannot erase independent delivery.
+    This conservative reader accepts a known fee through pending-to-final
+    and reductions only. A different fee basis needs independent review.
+    """
+
+    subject: Subject
+    observer: str
+    scope: str
+    authority: str
+    root: str
+    unit: str
+    series: str
+    observed: int
+    mature: int
+    expires: int
+    outcome: Literal["useful", "adverse", "unknown"] = "unknown"
+    independent: bool = False
+    revision: int = 1
+    funding: str = "free"
+    group: str | None = None
+    net_micro: int = 0
+    final: bool = False
+    disputed: bool = False
+    payment_disputed: bool = False
+    kind: str = "service_fee"
+    prior: str | None = None
+
+    def __post_init__(self):
+        if type(self.subject) is not Subject:
+            raise ValueError("invalid subject")
+        for field in (self.observer, self.scope, self.authority, self.root, self.unit,
+                      self.series, self.funding, self.kind, self.outcome):
+            _name(field)
+        for field in (self.group, self.prior):
+            if field is not None:
+                _name(field)
+        for n in (self.observed, self.mature, self.expires, self.revision, self.net_micro):
+            _uint(n)
+        if not self.revision or self.outcome not in ("useful", "adverse", "unknown"):
+            raise ValueError("invalid revision or outcome")
+        flags = self.independent, self.final, self.disputed, self.payment_disputed
+        if any(type(v) is not bool for v in flags):
+            raise ValueError("invalid evidence flag")
+
+    def fingerprint(self) -> str:
+        return digest("WWAA/SERVICE-USE/0.1", asdict(self))
+
+    def correct(self, **changes) -> Use:
+        """Link a complete successor to this private observation."""
+        return replace(self, revision=self.revision + 1, prior=self.fingerprint(), **changes)
+
+
+@dataclass(frozen=True)
+class Track:
+    useful: int = 0
+    adverse: int = 0
+    unknown: int = 0
+    knc_backers: int = 0
+    knc_micro: int = 0
+    expired: int = 0
+
+    def __post_init__(self):
+        if any(type(n) is not int or n < 0 for n in (
+            self.useful, self.adverse, self.unknown, self.knc_backers, self.knc_micro, self.expired
+        )):
+            raise ValueError("invalid service evidence count")
+
+
+def _latest(history: set[Use]) -> Use | None:
+    """Conflicts, forks, gaps and retargeted corrections stop this history."""
+    previous = None
+    for i, row in enumerate(sorted(history, key=lambda r: r.revision), 1):
+        if row.revision != i or row.prior != (previous.fingerprint() if previous else None):
+            return None
+        if previous and (
+            row.subject != previous.subject
+            or row.observed < previous.observed
+            or row.mature < previous.mature
+            or row.expires > previous.expires
+            or row.kind != previous.kind
+            or row.group != previous.group
+            or row.funding != previous.funding
+            or row.net_micro > previous.net_micro
+        ):
+            return None
+        previous = row
+    return previous
+
+
+def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[Subject, Track]:
+    """Recompute a private vintage. Supplying only a chosen prefix is unsafe.
+
+    Paid support is a separate dimension of observed useful work. Local cycles
+    block paid support conservatively. Off-book control, missing histories and
+    undisclosed recapture require independent checks outside this projection.
+    """
+    _name(observer)
+    _name(scope)
+    _uint(now)
+    units = defaultdict(lambda: defaultdict(set))
+    graph = defaultdict(set)
+    for row in rows:
+        if type(row) is not Use:
+            raise ValueError("expected a verified Use")
+        if (row.observer, row.scope) != (observer, scope) or row.observed > now:
+            continue
+        key = (row.series, row.authority, row.root, row.unit)
+        units[key][row.subject.role].add(row)
+        if row.group and row.net_micro and row.series == "KNC-GENESIS":
+            graph[row.group].add(row.subject.issuer)
+    components = _components(graph)
+    counts = defaultdict(lambda: defaultdict(int))
+    backers = defaultdict(set)
+    for roles in units.values():
+        latest = [_latest(history) for history in roles.values()]
+        parties = {r.subject for history in roles.values() for r in history}
+        # One fee across this sale, even when several components deserve credit.
+        claims = sum(any(r.net_micro for r in history) for history in roles.values())
+        related = {p.issuer for p in parties} | _EXCLUDED
+        accounted = set()
+        for row in latest:
+            if row is not None and row.expires <= now:
+                counts[row.subject]["expired"] += 1
+                accounted.add(row.subject)  # Partition history, never add to useful or adverse.
+                continue
+            if (row is None or row.disputed or not row.independent
+                    or not row.mature <= now < row.expires or row.outcome == "unknown"):
+                continue
+            accounted.add(row.subject)
+            counts[row.subject][row.outcome] += 1
+            if (row.outcome == "useful" and claims == 1 and None not in latest
+                    and row.series == "KNC-GENESIS" and row.funding == "independent_knc"
+                    and row.kind == "service_fee" and row.final and not row.payment_disputed
+                    and row.net_micro
+                    and row.group and row.group not in related
+                    and row.subject.issuer not in _EXCLUDED
+                    and components[row.group] != components[row.subject.issuer]):
+                backers[row.subject].add(row.group)
+                counts[row.subject]["knc_micro"] += row.net_micro
+        for subject in parties - accounted:
+            counts[subject]["unknown"] += 1
+    return {s: Track(**counts[s], knc_backers=len(backers[s])) for s in sorted(counts)}

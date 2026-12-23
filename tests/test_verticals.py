@@ -1,0 +1,124 @@
+"""Offline examples check discovery and examiner comparisons separately."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+from wwaa_core import service_starter, verticals
+
+
+SLUGS = ("standing", "memory", "discovery", "interop", "payment",
+         "commerce", "science", "enterprise", "economics")
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_generated_offers_match_via_sdk_and_keep_checklist_separate(tmp_path, slug):
+    folder = tmp_path / slug
+    verticals.initialize(slug, folder)
+    observed = service_starter.inspect_folder(
+        folder, 1900000000, *service_starter.demo_callbacks()
+    )
+    offers = {offer["role"]: offer for offer in observed["offers"]}
+    assert observed["active"] == 3 and observed["mode"] == "local_trial_only"
+    assert set(offers) == {"service", "adapter", "settlement"}
+    for row in offers.values():
+        assert row["state"] == "TRIAL"
+    for role in ("service", "adapter"):
+        assert offers[role]["settlers"] == [offers["settlement"]["issuer"]]
+    assert offers["adapter"]["capability"] == f"{slug}.translate"
+    checklist = json.loads((folder / "examination/checklist.json").read_text())
+    assert checklist == verticals.checklist(slug)
+    assert checklist["mode"] == "synthetic_only"
+    assert checklist["capability"] == offers["service"]["capability"]
+    # The checklist cannot make an incompatible rail usable.
+    path = folder / "settlement.json"
+    ad = json.loads(path.read_text())
+    ad["rails"][0]["asset_id"] = "OTHER"
+    path.write_text(json.dumps(ad))
+    with pytest.raises(ValueError):
+        service_starter.inspect_folder(folder, 1900000000, *service_starter.demo_callbacks())
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_all_facts_required_and_individually_falsifiable(slug):
+    fixture = verticals.checklist(slug)
+    examples = fixture["examples"]
+    assert set(examples) == {"MATCH", "CONTRADICTION", "INCONCLUSIVE"}
+    for verdict, facts in examples.items():
+        assert verticals.evaluate(slug, facts)["status"] == verdict
+    expected = examples["MATCH"]
+    assert len(expected) == len(fixture["required"])
+    assert len({row["authority"] for row in fixture["required"]}) > 1
+    for field, value in expected.items():
+        partial = expected.copy()
+        del partial[field]
+        result = verticals.evaluate(slug, partial)
+        assert result == dict(status="INCONCLUSIVE", missing=[field], contradicted=[])
+        partial[field] = None
+        assert verticals.evaluate(slug, partial) == result
+        partial[field] = {str: "OTHER", int: 78, bool: False}[type(value)]
+        assert verticals.evaluate(slug, partial) == dict(
+            status="CONTRADICTION", missing=[], contradicted=[field]
+        )
+
+
+@pytest.mark.parametrize("facts", [
+    None, [], {"other": True}, {"postings_at_commit": False},
+    {"postings_at_commit": -1}, {"postings_at_commit": 2**53},
+    {"postings_at_commit": 0.0}, {"grant_live": 1}, {"enforcement": " "},
+])
+def test_reject_malformed_facts(facts):
+    with pytest.raises(ValueError):
+        verticals.evaluate("standing", facts)
+
+
+def test_refusal_does_not_establish_reason_or_outcome():
+    facts = verticals.checklist("standing")["examples"]["MATCH"]
+    facts.update(reason=None, postings_at_commit=1)
+    assert verticals.evaluate("standing", facts) == dict(
+        status="CONTRADICTION", contradicted=["postings_at_commit"], missing=["reason"]
+    )
+
+
+def test_cli_does_not_overwrite(tmp_path, capsys):
+    folder = tmp_path / "kit"
+    args = ["init", "science", str(folder)]
+    assert verticals.main(args) == 0
+    record = json.loads(capsys.readouterr().out)
+    path = folder / record["checklist"]
+    path.write_text("retained")
+    assert verticals.main(args) == 1
+    assert path.read_text() == "retained"
+
+
+def test_module_commands():
+    def run(*args):
+        return json.loads(subprocess.check_output(
+            [sys.executable, "-B", "-m", "wwaa_core.verticals", *args],
+            cwd=Path(__file__).resolve().parents[1], timeout=20,
+        ))
+
+    assert set(run("list")) == set(verticals.PROFILES) == set(SLUGS)
+    demo = run("demo")
+    assert demo["mode"] == "synthetic_only" and set(demo["results"]) == set(SLUGS)
+    for row in demo["results"].values():
+        assert row["discovery"]["offline_ready"]
+        assert {entry["status"] for entry in row["controls"].values()} == {
+            "MATCH", "CONTRADICTION", "INCONCLUSIVE",
+        }
+
+
+def test_observe_cli_compares_independent_input_without_attesting_it():
+    args = [sys.executable, "-B", "-m", "wwaa_core.verticals", "examine", "payment"]
+    examples = verticals.checklist("payment")["examples"]
+    for status, code in (("MATCH", 0), ("CONTRADICTION", 2), ("INCONCLUSIVE", 3)):
+        result = subprocess.run(args, input=json.dumps(examples[status]).encode(),
+                                capture_output=True, timeout=15)
+        assert result.returncode == code
+        record = json.loads(result.stdout)
+        assert record["status"] == status and record["independently_verified"] is False
+    for raw in (b'{"deliveries":1,"deliveries":2}', b" " * 65537, b'{"amount":false}'):
+        assert subprocess.run(args, input=raw, capture_output=True, timeout=15).returncode == 1

@@ -63,6 +63,10 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 | 39. Indexed decay and protected commitments | local | [Local D183 index, integer transfers, holds and tariff conservation](wwaa_core/vouch.py) · [test](tests/test_vouch_d183.py) | Independent seller funding, extension, appeal funding and automatic repair |
 | 40. Commerce closure | local | [File-backed native owners, signed observations, exclusive successor and durable dispatch intent](wwaa_core/commerce.py) · [test](tests/test_commerce_t17.py) | Live card, bank, ACH, chain or KNC adapters, a remote execution fence or cross-region writer service |
 
+## Optional CORE-104 review
+
+Chapters 7, 11, 17, 20, 35 and 40 also have a [local service discovery exercise](SERVICES.md). The [directory](wwaa_core/services.py) joins verified offers, and the [evidence projection](wwaa_core/service_evidence.py) separates independent work from funded use. [Synthetic profiles](wwaa_core/verticals.py) compare caller-supplied observations. No live discovery transit, source independence check, business execution or settlement is provided by those modules. Existing client and release support levels remain unchanged.
+
 ## Before enabling a composition
 
 Trace the last system able to act. Bind its issuer, operation, scope, time window and replay protection to the decision. If it can still act independently, retain exposure and offer status or supervised reconciliation. Keep unrelated safe work available within its own budget. A matching code path or a link to a test file only identifies where to start the review.

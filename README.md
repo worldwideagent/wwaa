@@ -6,6 +6,10 @@ This Python SDK provides [offline commerce examples](COMMERCE.md) and connects t
 
 Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6) in Markdown or the [authoritative PDF](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/wwaa-master-specification-v5.6.pdf). The pinned edition contains 748 pages.
 
+## Build a service integration (CORE-104 review)
+
+[Start here](SERVICES.md) to generate an editable service, adapter and settlement offer with a private evidence checklist. Run `python -m wwaa_core.verticals list` or `python -m wwaa_core.verticals demo` from an installed checkout. These offline examples use simulated records. They introduce no live registry, payment driver, new frame or vendor requirement.
+
 ## Read-only economics in SDK 5.6.2
 
 Start with [the local observatory](ECONOMIC-OBSERVATORY.md) and the
