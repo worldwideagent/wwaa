@@ -270,3 +270,68 @@ def test_recheck_live_time_after_signing(tmp_path, indexed, expiry):
     assert r.b.status("A", clock[0])["exposure"] == 8
     with pytest.raises(Refused):
         r.broker().execute("A", grant, 2, retry=True)
+
+
+def last_owner_reports(r, reason, disposition=None):
+    """Close A at every owner. The payment owner signs last, with its own reason."""
+    cmd = r.close()
+    for i in (0, 1):
+        r.send(i, cmd)
+    packet = r.owner(2).process(r.p, cmd, 5)
+    body = {k: v for k, v in packet["receipt"].items() if k != "signature"}
+    packet["receipt"] = signed(dict(body, reason=reason), RECEIPT, r.sign("payment"))
+    return r.b.receive("A", packet)
+
+
+def test_unfamiliar_reason_on_a_final_receipt_blocks_automatic_use(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    assert last_owner_reports(r, "UNNEGOTIATED_V99") == "REVIEW"
+    assert r.b.remaining == 2
+    with pytest.raises(Refused):
+        r.replace()
+    with sqlite3.connect(r.b.path) as db:
+        assert db.execute("SELECT count(*) FROM observations").fetchone() == (3,)
+
+
+def test_reason_that_all_parties_agreed_on_releases_the_choice(tmp_path):
+    r = Rig(tmp_path, agreed_reasons=("ACQUIRER_EXPIRED",))
+    r.start()
+    assert last_owner_reports(r, "ACQUIRER_EXPIRED") == "RELEASED"
+    r.replace()
+    # The agreement belongs to the journal. Another client cannot widen or drop it.
+    for other in ((), ("ACQUIRER_EXPIRED", "UNNEGOTIATED_V99")):
+        r.options = dict(agreed_reasons=other)
+        with pytest.raises(Refused):
+            r.broker()
+
+
+def test_unfamiliar_reason_on_a_pending_receipt_changes_nothing(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    owner = r.p.owners[2]
+    packet = statement(r.p, owner, "PENDING", 0, 4)
+    packet["receipt"] = signed(dict(packet["receipt"], reason="BANK_CLOSED"), RECEIPT, r.sign(owner.issuer))
+    assert r.b.receive("A", packet) != "REVIEW"
+    r.all(r.close())
+    r.replace()
+
+
+@pytest.mark.parametrize("changed", [dict(review_channel="other"), dict(poll_seconds=3600)])
+def test_successor_keeps_the_agreed_review_route(tmp_path, changed):
+    agreed = dict(review_channel="agreed", poll_seconds=2)
+    r = Rig(tmp_path, **agreed)
+    r.start()
+    key = bytes(range(32))
+    bundle = r.b.export(key)
+    r.options = agreed | changed
+    successor = r.broker()
+    with pytest.raises(Refused):
+        successor.resume(bundle, key)
+    with pytest.raises(Refused):
+        successor.close("A", "close-early", allowed)
+    r.options = agreed
+    successor = r.broker()
+    successor.resume(bundle, key)
+    assert successor.status("A", 120)["review_channel"] == "agreed"
+    successor.close("A", "close-late", allowed)

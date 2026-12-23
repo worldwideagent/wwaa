@@ -224,6 +224,14 @@ def request(purchase, kind, command_id, refund=0):
     }
 
 
+REASONS = {
+    "PENDING": "NO_FINAL_RESULT",
+    "FENCED_UNUSED": "REFUSED_BEFORE_USE",
+    "EFFECT_FINAL": "EXECUTED",
+    "EFFECT_REVERSED": "REMEDY_FINAL",
+}
+
+
 def statement(p, owner, state, version, now, *, children=None, close_id=None, refund=0):
     """Produce a typed statement and the exact evidence committed by its hash."""
     effects = [] if state in {"PENDING", "FENCED_UNUSED"} else [owner.key]
@@ -242,12 +250,7 @@ def statement(p, owner, state, version, now, *, children=None, close_id=None, re
     body = dict(
         p.bindings(owner),
         disposition=state,
-        reason={
-            "PENDING": "NO_FINAL_RESULT",
-            "FENCED_UNUSED": "REFUSED_BEFORE_USE",
-            "EFFECT_FINAL": "EXECUTED",
-            "EFFECT_REVERSED": "REMEDY_FINAL",
-        }[state],
+        reason=REASONS[state],
         fence_version=str(version),
         effective_at=iso(now),
         effect_refs=effects,
@@ -307,8 +310,8 @@ def validate(package, p, owner, verify):
         close_id=body.get("close_request_id"),
         refund=proof["refund"],
     )
-    # The wire contract permits issuer-specific explanations. Only the typed
-    # disposition and its bound proof decide the effect.
+    # An issuer may explain itself in its own words, so the record stays valid.
+    # CLS-028: the broker decides whether it may act on an unfamiliar reason.
     check(text_id(body.get("reason")), "missing reason")
     expected["receipt"]["reason"] = body["reason"]
     check(
@@ -715,6 +718,7 @@ class ClosureBroker:
         decision_clock=None,
         review_channel="principal",
         poll_seconds=60,
+        agreed_reasons=(),
     ):
         check(text_id(asset) and type(restore_refunds) is bool, "invalid budget policy")
         check(
@@ -733,6 +737,11 @@ class ClosureBroker:
         self.path, self.root, self.signer, self.verify = path, root, signer, verify
         self.writer, self.asset, self.restore_refunds = writer, asset, restore_refunds
         self.verify_funding = verify_funding
+        self.agreed_reasons = frozenset(agreed_reasons)
+        check(
+            type(agreed_reasons) is not str and all(map(text_id, self.agreed_reasons)),
+            "invalid agreed reasons",
+        )
         check(
             decision_clock is None or callable(decision_clock), "invalid decision clock"
         )
@@ -838,6 +847,8 @@ class ClosureBroker:
         ]
         if self.decision_clock is not None:
             parts.append("live-decision-clock")
+        if self.agreed_reasons:
+            parts.append(["agreed-reasons", *sorted(self.agreed_reasons)])
         return encode(parts)
 
     def _instant(self, now):
@@ -1311,6 +1322,8 @@ class ClosureBroker:
         key = body.get("close_request_id")
         if state == "PENDING":
             return key is None
+        if body["reason"] != REASONS[state] and body["reason"] not in self.agreed_reasons:
+            return False
         if int(body["fence_version"]) != (2 if state == "EFFECT_REVERSED" else 1):
             return False
         if state == "FENCED_UNUSED" and key:
@@ -1487,7 +1500,7 @@ class ClosureBroker:
             }
 
     def _snapshot(self, db):
-        return {
+        tables = {
             t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY rowid")]
             for t in (
                 "closure_policy",
@@ -1499,6 +1512,8 @@ class ClosureBroker:
                 "signed_commands",
             )
         }
+        # CLS-022: a successor keeps the agreed review route and interval.
+        return dict(tables, review=[self.review_channel, self.poll_seconds])
 
     def export(self, key):
         """Encrypted export for handoff to a new client of the same authority."""
