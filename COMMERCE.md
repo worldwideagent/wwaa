@@ -82,6 +82,54 @@ alternate writers, reconcile legacy results, and re-establish enrollment after
 restore before resuming. A legacy binary or earlier snapshot cannot enforce
 the enrollment. See the [strict adapter tests](tests/test_commerce_effects.py).
 
+### Standing check by the journal
+
+Strict effect checks compare rows. They do not ask whether the effect was
+allowed. A writer that ignores a closed room, books it and returns `True`
+still receives a valid signed `EFFECT_FINAL`. Pass `read_standing` as well and
+the journal asks before the writer runs.
+
+```python
+def read_standing(db, purchase, kind):       # kind is "EXECUTE" or "REVERSE"
+    row = db.execute("SELECT state FROM room WHERE id=?", (room_id,)).fetchone()
+    if row is None:
+        return "UNRESOLVED"
+    return "PRESERVED" if row["state"] == "OPEN" else "DEFEATED"
+```
+
+The three answers are those of the proposed Temporal Standing rule. Only
+`PRESERVED` lets the writer run. Any other answer refuses, writes nothing and
+signs nothing, so the same command can be tried again later. The check runs
+inside the open write transaction, before the writer changes the rows it
+depends on. It must read at least one business row. A fence and a lookup of an
+earlier result need no standing check. Enrollment persists in the same way as
+for strict effects. A condition that another owner controls needs evidence that
+stays valid through the commit. Answer `UNRESOLVED` without it.
+
+### What a verified receipt shows
+
+| Question | Answered by | Still open |
+| --- | --- | --- |
+| Who made the statement? | Signature and pinned issuer | Whether the statement is true |
+| Is it about this purchase and owner? | Bound digest, role, key and epoch | Whether the owner has other paths to the same effect |
+| Was the effect allowed when it happened? | `read_standing`, on this owner's rows | Whether the application asks the right question of the right rows |
+| Did the local rows change as stated? | `read_effect`, before and after | A reader that shares the writer's mistake. Rows it does not look at |
+| Did the outside world change? | Nothing in this adapter | Observe the final receiver itself |
+
+A receipt does not say which of these checks its issuer had installed. A buyer
+who depends on one of them must agree on other evidence, such as an
+independent observation of the final receiver.
+
+### Delegated limits
+
+A `Mandate` names the principal and one delegate. It has no link to a delegate
+in between. The broker enforces the limit of its root mandate and of the
+delegate who asks. If a manager with a limit of 6 passes authority on to two
+workers with 4 each, this broker sees two valid delegates and admits 8. Give
+the manager a budget journal of their own with their mandate as its root, or
+hand out parts that add up to no more than 6. Withdraw the workers' mandates
+when the manager's authority ends.
+
 ### Operational boundaries
 
 - **Signing.** For this native evidence format use UTF-8 canonical JSON without the signature. Prefix receipts with the ASCII profile name and one zero byte. For commands append `/COMMAND` before the zero byte. Use the SDK signer or another accepted signer through callbacks. Test keys are disposable. The [public schema](https://github.com/worldwideagent/wwaa-spec/blob/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6/conformance/receipts/receipt.schema.json) checks shape. A different adapter's evidence requires its own verifier.

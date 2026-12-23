@@ -336,6 +336,7 @@ class _LocalAbsence:
 
 LOCAL_ABSENT = _LocalAbsence()
 EffectReader = Callable[[sqlite3.Connection, Purchase, Owner], LocalEffect | _LocalAbsence]
+StandingReader = Callable[[sqlite3.Connection, Purchase, str], str]
 
 
 def _read_business(op, table, column, database, trigger):
@@ -365,6 +366,8 @@ class OwnerJournal:
     actions are out of scope for this native SQLite adapter. A transactional
     effect hook may update local business tables through the same connection.
     Supplying read_effect enrolls this owner in strict local effect checks.
+    Supplying read_standing as well makes the journal itself hold a new effect
+    unless the current rows still permit it.
     """
 
     def __init__(
@@ -377,6 +380,7 @@ class OwnerJournal:
         apply=None,
         *,
         read_effect: EffectReader | None = None,
+        read_standing: StandingReader | None = None,
     ):
         self.path, self.owner = path, owner
         self.signer, self.verify_request = signer, verify_request
@@ -385,7 +389,11 @@ class OwnerJournal:
             read_effect is None or (callable(read_effect) and callable(apply)),
             "strict effects require a writer and reader",
         )
-        self.read_effect = read_effect
+        check(
+            read_standing is None or (callable(read_standing) and read_effect is not None),
+            "standing check requires strict effects",
+        )
+        self.read_effect, self.read_standing = read_effect, read_standing
         self._scope = (owner.issuer, owner.role, owner.key)
         with transaction(path) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_slots(
@@ -396,10 +404,13 @@ class OwnerJournal:
                 slot TEXT, action TEXT, child TEXT, PRIMARY KEY(slot,child))""")
             db.execute("""CREATE TABLE IF NOT EXISTS commerce_strict_owners(
                 issuer TEXT, role TEXT, owner_key TEXT, PRIMARY KEY(issuer,role,owner_key))""")
-            if read_effect is not None:
-                db.execute("INSERT OR IGNORE INTO commerce_strict_owners VALUES(?,?,?)", self._scope)
+            db.execute("""CREATE TABLE IF NOT EXISTS commerce_standing_owners(
+                issuer TEXT, role TEXT, owner_key TEXT, PRIMARY KEY(issuer,role,owner_key))""")
+            for table, reader in (("strict", read_effect), ("standing", read_standing)):
+                if reader is not None:
+                    db.execute(f"INSERT OR IGNORE INTO commerce_{table}_owners VALUES(?,?,?)", self._scope)
 
-    def _observe(self, db, p, expected):
+    def _read_rows(self, db, reader, *args):
         # Require a business table reference even for absence. This catches
         # constant callbacks. The application must still check the right rows.
         referenced = False
@@ -413,10 +424,14 @@ class OwnerJournal:
 
         db.set_authorizer(observe_sql)
         try:
-            actual = self.read_effect(db, p, self.owner)
+            answer = reader(db, *args)
         finally:
             db.set_authorizer(None)
         check(referenced, "missing local business read")
+        return answer
+
+    def _observe(self, db, p, expected):
+        actual = self._read_rows(db, self.read_effect, p, self.owner)
         if expected is LOCAL_ABSENT:
             check(actual is LOCAL_ABSENT, "local absence not established")
         else:
@@ -427,18 +442,30 @@ class OwnerJournal:
                 "local effect mismatch",
             )
 
+    def _enrolled(self, db, table):
+        return db.execute(
+            f"SELECT 1 FROM commerce_{table}_owners WHERE issuer=? AND role=? AND owner_key=?",
+            self._scope,
+        ).fetchone() is not None
+
     def _strict_transition(self, db):
         if self.read_effect is not None:
             return True
         # Check on every transition, including writers opened before enrollment.
-        check(
-            db.execute(
-                "SELECT 1 FROM commerce_strict_owners WHERE issuer=? AND role=? AND owner_key=?",
-                self._scope,
-            ).fetchone() is None,
-            "strict owner requires local evidence",
-        )
+        check(not self._enrolled(db, "strict"), "strict owner requires local evidence")
         return False
+
+    def _require_standing(self, db, p, kind):
+        # The write transaction is already open, so these rows cannot change
+        # before commit. Only the exact affirmative answer permits the effect.
+        if self.read_standing is None:
+            check(not self._enrolled(db, "standing"), "owner requires a standing check")
+            return
+        answer = self._read_rows(db, self.read_standing, p, kind)
+        check(
+            type(answer) is str and answer == "PRESERVED",
+            "standing " + (answer if answer in ("DEFEATED", "UNRESOLVED") else "not established"),
+        )
 
     def _apply_effect(self, db, p, kind, refund):
         if self.read_effect is None:
@@ -449,6 +476,7 @@ class OwnerJournal:
         def expected(action, returned):
             return LocalEffect(p.cid, self.owner.key, action, p.asset, p.intent.amount, returned)
 
+        self._require_standing(db, p, kind)
         self._observe(db, p, LOCAL_ABSENT if kind == "EXECUTE" else expected("EXECUTE", 0))
         changes = db.total_changes
         db.set_authorizer(_write_business)
