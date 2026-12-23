@@ -195,7 +195,8 @@ class Purchase:
 
 @contextmanager
 def transaction(path, writable=True):
-    db = sqlite3.connect(path, isolation_level=None, timeout=10)
+    # An authorizer only sees a statement when it is compiled, so keep none.
+    db = sqlite3.connect(path, isolation_level=None, timeout=10, cached_statements=0)
     db.row_factory = sqlite3.Row
     try:
         db.execute("PRAGMA synchronous=FULL")
@@ -504,14 +505,24 @@ class OwnerJournal:
             "standing " + (answer if answer in ("DEFEATED", "UNRESOLVED") else "not established"),
         )
 
+    def _run_hook(self, db, allowed, p, kind, refund):
+        # SQLite itself can roll back on a conflict or in a trigger. Nothing
+        # that follows may then be written outside the journal's transaction.
+        def rule(*args):
+            return allowed(*args) if db.in_transaction else sqlite3.SQLITE_DENY
+
+        db.set_authorizer(rule)
+        try:
+            result = self.apply(db, p, kind, refund)
+        finally:
+            db.set_authorizer(None)
+        check(db.in_transaction, "effect hook ended the transaction")
+        return result
+
     def _apply_effect(self, db, p, kind, refund):
         if self.read_effect is None:
             if self.apply:
-                db.set_authorizer(_keep_transaction)
-                try:
-                    result = self.apply(db, p, kind, refund)
-                finally:
-                    db.set_authorizer(None)
+                result = self._run_hook(db, _keep_transaction, p, kind, refund)
                 check(result is not False, "application refused effect")
             return None
 
@@ -521,13 +532,9 @@ class OwnerJournal:
         self._require_standing(db, p, kind)
         self._observe(db, p, LOCAL_ABSENT if kind == "EXECUTE" else expected("EXECUTE", 0))
         changes = db.total_changes
-        db.set_authorizer(_write_business)
-        try:
-            result = self.apply(db, p, kind, refund)
-        finally:
-            db.set_authorizer(None)
+        result = self._run_hook(db, _write_business, p, kind, refund)
         check(result is True, "strict application acknowledgement required")
-        check(db.in_transaction and db.total_changes > changes, "missing local change")
+        check(db.total_changes > changes, "missing local change")
         return expected(kind, refund)
 
     def _slot(self, p):
@@ -772,17 +779,6 @@ class ClosureBroker:
                 == self._binding,
                 "dedicated budget or policy mismatch",
             )
-            # CLS-022: the review route and interval stay as agreed. The first
-            # opening after an upgrade records them.
-            db.execute("""CREATE TABLE IF NOT EXISTS closure_review(
-                id INTEGER PRIMARY KEY, channel TEXT, seconds INTEGER)""")
-            agreed = (review_channel, poll_seconds)
-            db.execute("INSERT OR IGNORE INTO closure_review VALUES (1,?,?)", agreed)
-            check(
-                tuple(db.execute("SELECT channel,seconds FROM closure_review")
-                      .fetchone()) == agreed,
-                "review route or interval differs from this journal",
-            )
             db.execute("""CREATE TABLE IF NOT EXISTS purchases(
                 op TEXT PRIMARY KEY, plan TEXT, choice TEXT, generation INTEGER,
                 delegate TEXT, grant_digest TEXT, spent INTEGER, state TEXT,
@@ -801,6 +797,8 @@ class ClosureBroker:
             db.execute("""CREATE TABLE IF NOT EXISTS adjustments(
                 op TEXT PRIMARY KEY, returned INTEGER, charged INTEGER)""")
             self._upgrade(db)
+            if not self._same_review_route(db) and self.writer() is True:
+                self._record_review_route(db)
 
     @staticmethod
     def _writer_connection(db):
@@ -855,6 +853,26 @@ class ClosureBroker:
         db.execute("INSERT INTO closure_format VALUES (2)")
         if populated:
             self._writable()
+
+    def _same_review_route(self, db):
+        """CLS-022: the review route and interval stay as agreed. False if none is recorded."""
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='closure_review'"
+        ).fetchone():
+            return False
+        recorded = db.execute("SELECT channel,seconds FROM closure_review").fetchone()
+        check(
+            tuple(recorded) == (self.review_channel, self.poll_seconds),
+            "review route or interval differs from this journal",
+        )
+        return True
+
+    def _record_review_route(self, db):
+        db.execute("CREATE TABLE closure_review(channel TEXT, seconds INTEGER)")
+        db.execute(
+            "INSERT INTO closure_review VALUES (?,?)",
+            (self.review_channel, self.poll_seconds),
+        )
 
     def _unfamiliar_releases(self, db):
         found = {}
@@ -924,6 +942,8 @@ class ClosureBroker:
                 and self._binding == self._policy_binding(),
                 "dedicated budget or policy mismatch",
             )
+            if not self._same_review_route(db):
+                self._record_review_route(db)
             if self._recheck:
                 self._review_unfamiliar(db)
             db.execute("SAVEPOINT attempt")

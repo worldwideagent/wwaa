@@ -330,14 +330,14 @@ def test_successor_keeps_the_agreed_review_route(tmp_path, changed):
         r.broker()
     # The export carries them as well, for a copy whose record was altered.
     with sqlite3.connect(r.b.path) as db:
-        db.execute("DELETE FROM closure_review")
+        db.execute("DROP TABLE closure_review")
     successor = r.broker()
     with pytest.raises(Refused, match="handoff"):
         successor.resume(bundle, key)
     with pytest.raises(Refused):
         successor.close("A", "close-early", allowed)
     with sqlite3.connect(r.b.path) as db:
-        db.execute("DELETE FROM closure_review")
+        db.execute("DROP TABLE closure_review")
     r.options = agreed
     successor = r.broker()
     successor.resume(bundle, key)
@@ -409,10 +409,11 @@ def test_effect_hook_cannot_end_the_journal_transaction(tmp_path, kind, how):
             db.executescript("INSERT INTO business VALUES('x')")
         else:
             getattr(db, how)()
-        return False
+        return answer
 
-    with pytest.raises((Refused, sqlite3.DatabaseError)):
-        r.owner(0, apply=hook).process(r.p, command, 4)
+    for answer in (False, None, True):
+        with pytest.raises((Refused, sqlite3.DatabaseError)):
+            r.owner(0, apply=hook).process(r.p, command, 4)
     owner = r.owner(0)
     with sqlite3.connect(owner.path) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='business'").fetchone()
@@ -434,3 +435,100 @@ def test_effect_hook_may_use_a_savepoint(tmp_path):
     assert owner.process(r.p, r.start(), 3)["receipt"]["disposition"] == "EFFECT_FINAL"
     with sqlite3.connect(owner.path) as db:
         assert db.execute("SELECT id FROM business").fetchall() == [("kept",)]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("goes_on", [False, True])
+def test_no_receipt_and_no_row_after_sqlite_rolls_back_by_itself(tmp_path, strict, goes_on):
+    r = Rig(tmp_path)
+    ref, now = r.p.owners[0], 3
+    path = tmp_path / "order.db"
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE rooms (id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO rooms VALUES('taken')")
+
+    def hook(db, *args):
+        insert = "INSERT INTO rooms VALUES(?)"
+        db.execute(insert, ("first",))
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute("INSERT OR ROLLBACK INTO rooms VALUES('taken')")
+        if goes_on:
+            db.execute(insert, ("later",))
+        return True
+
+    def read(db, p, owner):
+        found = db.execute("SELECT 1 FROM rooms WHERE id IN ('first','later')").fetchone()
+        return commerce.LocalEffect(p.cid, owner.key, "EXECUTE", p.asset, 8, 0) if found else commerce.LOCAL_ABSENT
+
+    owner = commerce.OwnerJournal(
+        path, ref, r.sign(ref.issuer), r.verify, lambda o: True, hook,
+        read_effect=read if strict else None,
+    )
+    with pytest.raises((Refused, sqlite3.DatabaseError)):
+        owner.process(r.p, r.start(), now)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT id FROM rooms").fetchall() == [("taken",)]
+    assert owner.status(r.p, now)["receipt"]["disposition"] == "PENDING"
+
+
+def test_a_reader_never_fixes_the_review_route_of_a_journal(tmp_path):
+    agreed = dict(review_channel="agreed", poll_seconds=2)
+    r = Rig(tmp_path, **agreed)
+    r.start()
+    with sqlite3.connect(r.b.path) as db:
+        db.execute("DROP TABLE closure_review")  # as in a journal of an earlier version
+    r.writer, r.options = False, {}
+    r.broker()
+    r.writer, r.options = True, agreed
+    r.broker()
+    r.writer, r.options = False, {}
+    with pytest.raises(Refused, match="review route"):
+        r.broker()
+
+
+def test_a_later_writer_records_the_review_route_with_its_first_write(tmp_path):
+    r = Rig(tmp_path, review_channel="agreed", poll_seconds=2)
+    with sqlite3.connect(r.b.path) as db:
+        db.execute("DROP TABLE closure_review")
+    r.writer = False
+    r.b = r.broker()
+    r.writer = True
+    r.start()
+    r.options = {}
+    with pytest.raises(Refused, match="review route"):
+        r.broker()
+
+
+def test_opening_reviews_every_old_release_and_only_with_the_lease(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    released_by_an_earlier_version(r, monkeypatch)
+    first, r.p = r.p, stay("C", price=7)
+    r.b.reserve(r.p, "other", r.auth, 7, review_at=120)
+    command = r.b.execute("C", r.auth, 7)
+    with monkeypatch.context() as earlier:
+        earlier.setitem(commerce.REASONS, "FENCED_UNUSED", "UNNEGOTIATED_V99")
+        close = r.b.close("C", "close-C", allowed)
+        for owner in range(3):
+            r.b.receive("C", r.owner(owner).process(r.p, close, 8))
+        assert r.b.remaining == 10
+    assert command["kind"] == "EXECUTE"
+    answers = iter([True, False])
+    r_writer, commerce_writer = r.broker, lambda: next(answers)
+    with pytest.raises(Refused, match="stale writer"):
+        commerce.ClosureBroker(r.b.path, r.auth, r.sign("guest"), r.verify, commerce_writer)
+    with sqlite3.connect(r.b.path) as db:
+        assert db.execute("SELECT DISTINCT state FROM purchases").fetchall() == [("RELEASED",)]
+    opened = r_writer()
+    assert opened.remaining == -5
+    assert {opened.status(p.op, 9)["status"] for p in (first, r.p)} == {"REVIEW"}
+
+
+def test_opening_ignores_the_reason_of_a_pending_receipt(tmp_path):
+    r = Rig(tmp_path)
+    r.start()
+    owner = r.p.owners[2]
+    packet = statement(r.p, owner, "PENDING", 0, 4)
+    packet["receipt"] = signed(dict(packet["receipt"], reason="BANK_CLOSED"), RECEIPT, r.sign(owner.issuer))
+    r.b.receive("A", packet)
+    r.all(r.close())
+    assert r.b.remaining == 10 and r.broker().remaining == 10

@@ -404,6 +404,46 @@ def test_worker_contradiction_never_counts_less_than_before(first, hold, held):
     lease.record("a", 0, {**review, "B": b}, holds, [])
 
 
+def test_worker_over_budget_can_go_on_with_old_work_only():
+    """A hold that outlived the release counts beside the contradicted amount."""
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "reserved", "amount": 8}
+    lease.record("a", 0, {"A": a}, {"A": 8}, [])
+    lease.record("a", 0, {"A": dict(a, status="released")}, {"A": 8}, [])
+    review = {"A": dict(a, status="review")}
+    lease.record("a", 0, review, {"A": 8}, ["contradiction"])
+    lease.record("a", 0, review, {"A": 8}, ["nothing new"])
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.record("a", 0, review, {"A": 8, "new": 1}, [])
+    assert lease._state["receipts"] == ["contradiction", "nothing new"]
+
+
+def test_worker_contradiction_does_not_excuse_another_excess():
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "released", "amount": 8}
+    b = {"provider": "p", "intent_cid": "second", "status": "reserved", "amount": 6}
+    lease.record("a", 0, {"A": a, "B": b}, {"B": 6}, [])
+    review = dict(a, status="review")
+    # B's own hold has to shrink with its capture, contradiction or not.
+    with pytest.raises(ValueError, match="aggregate budget"):
+        lease.record("a", 0, {"A": review, "B": dict(b, status="captured")}, {"B": 6}, [])
+    lease.record("a", 0, {"A": review, "B": dict(b, status="captured")}, {}, [])
+
+
+def test_worker_over_budget_cannot_hand_over(signer):
+    terms = {"v": 1}
+    lease = WorkerLease("job", "a", terms, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "released", "amount": 8}
+    lease.record("a", 0, {"A": dict(a, status="reserved")}, {"A": 8}, [])
+    lease.record("a", 0, {"A": a}, {"A": 8}, [])
+    lease.record("a", 0, {"A": dict(a, status="review")}, {"A": 8}, [])
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.migrate(
+            lease.export("a", 0, "b", signer), "b", signer.public_keys()["128f"],
+            supported_terms_cid=digest("WWAA-TERMS-v5.3", terms),
+        )
+
+
 def test_worker_moves_with_an_open_contradiction(signer):
     terms = {"v": 1}
     lease = WorkerLease("job", "a", terms, budget=10, grants=["x"], recovery_ref="r")
@@ -438,6 +478,12 @@ def test_rights_refusal_does_not_depend_on_the_order_of_dependencies():
         for order in permutations(names):
             graph = {"root": {**leaf, "dependencies": list(order)}, **grants}
             assert check_rights("root", graph, ["read"]) == expected, order
+    # A nameless entry hides nothing beside it.
+    for order in ([None, "revoked"], ["revoked", None], ["", "revoked"]):
+        graph = {"root": {**leaf, "dependencies": order}, **grants}
+        assert check_rights("root", graph, ["read"]) == "DENY"
+    graph = {"root": {**leaf, "dependencies": ["ok", None]}, **grants}
+    assert check_rights("root", graph, ["read"]) == "INDETERMINATE"
     # The limits stay safe: too many nodes or edges never authorize.
     many = {str(i): leaf for i in range(5)}
     many["root"] = {**leaf, "dependencies": list("01234")}

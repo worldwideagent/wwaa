@@ -96,7 +96,8 @@ def check_rights(
         if node in stack:
             incomplete = True
             continue
-        full = len(visited) + len(stack) >= max_nodes
+        if len(visited) + len(stack) >= max_nodes:
+            return "INDETERMINATE"
         grant = graph.get(node)
         if not isinstance(grant, dict):
             incomplete = True
@@ -117,17 +118,15 @@ def check_rights(
         if grant.get("complete") is not True or grant.get("fresh") is not True:
             incomplete = True
         edges = grant.get("dependencies")
-        if (
-            full
-            or not isinstance(edges, (list, tuple))
-            or len(edges) > remaining
-            or any(type(dep) is not str or not dep for dep in edges)
-        ):
+        if not isinstance(edges, (list, tuple)) or len(edges) > remaining:
             # Do not follow it. What is already known can still refuse.
             incomplete = True
             continue
         remaining -= len(edges)
+        named = [dep for dep in edges if type(dep) is str and dep]
+        if len(named) < len(edges):
+            incomplete = True
         stack.add(node)
         pending.append((node, True))
-        pending.extend((dep, False) for dep in edges)
+        pending.extend((dep, False) for dep in named)
     return "INDETERMINATE" if incomplete else "ALLOW"
