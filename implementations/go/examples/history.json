@@ -1,46 +1,46 @@
 {
-  "Version": "local-evidence/1",
-  "Scope": {
-    "Observer": "demo:observer",
-    "Domain": "refunds",
-    "Policy": "private-1",
-    "Cohort": "demo-1",
-    "Use": "review",
-    "Audience": "demo"
+  "version": "local-evidence/2",
+  "scope": {
+    "observer": "demo:observer",
+    "domain": "refunds",
+    "policy": "private-1",
+    "cohort": "demo-1",
+    "use": "review",
+    "audience": "demo"
   },
-  "AsOf": 1700000000,
-  "ValidUntil": 2000000000,
-  "Complete": true,
-  "Revisions": [
+  "as_of": 1700000000,
+  "valid_until": 2000000000,
+  "complete": true,
+  "revisions": [
     {
-      "Series": "review",
-      "Authority": "demo:owner",
-      "Operation": "op1",
-      "Delivered": "report1",
-      "Number": 1,
-      "From": 1700000000,
-      "Until": 2000000000,
-      "Exposure": 0,
-      "BasisSource": "demo:observer",
-      "Challenge": "demo:appeal",
-      "Work": [
+      "series": "review",
+      "authority": "demo:owner",
+      "operation": "op1",
+      "delivered": "report1",
+      "number": 1,
+      "from": 1700000000,
+      "until": 2000000000,
+      "exposure": 0,
+      "basis_source": "demo:observer",
+      "challenge": "demo:appeal",
+      "work": [
         {
-          "Basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
-          "Control": "demo:control",
-          "Role": "service",
-          "Attribution": "demo:author",
-          "Grant": "grant-1",
-          "Release": "v1",
-          "Source": "demo:reader",
-          "Predicate": "refusal-and-preservation",
-          "Outcome": "CORRECT_REFUSAL",
-          "Used": true,
-          "Independent": true,
-          "Preserving": true,
-          "Complete": true
+          "basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
+          "control": "demo:control",
+          "role": "service",
+          "attribution": "demo:author",
+          "grant": "grant-1",
+          "release": "v1",
+          "source": "demo:reader",
+          "predicate": "refusal-and-preservation",
+          "outcome": "CORRECT_REFUSAL",
+          "used": true,
+          "independent": true,
+          "preserving": true,
+          "complete": true
         }
       ],
-      "Fees": []
+      "fees": []
     }
   ]
 }

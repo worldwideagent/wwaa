@@ -1,0 +1,196 @@
+Working directory for Go commands: go/
+Environment: GOCACHE=$PWD/../.gocache GOTMPDIR=$PWD/../.gotmp GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local GOTELEMETRY=off
+These values are relative to the workspace root when the shell starts there, and the commands below run with cwd=go.
+
+$ go version
+exit 0
+go version go1.27.1 darwin/amd64
+
+$ gofmt -l .
+exit 0
+
+$ go build ./...
+exit 0
+
+$ go vet ./...
+exit 0
+
+$ go test -count=1 ./...
+exit 0
+?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.596s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	0.743s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	0.461s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	1.832s
+?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	1.091s
+
+$ go test -race -count=1 ./...
+exit 0
+?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	2.295s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	1.811s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	1.784s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	2.557s
+?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	2.932s
+
+$ go test -count=1 -v ./cmd/wwap-go -run TestFetchOnlyNamedPath
+exit 0
+=== RUN   TestFetchOnlyNamedPath
+=== RUN   TestFetchOnlyNamedPath/live
+    main_test.go:111: connecting refused: dial tcp 127.0.0.1:60558: connect: operation not permitted
+--- PASS: TestFetchOnlyNamedPath (0.00s)
+    --- SKIP: TestFetchOnlyNamedPath/live (0.00s)
+PASS
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	0.387s
+
+$ go build -o /cleanroom/.gotmp/bin/wwap-go ./cmd/wwap-go
+exit 0
+
+$ /cleanroom/.gotmp/bin/wwap-go capabilities
+exit 0
+{"profile":"WWAP-SERVICE/0.1","status":"independent local review only","supported":[{"clause":"SD-01, PROFILE 2","feature":"strict pilot offers, withdrawals, catalogs, local JCS and Ed25519 agreement"},{"clause":"PROFILE 2 updates","feature":"replayable authenticated sequence journal, quarantine and source retention"},{"clause":"SD-02, PROFILE 3.1-3","feature":"exact predicates, free paths and one settlement join"},{"clause":"SD-03, PROFILE 4","feature":"replaceable private shortlist, observed and explicit trial"},{"clause":"CONFORMANCE 5-21","feature":"nine synthetic cases and 27 comparisons"}],"partial":[{"clause":"SD-01, PROFILE 1, Appendix A","feature":"manifest fetch of named URLs, legacy catalog as zero evidence, extra manifest fields ignored, HTTP demo publisher, exact offer version only"},{"clause":"SD-02, PROFILE 3.4","feature":"one free adapter bound to externally checked terms and downstream basis"},{"clause":"SD-04, PROFILE 3.6","feature":"discovery only, no commitment or authority transfer"},{"clause":"SD-05, FLW-025","feature":"role and use attribution in private records, no beneficiary inference"},{"clause":"SD-06, CORE-103","feature":"caller verified scoped evidence, no independent observation collection"},{"clause":"SD-07, LIQ-012, LIQ-017","feature":"one reconciled net fee and one supported beneficiary per unit, external lineage and control checks"},{"clause":"SD-08","feature":"local revision replay, correction and expiry, trusted checkpoint required"}],"unsupported":[{"clause":"PROFILE 1, NET-013-016","feature":"remote ranked responses, delegated signing and Interest-Consult","reason":"no negotiated relay or delegation contract"},{"clause":"PROFILE 2, Appendix A","feature":"general envelope negotiation, PQ assurance and live key status","reason":"external agreement and authority required"},{"clause":"SD-02, PROFILE 3","feature":"paid adapter chains and MCP or A2A execution","reason":"missing independent fee and runtime contracts"},{"clause":"SD-03/04, CORE-102","feature":"trial execution, quotes, commitments, settlement, PAYMENT_UNKNOWN recovery","reason":"no mandate, writer, exposure journal or driver"},{"clause":"SD-05/07, PROFILE 4","feature":"royalties, multi-fee allocations, monetary effects, propagation","reason":"no funded grant, ledger or trust graph"},{"clause":"SD-08, CONFORMANCE 23-29","feature":"tamper or rollback resistant storage, live interoperability certification","reason":"requires external checkpoint owner and independent operators"}]}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go manifest validate examples/manifest.json
+exit 0
+{"status":"STRUCTURE_ONLY","records":1}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go manifest validate examples/manifest.json examples/pins.json
+exit 0
+{"status":"RECORD_SIGNATURES_CHECKED","records":1}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go negotiate examples/versions.json
+exit 0
+{"profile":"WWAP-SERVICE/0.1"}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go evidence examine examples/history.json
+exit 0
+{"scope":{"observer":"demo:observer","domain":"refunds","policy":"private-1","cohort":"demo-1","use":"review","audience":"demo"},"now":1798070984,"findings":[{"series":"review","authority":"demo:owner","operation":"op1","delivered":"report1","number":1,"work":{"basis":"sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c","control":"demo:control","role":"service","attribution":"demo:author","grant":"grant-1","release":"v1","source":"demo:reader","predicate":"refusal-and-preservation","outcome":"CORRECT_REFUSAL","used":true,"independent":true,"preserving":true,"complete":true},"utility":"USEFUL","payment":"NO_FEE_EVIDENCE","qualified":0,"asset":"","group":""}],"issues":[]}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go conformance run ../specification/docs/proposals/service-discovery/vectors.json
+exit 0
+[{"slug":"standing","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"standing","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["reason"]},{"slug":"standing","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["reason"],"contradictions":[]},{"slug":"memory","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"memory","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["promotions"]},{"slug":"memory","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["promotions"],"contradictions":[]},{"slug":"discovery","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"discovery","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["selected_revision"]},{"slug":"discovery","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["selected_revision"],"contradictions":[]},{"slug":"interop","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"interop","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["admission"]},{"slug":"interop","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["admission"],"contradictions":[]},{"slug":"payment","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"payment","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["debits_through_retry"]},{"slug":"payment","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["debits_through_retry"],"contradictions":[]},{"slug":"commerce","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"commerce","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["replacement_grants_through_retry"]},{"slug":"commerce","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["replacement_grants_through_retry"],"contradictions":[]},{"slug":"science","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"science","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["attribution_retained"]},{"slug":"science","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["attribution_retained"],"contradictions":[]},{"slug":"enterprise","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"enterprise","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["writes_through_retry"]},{"slug":"enterprise","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["writes_through_retry"],"contradictions":[]},{"slug":"economics","example":"MATCH","result":"MATCH","missing":[],"contradictions":[]},{"slug":"economics","example":"CONTRADICTION","result":"CONTRADICTION","missing":[],"contradictions":["adapter_units"]},{"slug":"economics","example":"INCONCLUSIVE","result":"INCONCLUSIVE","missing":["adapter_units"],"contradictions":[]}]
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go discover --init examples/request.json /cleanroom/.gotmp/bin/journal.json examples/manifest.json
+exit 0
+{"coverage":[{"source":"examples/manifest.json","status":"READ","bytes":668,"issues":[]}],"truncated":false,"cache":{"candidates":[{"offer":{"issuer":"demo:service","role":"service","capability":"temporal-standing.examine","audience":"demo","profile":"WWAP-SERVICE/0.1","sequence":1,"release":"v1","expires":2000000000,"transport":"HTTPS","endpoint":"https://service.example/api","terms":"terms-v1","proof":"proof-v1","effect":"observe","sponsored":false,"rails":[]},"reference":"sha256:1961e3c985d58415942c628177b5ba95208038302cc69b2ae9eaef8df194e845","sources":["examples/manifest.json"],"age":0}],"issues":[]},"selection":{"query":"sha256:06020059034225337c020eb016995dcef07e6391ba7a5f625fa55a5f48b715a1","policy":"illustrative/1","status":"ALTERNATIVES","alternatives":[{"roles":[{"candidate":{"offer":{"issuer":"demo:service","role":"service","capability":"temporal-standing.examine","audience":"demo","profile":"WWAP-SERVICE/0.1","sequence":1,"release":"v1","expires":2000000000,"transport":"HTTPS","endpoint":"https://service.example/api","terms":"terms-v1","proof":"proof-v1","effect":"observe","sponsored":false,"rails":[]},"reference":"sha256:1961e3c985d58415942c628177b5ba95208038302cc69b2ae9eaef8df194e845","sources":["examples/manifest.json"],"age":0},"subject":{"basis":"sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c","control":"demo:control","role":"service"},"score":{"total":1,"useful":1,"groups":0,"expired":0,"unknown":0,"adverse":0},"mapping":"demo:verified-contract-v1","exposure":0}],"rail":[],"sponsored":false,"category":"OBSERVED","reference":"sha256:56cf262158f1ed624c8e9754c2c67464307207df3cd9f1904498c07c87097dac"}],"expired":[],"issues":[]}}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go discover examples/request.json /cleanroom/.gotmp/bin/journal.json
+exit 0
+{"coverage":[],"truncated":false,"cache":{"candidates":[{"offer":{"issuer":"demo:service","role":"service","capability":"temporal-standing.examine","audience":"demo","profile":"WWAP-SERVICE/0.1","sequence":1,"release":"v1","expires":2000000000,"transport":"HTTPS","endpoint":"https://service.example/api","terms":"terms-v1","proof":"proof-v1","effect":"observe","sponsored":false,"rails":[]},"reference":"sha256:1961e3c985d58415942c628177b5ba95208038302cc69b2ae9eaef8df194e845","sources":["examples/manifest.json"],"age":0}],"issues":[]},"selection":{"query":"sha256:06020059034225337c020eb016995dcef07e6391ba7a5f625fa55a5f48b715a1","policy":"illustrative/1","status":"ALTERNATIVES","alternatives":[{"roles":[{"candidate":{"offer":{"issuer":"demo:service","role":"service","capability":"temporal-standing.examine","audience":"demo","profile":"WWAP-SERVICE/0.1","sequence":1,"release":"v1","expires":2000000000,"transport":"HTTPS","endpoint":"https://service.example/api","terms":"terms-v1","proof":"proof-v1","effect":"observe","sponsored":false,"rails":[]},"reference":"sha256:1961e3c985d58415942c628177b5ba95208038302cc69b2ae9eaef8df194e845","sources":["examples/manifest.json"],"age":0},"subject":{"basis":"sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c","control":"demo:control","role":"service"},"score":{"total":1,"useful":1,"groups":0,"expired":0,"unknown":0,"adverse":0},"mapping":"demo:verified-contract-v1","exposure":0}],"rail":[],"sponsored":false,"category":"OBSERVED","reference":"sha256:56cf262158f1ed624c8e9754c2c67464307207df3cd9f1904498c07c87097dac"}],"expired":[],"issues":[]}}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go manifest validate examples/missing.json
+exit 2
+{"details":null,"error":"OPEN"}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go discover --init examples/request.json /cleanroom/.gotmp/bin/journal-missing.json /cleanroom/.gotmp/bin/no-such-source.json
+exit 1
+{"error":"UNRESOLVED","details":{"coverage":[{"source":"/cleanroom/.gotmp/bin/no-such-source.json","status":"OPEN","bytes":0,"issues":[]}],"truncated":false,"cache":{"candidates":[],"issues":[]},"selection":{"query":"","policy":"","status":"","alternatives":[],"expired":[],"issues":[]}}}
+
+stdout_lines 1
+stdout_json ok
+
+$ /cleanroom/.gotmp/bin/wwap-go manifest publish examples/manifest.json 127.0.0.1:0
+result killed-after-listen
+{"status":"HTTP_DEMO_ONLY","listening":"127.0.0.1:60560"}
+
+Rule removal. Each edit was made in the working tree, the named test was run, and the file was restored before the next edit. The last command retested the restored tree.
+
+1. Exclusive expiry. wire/offer.go: `expires <= now` changed to `expires < now`. wire/agreement.go: `now+skew >= expires` changed to `now+skew > expires`. Removing only the first check still failed closed in Pins.Current, so both sites were removed together.
+
+2. Unknown profile. Both `profile != WWAP-SERVICE/0.1` returns in Envelope and Validate were disabled.
+
+3. Reconcile. The requirement that operations contain `reconcile` was deleted.
+
+4. Duplicate rail. The DUPLICATE_RAIL return was deleted. The tuple was still recorded so the file compiled.
+
+5. Same-sequence conflict. The conflict flag was not set when the canonical bodies differed.
+
+6. Withdrawal. A lower sequence replaced the head instead of returning STALE_SEQUENCE.
+
+7. Zero qualified support. The qualified==0 withhold and the qualified<floor withhold were removed. floor==0 still withheld.
+
+8. Null required field. A missing field no longer kept the result inconclusive.
+
+9. Audience. The AUDIENCE reason was removed from predicate matching.
+
+10. Useful cap. Compare used the raw useful count instead of min(useful, 8).
+
+The script `python3 .gotmp/mutate.py` applied one edit, ran one `go test -count=1` command, restored the file, and after all ten ran `go test -count=1 ./...`. Each single-rule test exited 1. The restored tree exited 0. The failing lines were:
+
+```
+$ go test -count=1 ./wire -run TestWire
+--- FAIL: TestWire (0.00s)
+    offer_test.go:41: expiry
+
+$ go test -count=1 ./wire -run TestWire
+--- FAIL: TestWire (0.00s)
+    offer_test.go:32: [0.1 0.2]
+
+$ go test -count=1 ./wire -run TestRails
+--- FAIL: TestRails (0.00s)
+    offer_test.go:102: 2
+
+$ go test -count=1 ./wire -run TestRails
+--- FAIL: TestRails (0.00s)
+    offer_test.go:107:
+
+$ go test -count=1 ./discovery -run TestJournal
+--- FAIL: TestJournal (0.01s)
+    journal_test.go:37: conflict
+
+$ go test -count=1 ./discovery -run TestJournal
+--- FAIL: TestJournal (0.01s)
+    journal_test.go:69: withdrawal
+
+$ go test -count=1 ./evidence -run TestCorrection
+--- FAIL: TestCorrection (0.00s)
+    history_test.go:20: <nil> {1 1 1 0 0 0} {{o d p c u a} 4 [{{series issuer op item} 2 {{basis control service} name grant v1 reader test CORRECT_REFUSAL true true true true} USEFUL SUPPORTED 0 KNC-GENESIS buyer}] []}
+
+$ go test -count=1 ./conformance -run 'TestPublished|TestMixed|TestNumberKind'
+--- FAIL: TestPublished (0.00s)
+    examples_test.go:16: DISAGREEMENT [{standing MATCH MATCH [] []} {standing CONTRADICTION CONTRADICTION [] [reason]} {standing INCONCLUSIVE MATCH [reason] []} {memory MATCH MATCH [] []} {memory CONTRADICTION CONTRADICTION [] [promotions]} {memory INCONCLUSIVE MATCH [promotions] []} {discovery MATCH MATCH [] []} {discovery CONTRADICTION CONTRADICTION [] [selected_revision]} {discovery INCONCLUSIVE MATCH [selected_revision] []} {interop MATCH MATCH [] []} {interop CONTRADICTION CONTRADICTION [] [admission]} {interop INCONCLUSIVE MATCH [admission] []} {payment MATCH MATCH [] []} {payment CONTRADICTION CONTRADICTION [] [debits_through_retry]} {payment INCONCLUSIVE MATCH [debits_through_retry] []} {commerce MATCH MATCH [] []} {commerce CONTRADICTION CONTRADICTION [] [replacement_grants_through_retry]} {commerce INCONCLUSIVE MATCH [replacement_grants_through_retry] []} {science MATCH MATCH [] []} {science CONTRADICTION CONTRADICTION [] [attribution_retained]} {science INCONCLUSIVE MATCH [attribution_retained] []} {enterprise MATCH MATCH [] []} {enterprise CONTRADICTION CONTRADICTION [] [writes_through_retry]} {enterprise INCONCLUSIVE MATCH [writes_through_retry] []} {economics MATCH MATCH [] []} {economics CONTRADICTION CONTRADICTION [] [adapter_units]} {economics INCONCLUSIVE MATCH [adapter_units] []}]
+--- FAIL: TestNumberKind (0.00s)
+    examples_test.go:30: float
+--- FAIL: TestMixed (0.00s)
+    examples_test.go:46: missing
+
+$ go test -count=1 ./discovery -run TestJoin
+--- FAIL: TestJoin (0.02s)
+    match_test.go:101: 10
+
+$ go test -count=1 ./discovery -run TestPolicy
+--- FAIL: TestPolicy (0.00s)
+    match_test.go:188: caps
+```
+
+`TestPublished` disagreed because each published `INCONCLUSIVE` example became `MATCH`. The tree was restored before `RESULTS.txt` recorded `go test ./...` above.
+

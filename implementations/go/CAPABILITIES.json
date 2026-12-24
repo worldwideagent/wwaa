@@ -9,7 +9,7 @@
   {"clause":"CONFORMANCE 5-21","feature":"nine synthetic cases and 27 comparisons"}
  ],
  "partial":[
-  {"clause":"SD-01, PROFILE 1, Appendix A","feature":"closed local manifest subset, named files and HTTPS reads, HTTP demo publisher, exact version only"},
+  {"clause":"SD-01, PROFILE 1, Appendix A","feature":"manifest fetch of named URLs, legacy catalog as zero evidence, extra manifest fields ignored, HTTP demo publisher, exact offer version only"},
   {"clause":"SD-02, PROFILE 3.4","feature":"one free adapter bound to externally checked terms and downstream basis"},
   {"clause":"SD-04, PROFILE 3.6","feature":"discovery only, no commitment or authority transfer"},
   {"clause":"SD-05, FLW-025","feature":"role and use attribution in private records, no beneficiary inference"},

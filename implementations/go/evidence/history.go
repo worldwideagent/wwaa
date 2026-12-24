@@ -8,14 +8,30 @@ import (
 	"slices"
 )
 
-type Scope struct{ Observer, Domain, Policy, Cohort, Use, Audience string }
+type Scope struct {
+	Observer string `json:"observer"`
+	Domain   string `json:"domain"`
+	Policy   string `json:"policy"`
+	Cohort   string `json:"cohort"`
+	Use      string `json:"use"`
+	Audience string `json:"audience"`
+}
 
 func (s Scope) Valid() bool {
 	return wire.IDs(s.Observer, s.Domain, s.Policy, s.Cohort, s.Use, s.Audience)
 }
 
-type Unit struct{ Series, Authority, Operation, Delivered string }
-type Subject struct{ Basis, Control, Role string }
+type Unit struct {
+	Series    string `json:"series"`
+	Authority string `json:"authority"`
+	Operation string `json:"operation"`
+	Delivered string `json:"delivered"`
+}
+type Subject struct {
+	Basis   string `json:"basis"`
+	Control string `json:"control"`
+	Role    string `json:"role"`
+}
 
 // Bind excludes only the renewal fields. A zero tuple denotes a free offer.
 func Bind(o wire.Offer, t wire.Tuple, control string) (Subject, error) {
@@ -48,47 +64,85 @@ func Bind(o wire.Offer, t wire.Tuple, control string) (Subject, error) {
 
 type Work struct {
 	Subject
-	Attribution, Grant, Release, Source, Predicate, Outcome string
-	Used, Independent, Preserving, Complete                 bool
+	Attribution string `json:"attribution"`
+	Grant       string `json:"grant"`
+	Release     string `json:"release"`
+	Source      string `json:"source"`
+	Predicate   string `json:"predicate"`
+	Outcome     string `json:"outcome"`
+	Used        bool   `json:"used"`
+	Independent bool   `json:"independent"`
+	Preserving  bool   `json:"preserving"`
+	Complete    bool   `json:"complete"`
 }
 type Fee struct {
-	Allocation, Source, Asset, Group, Status                                                                        string
-	Exponent, Gross, Refund, Recapture, Offset, Qualified, Sponsored, Related, Unresolved, Excluded, Floor, Matures uint64
-	Reconciled, Independent                                                                                         bool
-	Beneficiary                                                                                                     Subject
+	Allocation  string  `json:"allocation"`
+	Source      string  `json:"source"`
+	Asset       string  `json:"asset"`
+	Group       string  `json:"group"`
+	Status      string  `json:"status"`
+	Exponent    uint64  `json:"exponent"`
+	Gross       uint64  `json:"gross"`
+	Refund      uint64  `json:"refund"`
+	Recapture   uint64  `json:"recapture"`
+	Offset      uint64  `json:"offset"`
+	Qualified   uint64  `json:"qualified"`
+	Sponsored   uint64  `json:"sponsored"`
+	Related     uint64  `json:"related"`
+	Unresolved  uint64  `json:"unresolved"`
+	Excluded    uint64  `json:"excluded"`
+	Floor       uint64  `json:"floor"`
+	Matures     uint64  `json:"matures"`
+	Reconciled  bool    `json:"reconciled"`
+	Independent bool    `json:"independent"`
+	Beneficiary Subject `json:"beneficiary"`
 }
 type Revision struct {
 	Unit
-	Number, From, Until, Exposure uint64
-	BasisSource, Challenge        string
-	Work                          []Work
-	Fees                          []Fee
+	Number      uint64 `json:"number"`
+	From        uint64 `json:"from"`
+	Until       uint64 `json:"until"`
+	Exposure    uint64 `json:"exposure"`
+	BasisSource string `json:"basis_source"`
+	Challenge   string `json:"challenge"`
+	Work        []Work `json:"work"`
+	Fees        []Fee  `json:"fees"`
 }
 type History struct {
-	Version          string
-	Scope            Scope
-	AsOf, ValidUntil uint64
-	Complete         bool
-	Revisions        []Revision
+	Version    string     `json:"version"`
+	Scope      Scope      `json:"scope"`
+	AsOf       uint64     `json:"as_of"`
+	ValidUntil uint64     `json:"valid_until"`
+	Complete   bool       `json:"complete"`
+	Revisions  []Revision `json:"revisions"`
 }
 
-const Version = "local-evidence/1"
+const Version = "local-evidence/2"
 
 type Finding struct {
 	Unit
-	Number           uint64
-	Work             Work
-	Utility, Payment string
-	Qualified        uint64
-	Asset, Group     string
+	Number    uint64 `json:"number"`
+	Work      Work   `json:"work"`
+	Utility   string `json:"utility"`
+	Payment   string `json:"payment"`
+	Qualified uint64 `json:"qualified"`
+	Asset     string `json:"asset"`
+	Group     string `json:"group"`
 }
 type Report struct {
-	Scope    Scope
-	Now      uint64
-	Findings []Finding
-	Issues   []string
+	Scope    Scope     `json:"scope"`
+	Now      uint64    `json:"now"`
+	Findings []Finding `json:"findings"`
+	Issues   []string  `json:"issues"`
 }
-type Score struct{ Total, Useful, Groups, Expired, Unknown, Adverse int }
+type Score struct {
+	Total   int `json:"total"`
+	Useful  int `json:"useful"`
+	Groups  int `json:"groups"`
+	Expired int `json:"expired"`
+	Unknown int `json:"unknown"`
+	Adverse int `json:"adverse"`
+}
 
 func utility(r Revision, w Work, now uint64) string {
 	if now < r.From {

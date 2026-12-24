@@ -13,8 +13,11 @@ import (
 	"time"
 )
 
+func marshal(v any) ([]byte, error) {
+	return json.Marshal(v)
+}
 func output(v any) {
-	b, e := json.Marshal(v)
+	b, e := marshal(v)
 	if e != nil {
 		fmt.Println(`{"error":"OUTPUT"}`)
 		os.Exit(2)
@@ -45,7 +48,11 @@ func run(a []string) (any, error) {
 		return wire.Raw(capabilities.JSON), nil
 	}
 	if len(a) == 2 && a[0] == "negotiate" {
-		var req struct{ Local, Remote, Required []string }
+		var req struct {
+			Local    []string `json:"local"`
+			Remote   []string `json:"remote"`
+			Required []string `json:"required"`
+		}
 		if e := load(a[1], &req); e != nil {
 			return nil, e
 		}
@@ -110,6 +117,9 @@ func run(a []string) (any, error) {
 
 const stateLimit = 32 << 20
 
+// candidateLimit is a local output cap. It is not a profile constant.
+const candidateLimit = 128
+
 func save(path string, j *discovery.Journal, init bool) error {
 	b, e := j.Save()
 	if e != nil || len(b) > stateLimit {
@@ -139,15 +149,16 @@ func save(path string, j *discovery.Journal, init bool) error {
 }
 
 type coverage struct {
-	Source, Status string
-	Bytes          int
-	Issues         []string
+	Source string   `json:"source"`
+	Status string   `json:"status"`
+	Bytes  int      `json:"bytes"`
+	Issues []string `json:"issues"`
 }
 type response struct {
-	Coverage  []coverage
-	Truncated bool
-	Cache     discovery.Snapshot
-	Selection discovery.Result
+	Coverage  []coverage         `json:"coverage"`
+	Truncated bool               `json:"truncated"`
+	Cache     discovery.Snapshot `json:"cache"`
+	Selection discovery.Result   `json:"selection"`
 }
 
 func discover(args []string) (any, error) {
@@ -221,7 +232,7 @@ func discover(args []string) (any, error) {
 	}
 	at := now()
 	out.Cache = j.View(q.Pins, at)
-	if len(out.Cache.Candidates) > 128 {
+	if len(out.Cache.Candidates) > candidateLimit {
 		out.Truncated = true
 		partial = true
 	}

@@ -26,10 +26,15 @@ func (s Seed) Sign(_ Key, b []byte) (string, error) {
 // Historical sequence ranges must not overlap for a given Key.
 type Pin struct {
 	Key
-	Public                        string
-	First, Last, Start, End, Skew uint64
-	Endpoint, Control             string
-	Active                        bool
+	Public   string `json:"public"`
+	First    uint64 `json:"first"`
+	Last     uint64 `json:"last"`
+	Start    uint64 `json:"start"`
+	End      uint64 `json:"end"`
+	Skew     uint64 `json:"skew"`
+	Endpoint string `json:"endpoint"`
+	Control  string `json:"control"`
+	Active   bool   `json:"active"`
 }
 type Pins []Pin
 
@@ -115,31 +120,40 @@ func ReadCatalog(b []byte) (Catalog, error) {
 	return c, nil
 }
 
-// Extract lets a consumer inspect individual records even on schema failure.
-// Only an error-free result is a validated manifest.
+// Extract reads a service catalog without treating a legacy manifest as damage.
+// PROFILE line 11: a catalog without service_catalog offers no evidence.
+// Other manifest members, including the Appendix A illustration, are not offer fields.
+// A JSON array is the scoped feed of the same records.
 func Extract(b []byte) (Manifest, error) {
-	var m Manifest
 	var obj Object
-	if e := json.Unmarshal(b, &obj); e != nil {
+	if json.Unmarshal(b, &obj) == nil {
+		raw, ok := obj["service_catalog"]
+		if !ok {
+			return Manifest{}, nil
+		}
+		var m Manifest
+		if json.Unmarshal(raw, &m.Catalog) != nil {
+			return Manifest{}, Err("CATALOG")
+		}
+		if v, ok := obj["issuer"]; ok {
+			var s string
+			if json.Unmarshal(v, &s) != nil || !IDs(s) {
+				return m, Err("MANIFEST_ISSUER")
+			}
+			m.Issuer = s
+		}
+		if v, ok := obj["profiles"]; ok {
+			if json.Unmarshal(v, &m.Profiles) != nil || !List(m.Profiles) {
+				return m, Err("PROFILE_LIST")
+			}
+		}
+		return m, nil
+	}
+	var c Catalog
+	if json.Unmarshal(b, &c) != nil {
 		return Manifest{}, Err("JSON")
 	}
-	if _, ok := obj["service_catalog"]; !ok {
-		return Manifest{}, Err("NO_CATALOG")
-	}
-	if json.Unmarshal(obj["service_catalog"], &m.Catalog) != nil {
-		return Manifest{}, Err("CATALOG")
-	}
-	var x Manifest
-	if e := Decode(b, &x); e != nil {
-		return m, e
-	}
-	if !IDs(x.Issuer) {
-		return x, Err("MANIFEST_ISSUER")
-	}
-	if _, e := Negotiate([]string{Profile}, x.Profiles, nil); e != nil {
-		return x, e
-	}
-	return x, nil
+	return Manifest{Catalog: c}, nil
 }
 func ReadManifest(b []byte) (Manifest, error) {
 	m, e := Extract(b)

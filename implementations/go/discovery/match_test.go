@@ -148,12 +148,37 @@ func TestScope(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+func TestExpiredSeparate(t *testing.T) {
+	q, j := setup(t, false)
+	s := q.Approvals[0].Subject
+	w := evidence.Work{Subject: s, Attribution: "name", Grant: "grant", Release: "v1", Source: "reader", Predicate: "kept", Outcome: "USEFUL", Used: true, Independent: true, Preserving: true, Complete: true}
+	q.Histories = []evidence.History{{Version: evidence.Version, Scope: q.Need.Scope, AsOf: 1, ValidUntil: 100, Complete: true, Revisions: []evidence.Revision{{
+		Unit: evidence.Unit{Series: "series", Authority: "issuer", Operation: "op", Delivered: "item"}, Number: 1, From: 1, Until: 2,
+		BasisSource: "observer", Challenge: "appeal", Work: []evidence.Work{w},
+	}}}}
+	q.Need.Trial = false
+	v, e := q.Search(j, 2, Illustrative{})
+	if e != nil || len(v.Alternatives) != 0 || len(v.Expired) != 1 || v.Expired[0].Category != "EXPIRED" {
+		t.Fatal(e, v)
+	}
+}
+func TestFreeNeedsFlag(t *testing.T) {
+	q, _ := setup(t, false)
+	q.Need.AllowFree = false
+	if q.Need.Validate() == nil {
+		t.Fatal("silent free path")
+	}
+	q.Need.AllowFree = true
+	if q.Need.Validate() != nil {
+		t.Fatal("explicit free path")
+	}
+}
 func TestPolicy(t *testing.T) {
 	p := Illustrative{}
-	for i, score := range []evidence.Score{{Useful: 1}, {}, {Expired: 1}, {Useful: 2, Unknown: 1}, {Adverse: 1}} {
+	for i, score := range []evidence.Score{{Useful: 1}, {}, {Expired: 1}, {Useful: 2, Unknown: 1}, {Adverse: 1}, {Useful: 1, Expired: 2}} {
 		cat, e := p.Classify([]evidence.Score{score})
-		if cat != []string{"OBSERVED", "TRIAL", "TRIAL", "TRIAL", ""}[i] || (e != nil) != (i == 4) {
-			t.Error(i)
+		if cat != []string{"OBSERVED", "TRIAL", "EXPIRED", "TRIAL", "", "OBSERVED"}[i] || (e != nil) != (i == 4) {
+			t.Error(i, cat, e)
 		}
 	}
 	path := func(u, g int) Path {

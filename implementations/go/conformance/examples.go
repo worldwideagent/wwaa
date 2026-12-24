@@ -23,8 +23,11 @@ type Case struct {
 	Examples   map[string]wire.Object `json:"examples"`
 }
 type Comparison struct {
-	Slug, Example, Result   string
-	Missing, Contradictions []string
+	Slug           string   `json:"slug"`
+	Example        string   `json:"example"`
+	Result         string   `json:"result"`
+	Missing        []string `json:"missing"`
+	Contradictions []string `json:"contradictions"`
 }
 
 func Evaluate(c Case, facts wire.Object) Comparison {

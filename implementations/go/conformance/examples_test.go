@@ -21,6 +21,21 @@ func TestPublished(t *testing.T) {
 		}
 	}
 }
+func TestNumberKind(t *testing.T) {
+	c := Case{Required: []Predicate{{Field: "n", Authority: "owner", Expected: wire.Raw("1")}}}
+	if Evaluate(c, wire.Object{"n": wire.Raw("1")}).Result != "MATCH" {
+		t.Fatal("integer")
+	}
+	if Evaluate(c, wire.Object{"n": wire.Raw("1.0")}).Result != "INCONCLUSIVE" {
+		t.Fatal("float")
+	}
+	if Evaluate(c, wire.Object{"n": wire.Raw("2")}).Result != "CONTRADICTION" {
+		t.Fatal("other")
+	}
+	if Evaluate(c, wire.Object{"n": wire.Raw("1"), "note": wire.Raw(`"x"`)}).Result != "MATCH" {
+		t.Fatal("extra")
+	}
+}
 func TestMixed(t *testing.T) {
 	c := Case{Required: []Predicate{{"a", "owner", wire.Raw("true")}, {"b", "reader", wire.Raw("0")}}}
 	v := Evaluate(c, wire.Object{"a": wire.Raw("false")})

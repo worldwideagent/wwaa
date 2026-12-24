@@ -38,7 +38,7 @@ func main() {
 	write("withdrawal", m)
 	pins := wire.Pins{{Key: o.Key, Public: base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:]), First: 1, Last: 99, Start: 1700000000, End: o.Expires, Skew: 1, Endpoint: o.Endpoint, Control: "demo:control", Active: true}}
 	write("pins", pins)
-	write("versions", map[string][]string{"Local": m.Profiles, "Remote": m.Profiles, "Required": m.Profiles})
+	write("versions", map[string][]string{"local": m.Profiles, "remote": m.Profiles, "required": m.Profiles})
 	s, e := evidence.Bind(o, wire.Tuple{}, pins[0].Control)
 	check(e)
 	scope := evidence.Scope{Observer: "demo:observer", Domain: "refunds", Policy: "private-1", Cohort: "demo-1", Use: "review", Audience: o.Audience}
@@ -51,6 +51,6 @@ func main() {
 	q := discovery.Request{Need: n, Pins: pins, Approvals: []discovery.Approval{a}, Histories: []evidence.History{history}}
 	write("request", q)
 	q.Need.Trial = true
-	q.Histories = nil
+	q.Histories = []evidence.History{}
 	write("trial", q)
 }

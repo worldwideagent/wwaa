@@ -7,42 +7,60 @@ import (
 	"slices"
 )
 
-type Criteria struct{ Capability, Release, Terms, Proof, Effect, Transport string }
+type Criteria struct {
+	Capability string `json:"capability"`
+	Release    string `json:"release"`
+	Terms      string `json:"terms"`
+	Proof      string `json:"proof"`
+	Effect     string `json:"effect"`
+	Transport  string `json:"transport"`
+}
 type Need struct {
-	Scope                evidence.Scope
-	Principal, Authority string
-	Service              Criteria
-	Adapter, Settlement  []Criteria
-	Rails                []wire.Rail
-	AllowFree, Trial     bool
-	MaxExposure          uint64
+	Scope       evidence.Scope `json:"scope"`
+	Principal   string         `json:"principal"`
+	Authority   string         `json:"authority"`
+	Service     Criteria       `json:"service"`
+	Adapter     []Criteria     `json:"adapter"`
+	Settlement  []Criteria     `json:"settlement"`
+	Rails       []wire.Rail    `json:"rails"`
+	AllowFree   bool           `json:"allow_free"`
+	Trial       bool           `json:"trial"`
+	MaxExposure uint64         `json:"max_exposure"`
 }
 
 // Approval attests an externally verified mapping of the exact immutable
 // references and permitted scope. Target pins the adapter's downstream basis.
 type Approval struct {
-	Subject                               evidence.Subject
-	Scope                                 evidence.Scope
-	Principal, Authority, Target, Mapping string
-	Exposure, Until                       uint64
+	Subject   evidence.Subject `json:"subject"`
+	Scope     evidence.Scope   `json:"scope"`
+	Principal string           `json:"principal"`
+	Authority string           `json:"authority"`
+	Target    string           `json:"target"`
+	Mapping   string           `json:"mapping"`
+	Exposure  uint64           `json:"exposure"`
+	Until     uint64           `json:"until"`
 }
 type Choice struct {
-	Candidate Candidate
-	Subject   evidence.Subject
-	Score     evidence.Score
-	Mapping   string
-	Exposure  uint64
+	Candidate Candidate        `json:"candidate"`
+	Subject   evidence.Subject `json:"subject"`
+	Score     evidence.Score   `json:"score"`
+	Mapping   string           `json:"mapping"`
+	Exposure  uint64           `json:"exposure"`
 }
 type Path struct {
-	Roles               []Choice
-	Rail                []wire.Tuple
-	Sponsored           bool
-	Category, Reference string
+	Roles     []Choice     `json:"roles"`
+	Rail      []wire.Tuple `json:"rail"`
+	Sponsored bool         `json:"sponsored"`
+	Category  string       `json:"category"`
+	Reference string       `json:"reference"`
 }
 type Result struct {
-	Query, Policy, Status string
-	Alternatives          []Path
-	Issues                []Issue
+	Query        string  `json:"query"`
+	Policy       string  `json:"policy"`
+	Status       string  `json:"status"`
+	Alternatives []Path  `json:"alternatives"`
+	Expired      []Path  `json:"expired"`
+	Issues       []Issue `json:"issues"`
 }
 
 func (c Criteria) valid(settler bool) bool {
@@ -128,7 +146,13 @@ func (Illustrative) Classify(scores []evidence.Score) (string, error) {
 		if s.Adverse > 0 {
 			return "", wire.Err("ADVERSE")
 		}
-		if s.Useful == 0 || s.Unknown > 0 {
+		switch {
+		case s.Useful > 0 && s.Unknown == 0:
+		case s.Useful == 0 && s.Expired > 0 && s.Unknown == 0:
+			if cat == "OBSERVED" {
+				cat = "EXPIRED"
+			}
+		default:
 			cat = "TRIAL"
 		}
 	}
@@ -156,10 +180,10 @@ func (Illustrative) Compare(a, b Path) int {
 }
 
 type Request struct {
-	Need      Need
-	Pins      wire.Pins
-	Approvals []Approval
-	Histories []evidence.History
+	Need      Need               `json:"need"`
+	Pins      wire.Pins          `json:"pins"`
+	Approvals []Approval         `json:"approvals"`
+	Histories []evidence.History `json:"histories"`
 }
 
 func (q Request) Validate() error {
@@ -269,6 +293,11 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 			reject(p.Reference, e.Error())
 			return
 		}
+		if category == "EXPIRED" {
+			p.Category = category
+			out.Expired = append(out.Expired, p)
+			return
+		}
 		if category != "OBSERVED" && category != "TRIAL" {
 			reject(p.Reference, "POLICY_UNKNOWN")
 			return
@@ -335,7 +364,7 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 			}
 		}
 	}
-	slices.SortFunc(out.Alternatives, func(a, b Path) int {
+	order := func(a, b Path) int {
 		if a.Sponsored != b.Sponsored {
 			if a.Sponsored {
 				return 1
@@ -349,7 +378,9 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 			return d
 		}
 		return cmp.Compare(a.Reference, b.Reference)
-	})
+	}
+	slices.SortFunc(out.Alternatives, order)
+	slices.SortFunc(out.Expired, order)
 	if len(out.Alternatives) > 0 {
 		out.Status = "ALTERNATIVES"
 	} else {

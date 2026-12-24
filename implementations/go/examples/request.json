@@ -1,114 +1,114 @@
 {
-  "Need": {
-    "Scope": {
-      "Observer": "demo:observer",
-      "Domain": "refunds",
-      "Policy": "private-1",
-      "Cohort": "demo-1",
-      "Use": "review",
-      "Audience": "demo"
+  "need": {
+    "scope": {
+      "observer": "demo:observer",
+      "domain": "refunds",
+      "policy": "private-1",
+      "cohort": "demo-1",
+      "use": "review",
+      "audience": "demo"
     },
-    "Principal": "demo:buyer",
-    "Authority": "grant-1",
-    "Service": {
-      "Capability": "temporal-standing.examine",
-      "Release": "v1",
-      "Terms": "terms-v1",
-      "Proof": "proof-v1",
-      "Effect": "observe",
-      "Transport": "HTTPS"
+    "principal": "demo:buyer",
+    "authority": "grant-1",
+    "service": {
+      "capability": "temporal-standing.examine",
+      "release": "v1",
+      "terms": "terms-v1",
+      "proof": "proof-v1",
+      "effect": "observe",
+      "transport": "HTTPS"
     },
-    "Adapter": [],
-    "Settlement": [],
-    "Rails": [],
-    "AllowFree": true,
-    "Trial": false,
-    "MaxExposure": 0
+    "adapter": [],
+    "settlement": [],
+    "rails": [],
+    "allow_free": true,
+    "trial": false,
+    "max_exposure": 0
   },
-  "Pins": [
+  "pins": [
     {
       "issuer": "demo:service",
       "role": "service",
       "capability": "temporal-standing.examine",
       "audience": "demo",
-      "Public": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
-      "First": 1,
-      "Last": 99,
-      "Start": 1700000000,
-      "End": 2000000000,
-      "Skew": 1,
-      "Endpoint": "https://service.example/api",
-      "Control": "demo:control",
-      "Active": true
+      "public": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
+      "first": 1,
+      "last": 99,
+      "start": 1700000000,
+      "end": 2000000000,
+      "skew": 1,
+      "endpoint": "https://service.example/api",
+      "control": "demo:control",
+      "active": true
     }
   ],
-  "Approvals": [
+  "approvals": [
     {
-      "Subject": {
-        "Basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
-        "Control": "demo:control",
-        "Role": "service"
+      "subject": {
+        "basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
+        "control": "demo:control",
+        "role": "service"
       },
-      "Scope": {
-        "Observer": "demo:observer",
-        "Domain": "refunds",
-        "Policy": "private-1",
-        "Cohort": "demo-1",
-        "Use": "review",
-        "Audience": "demo"
+      "scope": {
+        "observer": "demo:observer",
+        "domain": "refunds",
+        "policy": "private-1",
+        "cohort": "demo-1",
+        "use": "review",
+        "audience": "demo"
       },
-      "Principal": "demo:buyer",
-      "Authority": "grant-1",
-      "Target": "",
-      "Mapping": "demo:verified-contract-v1",
-      "Exposure": 0,
-      "Until": 2000000000
+      "principal": "demo:buyer",
+      "authority": "grant-1",
+      "target": "",
+      "mapping": "demo:verified-contract-v1",
+      "exposure": 0,
+      "until": 2000000000
     }
   ],
-  "Histories": [
+  "histories": [
     {
-      "Version": "local-evidence/1",
-      "Scope": {
-        "Observer": "demo:observer",
-        "Domain": "refunds",
-        "Policy": "private-1",
-        "Cohort": "demo-1",
-        "Use": "review",
-        "Audience": "demo"
+      "version": "local-evidence/2",
+      "scope": {
+        "observer": "demo:observer",
+        "domain": "refunds",
+        "policy": "private-1",
+        "cohort": "demo-1",
+        "use": "review",
+        "audience": "demo"
       },
-      "AsOf": 1700000000,
-      "ValidUntil": 2000000000,
-      "Complete": true,
-      "Revisions": [
+      "as_of": 1700000000,
+      "valid_until": 2000000000,
+      "complete": true,
+      "revisions": [
         {
-          "Series": "review",
-          "Authority": "demo:owner",
-          "Operation": "op1",
-          "Delivered": "report1",
-          "Number": 1,
-          "From": 1700000000,
-          "Until": 2000000000,
-          "Exposure": 0,
-          "BasisSource": "demo:observer",
-          "Challenge": "demo:appeal",
-          "Work": [
+          "series": "review",
+          "authority": "demo:owner",
+          "operation": "op1",
+          "delivered": "report1",
+          "number": 1,
+          "from": 1700000000,
+          "until": 2000000000,
+          "exposure": 0,
+          "basis_source": "demo:observer",
+          "challenge": "demo:appeal",
+          "work": [
             {
-              "Basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
-              "Control": "demo:control",
-              "Role": "service",
-              "Attribution": "demo:author",
-              "Grant": "grant-1",
-              "Release": "v1",
-              "Source": "demo:reader",
-              "Predicate": "refusal-and-preservation",
-              "Outcome": "CORRECT_REFUSAL",
-              "Used": true,
-              "Independent": true,
-              "Preserving": true,
-              "Complete": true
+              "basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
+              "control": "demo:control",
+              "role": "service",
+              "attribution": "demo:author",
+              "grant": "grant-1",
+              "release": "v1",
+              "source": "demo:reader",
+              "predicate": "refusal-and-preservation",
+              "outcome": "CORRECT_REFUSAL",
+              "used": true,
+              "independent": true,
+              "preserving": true,
+              "complete": true
             }
           ],
-          "Fees": []
+          "fees": []
         }
       ]
     }

@@ -57,8 +57,13 @@ func TestWire(t *testing.T) {
 	if _, e := ReadManifest(m); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := ReadManifest([]byte(`{}`)); e == nil {
-		t.Fatal("legacy")
+	legacy, e := ReadManifest([]byte(`{"wwaa_architecture":"5.2-draft-0.1","wire_profile":"wwap-reference-0.2-proposed"}`))
+	if e != nil || len(legacy.Catalog) != 0 {
+		t.Fatal("legacy", e, legacy)
+	}
+	withExtra := []byte(`{"endpoints":{"quote":"https://publisher.example/wwap/v1/quotes"},"service_catalog":[` + string(b) + `]}`)
+	if got, e := ReadManifest(withExtra); e != nil || len(got.Catalog) != 1 {
+		t.Fatal("added catalog", e, got)
 	}
 	if _, e := ReadCatalog([]byte(`[{}]`)); e == nil {
 		t.Fatal("empty body")

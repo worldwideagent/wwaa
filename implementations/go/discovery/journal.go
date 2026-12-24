@@ -9,16 +9,16 @@ import (
 	"slices"
 )
 
-const StateVersion = "local-discovery/1"
+const StateVersion = "local-discovery/2"
 
 type Event struct {
-	Source string
-	Seen   uint64
-	Signed string
+	Source string `json:"source"`
+	Seen   uint64 `json:"seen"`
+	Signed string `json:"signed"`
 }
 type state struct {
-	Version string
-	Events  []Event
+	Version string  `json:"version"`
+	Events  []Event `json:"events"`
 }
 type head struct {
 	r        wire.Record
@@ -31,15 +31,18 @@ type Journal struct {
 	heads map[wire.Key]*head
 }
 type Candidate struct {
-	Offer     wire.Offer
-	Reference string
-	Sources   []string
-	Age       uint64
+	Offer     wire.Offer `json:"offer"`
+	Reference string     `json:"reference"`
+	Sources   []string   `json:"sources"`
+	Age       uint64     `json:"age"`
 }
-type Issue struct{ Ref, Reason string }
+type Issue struct {
+	Ref    string `json:"ref"`
+	Reason string `json:"reason"`
+}
 type Snapshot struct {
-	Candidates []Candidate
-	Issues     []Issue
+	Candidates []Candidate `json:"candidates"`
+	Issues     []Issue     `json:"issues"`
 }
 
 func (j *Journal) Add(a wire.Auth, source string, now uint64, b []byte) error {
