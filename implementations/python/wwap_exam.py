@@ -1,0 +1,260 @@
+"""Connect the Python SDK to the WWAA-IMPL-EXAM/0.1 test interface.
+
+Reads one JSON request per line and writes one answer per line. The interface is
+described in wwaa-spec, conformance/independent-implementation/INTERFACE.md.
+This file translates names. Every decision comes from wwaa_core. Test keys only.
+"""
+import inspect
+import json
+import platform
+import sys
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from wwaa_core import services
+from wwaa_core.canonical import canonical_bytes, strict_loads
+from wwaa_core.service_evidence import Subject, Use, assess
+from wwaa_core.verticals import evaluate
+
+SEARCH = inspect.signature(services.Directory.search).parameters
+HEAD = ("issuer", "role", "capability", "audience")
+RENAMED = {"operations": "required"}
+OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "issuers", "settlers",
+           "include_sponsored", "operations")
+
+
+class Refused(Exception):
+    def __init__(self, kind, reason, status="refused"):
+        super().__init__(reason)
+        self.answer = {"status": status, "class": kind, "reason": str(reason)}
+
+
+class Unsupported(Exception):
+    pass
+
+
+class Trust:
+    """The authentication profile EXAM-ED25519/0.1 of the suite."""
+
+    def __init__(self, entries):
+        self.entries, self.refused = entries, False
+
+    def __call__(self, issuer, message, signature):
+        body = json.loads(message.split(b"\0", 1)[1])
+        for e in self.entries:
+            if (e["issuer"] == issuer and body.get("role") in e["roles"]
+                    and body.get("audience") in e["audiences"]):
+                try:
+                    raw = bytes.fromhex(signature)
+                    if len(signature) == 128 and signature == signature.lower():
+                        Ed25519PublicKey.from_public_bytes(bytes.fromhex(e["public_key"])).verify(raw, message)
+                        return True
+                except (InvalidSignature, ValueError):
+                    pass
+        self.refused = True
+        return False
+
+
+def parsed(raw):
+    try:
+        return strict_loads(raw)
+    except (TypeError, ValueError, UnicodeError) as e:
+        raise Refused("MALFORMED", e) from None
+
+
+def kind_of(body):
+    return "withdrawal" if body.get("withdrawn") is True else "offer"
+
+
+def refusal(data, error):
+    other = type(data) is dict and type(data.get("profile")) is str and data["profile"] != services.PROFILE
+    return Refused("UNSUPPORTED" if other else "MALFORMED", error)
+
+
+def checked(raw):
+    data = parsed(raw)
+    try:
+        return services.validate(data)
+    except (KeyError, TypeError, ValueError) as e:
+        raise refusal(data, e) from None
+
+
+def offer_check(raw):
+    body = checked(raw)
+    return {"kind": kind_of(body), "body": body}
+
+
+def offer_sign(raw, secret_key):
+    try:
+        key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(secret_key))
+    except ValueError as e:
+        raise Refused("MALFORMED", e) from None
+    body = checked(raw)
+    return {"record": services.publish(body, lambda message: key.sign(message).hex()).decode()}
+
+
+def offer_verify(record, trust):
+    trust = Trust(trust)
+    try:
+        services.Directory(trust).ingest(record.encode())
+    except (KeyError, TypeError, ValueError, UnicodeError) as e:
+        if trust.refused:
+            raise Refused("UNAUTHENTIC", e) from None
+        raise refusal(parsed(record), e) from None
+    body = {k: v for k, v in parsed(record).items() if k != "signature"}
+    return {"kind": kind_of(body), "body": body}
+
+
+def played(now, trust, steps):
+    trust = Trust(trust)
+    directory = services.Directory(trust)
+    for step in steps:
+        if "now" in step:
+            now = step["now"]
+        elif "restart" in step:
+            saved, directory = directory.snapshot(), services.Directory(trust)
+            for raw in saved:
+                keep(directory, raw)
+        else:
+            keep(directory, step["ingest"].encode())
+    return directory, now
+
+
+def keep(directory, raw):
+    try:
+        directory.ingest(raw)
+    except (KeyError, TypeError, ValueError, UnicodeError):
+        pass  # A refused record does not end the run.
+
+
+def directory_run(now, trust, steps, query):
+    directory, now = played(now, trust, steps)
+    query = dict(query)
+    paid = query.pop("paid", None)
+    options = {RENAMED.get(k, k): query.pop(k) for k in OPTIONS if k in query}
+    role, capability, audience = (query.pop(k) for k in ("role", "capability", "audience"))
+    missing = sorted(query) + [k for k in options if k not in SEARCH]
+    if missing or (paid and "accept" not in SEARCH):
+        raise Unsupported("search has no option for " + ", ".join(missing or ["paid"]))
+    if paid:
+        options["accept"] = lambda provider, settler, rail: (rail is None) == (paid == "free")
+    result = directory.search(capability, audience=audience, now=now, scope="exam", observer="exam",
+                              role=role, trials=True, limit=256, **options)
+    found = []
+    for m in result.matches:
+        offer = directory.offer(m.offer_id, audience=audience, now=now)
+        settler = directory.offer(m.settlement_id, audience=audience, now=now) if m.settlement_id else None
+        found.append({
+            "issuer": offer["issuer"], "sequence": offer["sequence"], "release": offer["release"],
+            "settler": settler and settler["issuer"], "settler_sequence": settler and settler["sequence"],
+            "rail": m.rail and dict(zip(services.RAIL, m.rail)), "sponsored": m.sponsored,
+        })
+    value = {"candidates": found}
+    if hasattr(result, "complete"):
+        value["complete"] = result.complete
+    return value
+
+
+def directory_export(now, trust, steps):
+    directory, _ = played(now, trust, steps)
+    return {"records": [raw.decode() for raw in directory.snapshot()]}
+
+
+def linked(rows):
+    """Number text revisions as the library does: one more than the revision they correct."""
+    numbered, made, waiting = [], {}, list(rows)
+
+    def use(r, number, prior):
+        s = r["subject"]
+        return Use(Subject(s["issuer"], s["role"], s["capability"], s["release"], s["basis"]),
+                   r["observer"], r["scope"], r["authority"], r["operation"], r["unit"], r["series"],
+                   r["observed"], r["mature"], r["expires"], outcome=r["outcome"], independent=r["independent"],
+                   revision=number, funding=r["funding"], group=r["funder"], net_micro=int(r["net"]),
+                   final=r["final"], disputed=r["disputed"], payment_disputed=r["payment_disputed"], prior=prior)
+
+    def key(r, revision):
+        return (r["observer"], r["scope"], r["series"], r["authority"], r["operation"], r["unit"],
+                r["subject"]["role"], revision)
+
+    while waiting:
+        ready = [r for r in waiting if r["corrects"] is None or key(r, r["corrects"]) in made]
+        if not ready:  # What remains corrects a revision that nobody supplied, or itself.
+            return numbered + [use(r, 2, "unknown-revision") for r in waiting]
+        for r in ready:
+            before = made.get(key(r, r["corrects"])) if r["corrects"] is not None else None
+            row = use(r, before.revision + 1 if before else 1, before and before.fingerprint())
+            numbered.append(row)
+            made.setdefault(key(r, r["revision"]), row)
+            waiting.remove(r)
+    return numbered
+
+
+def evidence_assess(observer, scope, now, rows):
+    try:
+        tracks = assess(linked(rows), observer=observer, scope=scope, now=now)
+    except (KeyError, TypeError, ValueError) as e:
+        raise Refused("MALFORMED", e) from None
+    return [{"subject": {"issuer": s.issuer, "role": s.role, "capability": s.capability, "release": s.release,
+                         "basis": s.binding},
+             "useful": t.useful, "adverse": t.adverse, "unknown": t.unknown, "expired": t.expired,
+             "funders": t.knc_backers, "net": str(t.knc_micro)} for s, t in tracks.items()]
+
+
+def case_evaluate(slug, facts):
+    try:
+        return {"result": evaluate(slug, facts)["status"]}
+    except (KeyError, TypeError, ValueError) as e:
+        raise Refused("MALFORMED", e) from None
+
+
+def capabilities():
+    supported = [k for k in OPTIONS if RENAMED.get(k, k) in SEARCH]
+    return {
+        "schema": "WWAA-IMPL-CAPABILITIES/0.1",
+        "implementation": {
+            "name": "wwaa-sdk", "version": "5.6.2", "vendor": "WWAA", "language": "Python",
+            "runtime": f"{platform.python_implementation()} {platform.python_version()}",
+            "source_available": True, "source_reference": "https://github.com/worldwideagent/wwaa",
+        },
+        "interface": "WWAA-IMPL-EXAM/0.1", "profiles": [services.PROFILE],
+        "auth_profiles": ["EXAM-ED25519/0.1"], "operations": sorted(OPERATIONS),
+        "roles": list(services.ROLES),
+        "query_requirements": ["role", "capability", "audience", *supported, *(["paid"] if "accept" in SEARCH else [])],
+        "limits": ["Test adapter around the library. It opens no network connection and holds only public test keys."],
+    }
+
+
+OPERATIONS = {
+    "capabilities": capabilities,
+    "canonical": lambda raw: {"bytes": canonical_bytes(parsed(raw)).hex()},
+    "offer.check": offer_check,
+    "offer.signing_input": lambda raw: {"bytes": (services.DOMAIN + canonical_bytes(checked(raw))).hex()},
+    "offer.sign": offer_sign,
+    "offer.verify": offer_verify,
+    "directory.run": directory_run,
+    "directory.export": directory_export,
+    "evidence.assess": evidence_assess,
+    "case.evaluate": case_evaluate,
+}
+
+
+def answer(request):
+    try:
+        if request["op"] not in OPERATIONS:
+            raise Unsupported("unknown operation")
+        return {"status": "ok", "value": OPERATIONS[request["op"]](**request.get("input") or {})}
+    except Unsupported as e:
+        return {"status": "unsupported", "reason": str(e)}
+    except Refused as e:
+        return e.answer
+
+
+def main():
+    for line in sys.stdin:
+        request = json.loads(line)
+        print(json.dumps({"id": request["id"], **answer(request)}), flush=True)
+
+
+if __name__ == "__main__":
+    main()
