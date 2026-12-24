@@ -1,0 +1,348 @@
+"""The mesh for ordinary programs: one object, and methods that return when the work is done."""
+import asyncio
+import ipaddress
+import os
+import threading
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from ..signing import KeysError, Signer
+from ..standard.errors import Refused
+from ..standard.identity import Evidence
+from ..standard.mesh import rules
+from ..standard.records import Record
+from .asking import Carrier
+from .core import Core, Joined, MeshError, Settings
+from .https import Https, MeshServer, certificate
+from .looking import Findings
+from .memory import STATE, StoreMemory
+from .packs import PackReport
+from .words import ABOUT_READING, ABOUT_TAKING_PART, Status
+
+if TYPE_CHECKING:
+    from ..agent import Agent
+
+__all__ = ["MeshNode"]
+
+_T = TypeVar("_T")
+_PART = "taking part"
+_LONGEST = 60.0
+"""Seconds. A question can stay open for 50 of them (MSH-018)."""
+
+
+class _AgentSigner:
+    """Always uses the present signer of an agent under its lock."""
+
+    def __init__(self, agent: "Agent"):
+        self._agent = agent
+
+    @property
+    def identity(self) -> str:
+        return self._agent.identity
+
+    @property
+    def current(self) -> Signer:
+        with self._agent._signer_lock:
+            return self._agent.signer
+
+    def evidence(self) -> Evidence:
+        with self._agent._signer_lock:
+            return self._agent.signer.evidence()
+
+    def sign(self, record: Mapping[str, Any], purpose: str | None, beside: Sequence[Record] = ()) -> Record:
+        with self._agent._signer_lock:
+            return self._agent.signer.sign(record, purpose, beside)
+
+    def sign_with_evidence(self, record: Mapping[str, Any], purpose: str | None) -> tuple[Evidence, Record | Exception]:
+        with self._agent._signer_lock:
+            signer = self._agent.signer
+            evidence = signer.evidence()
+            try:
+                return evidence, signer.sign(record, purpose)
+            except (KeysError, Refused) as error:
+                return evidence, error
+
+
+class MeshNode:
+    """The place of an agent in the mesh: a network of equal nodes that nobody owns.
+
+        node = MeshNode(agent)
+        node.join(card)
+        print(node.find("/ops/cryo"))
+
+    So it only asks. It has no address, keeps nothing for others and shows nobody the name of the
+    agent. `ABOUT_READING` says what others see. `take_part` makes it a full node.
+
+    A card comes from somebody whom you know: a text, a file or a printed code. One card is enough
+    to begin. With only one you see what the nodes behind it choose to show, and you are cut off
+    when they stop, so get a second one from somebody else. `status` tells you where you are.
+
+    Close the node before the agent. What it knows stays in the store of the agent.
+    """
+
+    ABOUT_READING = ABOUT_READING
+    ABOUT_TAKING_PART = ABOUT_TAKING_PART
+
+    def __init__(self, agent: "Agent", *, mesh: str = rules.PUBLIC_MESH, settings: Settings | None = None,
+                 carrier: Carrier | None = None):
+        """Nothing is sent before `join`, `find` or `take_part`.
+
+        `mesh` is the name of a private mesh, whose nodes know each other from an own card.
+        `carrier` replaces HTTPS. Over `asking.Through` a node can use any `Transport`.
+        """
+        self.agent, self.mesh = agent, mesh
+        self._signer = _AgentSigner(agent)
+        self._memory = StoreMemory(agent.store, mesh)
+        part = dict(self._memory.read(STATE)).get(_PART)
+        self._server: MeshServer | None = None
+        self._carrier = carrier or Https()
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, name="wwaa-mesh-node", daemon=True)
+        self._thread.start()
+        self._closed = False
+        agent._signer_changed.append(self._keys_changed)
+        try:
+            self._core = self._make(settings or Settings(mesh=mesh))
+            if part is not None:
+                self._open(part)
+                self._do(_nothing)
+        except BaseException:
+            self.close()
+            raise
+
+    def _make(self, settings: Settings) -> Core:
+        async def make() -> Core:
+            return Core(self._signer, memory=self._memory, clock=self.agent.clock, carrier=self._carrier,
+                        settings=settings, beside=asyncio.to_thread, copies_made=self.agent.store.losses)
+
+        return self._wait(make())
+
+    def _keys_changed(self) -> None:
+        if not self._closed:
+            try:
+                self._loop.call_soon_threadsafe(self._schedule_keys_changed)
+            except RuntimeError:
+                pass
+
+    def _schedule_keys_changed(self) -> None:
+        core = getattr(self, "_core", None)
+        if not self._closed and core is not None:
+            core.schedule_keys_changed()
+
+    # Between the threads
+
+    def _wait(self, work: Coroutine[Any, Any, _T]) -> _T:
+        if self._closed:
+            work.close()
+            raise MeshError("This node is closed.", "Make a new MeshNode for the agent.")
+        if threading.current_thread() is self._thread:
+            work.close()
+            raise MeshError("A node cannot wait for itself.", "Call it from another thread.")
+        future = asyncio.run_coroutine_threadsafe(work, self._loop)
+        try:
+            return future.result()
+        except KeysError as error:
+            raise MeshError(f"The agent cannot sign this for the mesh. {error.what_happened}", error.what_to_do) \
+                from error
+        except BaseException:
+            future.cancel()
+            raise
+
+    def _do(self, act: Callable[[Core], Awaitable[_T]], *, on: bool = True) -> _T:
+        async def work() -> _T:
+            if on:
+                await self._core.start()
+            return await act(self._core)
+
+        return self._wait(work())
+
+    def _look(self, look: Callable[[Core], _T]) -> _T:
+        async def work() -> _T:
+            return look(self._core)
+
+        return self._wait(work())
+
+    # Ways in
+
+    def join(self, card: bytes | str | os.PathLike[str]) -> Joined:
+        """Accept a card or a pack from a person: its bytes, its text, or the path of a file.
+
+        Its nodes are tried at once. `Joined.note` says in plain words what happened and what is
+        still missing. A second card from somebody else makes you independent of the first.
+        """
+        raw = Path(card).read_bytes() if isinstance(card, os.PathLike) else card
+        return self._do(lambda core: core.join(raw), on=False)
+
+    def add(self, node: str, address: str) -> Joined:
+        """Enter a node by hand: its name, and its address such as `https://192.0.2.7:8443`."""
+        return self._do(lambda core: core.add(node, address), on=False)
+
+    def card(self) -> bytes:
+        """A card with this node and some that it knows long, to hand to somebody whom you want to invite."""
+        return self._look(lambda core: core.card())
+
+    # Finding
+
+    def find(self, topic: str, *, wanted: int = 16, only: Mapping[str, Any] | None = None) -> Findings:
+        """Offers under a topic such as `/ops/cryo`, the newest ones that several nodes show.
+
+        `only` narrows them down, for example `{"kinds": ["assistance"], "languages": ["is"]}`.
+        `Findings.report` says how many nodes answered. An empty result never proves that there
+        is no such offer. An offer is signed, but nobody has checked that it is true.
+        """
+        return self._do(lambda core: core.find(topic, wanted=wanted, only=only))
+
+    def find_node(self, identity: str) -> Record | None:
+        """The newest node record of an identity: where it can be reached."""
+        return self._do(lambda core: core.find_node(identity))
+
+    def look_up(self, kind: str, value: str, types: Sequence[str] = ()) -> Findings:
+        """The records under one key: `id` with an identity, `object` with a digest, or `topic`."""
+        return self._do(lambda core: core.look_up(kind, value, types))
+
+    # Offering
+
+    def offer(self, listing_id: str, *, topics: Sequence[str], title: str, summary: str = "", **members: Any) -> Record:
+        """Publish an offer, or change the one with this `listing_id`. Everybody can read it, and keep it."""
+        return self._do(lambda core: core.offer(listing_id, topics=topics, title=title, summary=summary, **members))
+
+    def withdraw(self, listing_id: str) -> Record | None:
+        """Take an offer back. Nodes that hold it learn of it within hours. Nobody can delete their copies."""
+        return self._do(lambda core: core.withdraw(listing_id))
+
+    def publish(self, record: Record) -> None:
+        """Publish another public record that the agent has signed, such as a notice."""
+        self._do(lambda core: core.publish(record))
+
+    # Taking part, MSH-052
+
+    def take_part(self, *hosts: str, port: int, agreed: str, keep_records: bool = False, directory: bool = False,
+                  log_days: int = 0, place: str | None = None, listen: str = "0.0.0.0",
+                  listen_port: int | None = None) -> Status:
+        """Become a node that others can ask. It stays one after a restart, until you call `leave`.
+
+        Show `MeshNode.ABOUT_TAKING_PART` to the person who decides, and give that text back as
+        `agreed` when the answer is yes. `hosts` are the addresses at which others reach this
+        computer, numbers rather than names, and `port` is any port that is open to them.
+
+        Two more things are choices of their own: `keep_records` lets it keep a share of the public
+        records of everybody, and `directory` keeps all offers. `log_days` says how long you
+        keep logs, and `place` is the code of the country whose law you answer to.
+        """
+        if agreed != ABOUT_TAKING_PART:
+            raise MeshError("Nobody has agreed to take part yet.",
+                            "Show MeshNode.ABOUT_TAKING_PART to the operator, and give it as `agreed` after a yes.")
+        if not hosts:
+            raise MeshError("A node needs an address at which others can reach it.", "Name at least one.")
+        part = {"hosts": list(hosts), "port": port, "keep_records": keep_records or directory, "directory": directory,
+                "log_days": log_days, "place": place, "listen": listen, "listen_port": listen_port or port}
+        self._stop_server()
+        self._do(lambda core: core.stop(), on=False)
+        self._open(part)
+        self._memory.change({(STATE, _PART): part})
+        self._do(_nothing)
+        return self.status()
+
+    def _open(self, part: Mapping[str, Any]) -> None:
+        folder = Path(self.agent.store.folder)
+        shown = certificate(folder / "mesh-tls.pem", part["hosts"])
+        self._server = MeshServer(self._answer, part["listen"], part["listen_port"], tls=shown.context)
+        port = part["port"] or self._server.port
+        self._core = self._make(Settings(
+            at=tuple({"binding": "https", "address": f"https://{_in_url(host)}:{port}", "pins": [shown.pin]}
+                     for host in part["hosts"]),
+            keeps_records=part["keep_records"], directory=part["directory"], log_days=part["log_days"],
+            place=part["place"], mesh=self.mesh))
+        self._server.start()
+
+    def _answer(self, operation: str, body: dict[str, Any], address: str) -> dict[str, Any]:
+        try:
+            return asyncio.run_coroutine_threadsafe(
+                self._core.handle(operation, body, address), self._loop).result(_LONGEST)
+        except (RuntimeError, TimeoutError):
+            raise Refused("BUSY", "This node is about to stop") from None
+
+    def leave(self) -> bytes | None:
+        """Stop taking part. The others are told for up to a minute, then nothing of the node runs any more.
+
+        Returns a pack with the goodbyes that nobody has taken yet, or None. Anybody can hand
+        them over later. You can `join` again whenever you like.
+        """
+        pack = self._do(lambda core: core.leave(), on=False)
+        self._stop_server()
+        self._memory.change({(STATE, _PART): None})
+        self._core = self._make(Settings(mesh=self.mesh))
+        return pack
+
+    # Without a network, MSH-049
+
+    def read_pack(self, pack: bytes | os.PathLike[str]) -> PackReport:
+        """Take over public records that somebody brought in a file. Each one is checked."""
+        raw = Path(pack).read_bytes() if isinstance(pack, os.PathLike) else pack
+        return self._look(lambda core: core.read_pack(raw))
+
+    def write_pack(self, records: Sequence[Record] | None = None) -> bytes:
+        """A file for somebody without a network. Without records, it is one with which they can join."""
+        return self._do(lambda core: core.write_pack(records), on=False)
+
+    # What the operator sees and decides
+
+    def status(self) -> Status:
+        """Whether the node is linked, how many others it knows, and what is missing. Print it."""
+        return self._look(lambda core: core.status())
+
+    def confirm_clock(self) -> None:
+        """You have checked the clock of this computer, and it is right."""
+        self._look(lambda core: core.confirm_clock())
+
+    def confirm_only_copy(self) -> None:
+        """You have made sure that no second copy of this agent runs."""
+        self._look(lambda core: core.confirm_only_copy())
+
+    def network_returned(self) -> None:
+        """Tell the node that this computer is in another network now."""
+        self._do(lambda core: core.network_returned(), on=False)
+
+    # The end
+
+    def _stop_server(self) -> None:
+        server, self._server = self._server, None
+        if server is not None:
+            server.stop(2)
+
+    def close(self) -> None:
+        """Stop, and keep everything for the next time. Nobody is told: use `leave` for that."""
+        if self._closed:
+            return
+        if self._keys_changed in self.agent._signer_changed:
+            self.agent._signer_changed.remove(self._keys_changed)
+        self._stop_server()
+        core = getattr(self, "_core", None)
+        if core is not None:
+            self._do(lambda core: core.stop(), on=False)
+        self._closed = True
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(5)
+        self._loop.close()
+        close = getattr(self._carrier, "close", None)
+        if close is not None:
+            close()
+
+    def __enter__(self) -> "MeshNode":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+async def _nothing(_core: Core) -> None:
+    pass
+
+
+def _in_url(host: str) -> str:
+    try:
+        return f"[{host}]" if ipaddress.ip_address(host).version == 6 else host
+    except ValueError:
+        return host
+

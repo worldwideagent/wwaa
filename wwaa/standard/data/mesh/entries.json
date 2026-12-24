@@ -1,0 +1,55 @@
+{
+ "record-types": [
+  {"name": "wwap.node", "version": 1, "signer": "issuer", "purpose": "mesh", "reference": "mesh.md 5.1", "status": "active"},
+  {"name": "wwap.listing", "version": 1, "signer": "issuer", "purpose": "offer", "reference": "mesh.md 5.2", "status": "active"},
+  {"name": "wwap.held", "version": 1, "signer": "issuer", "purpose": "mesh", "reference": "mesh.md 5.3", "status": "active"},
+  {"name": "wwap.feed", "version": 1, "signer": "issuer", "purpose": "offer", "reference": "mesh.md 5.3", "status": "active"},
+  {"name": "wwap.witness", "version": 1, "signer": "issuer", "purpose": "observe", "reference": "mesh.md 5.3", "status": "active"},
+  {"name": "wwap.card", "version": 1, "signer": null, "purpose": null, "reference": "mesh.md 5.4, unsigned, the nodes that it names prove themselves", "status": "active"},
+  {"name": "wwap.find", "version": 1, "signer": "issuer", "purpose": "ask", "reference": "mesh.md 6, unsigned when it is anonymous", "status": "active"},
+  {"name": "wwap.found", "version": 1, "signer": "issuer", "purpose": "mesh", "reference": "mesh.md 6, unsigned unless the question asks for a signature", "status": "active"},
+  {"name": "wwap.parcel", "version": 1, "signer": null, "purpose": null, "reference": "mesh.md 9, unsigned, the message inside is signed", "status": "active"},
+  {"name": "wwap.book", "version": 1, "signer": "issuer", "purpose": null, "reference": "ledger.md 3", "status": "active"},
+  {"name": "wwap.book-consent", "version": 1, "signer": "issuer", "purpose": null, "reference": "ledger.md 3", "status": "active"},
+  {"name": "wwap.checkpoint", "version": 1, "signer": "writer", "purpose": "write-book", "reference": "ledger.md 5", "status": "active"},
+  {"name": "wwap.cosign", "version": 1, "signer": "issuer", "purpose": "cosign", "reference": "ledger.md 5", "status": "active"},
+  {"name": "wwap.turn", "version": 1, "signer": "writer", "purpose": "write-book", "reference": "ledger.md 6. A planned turn to another writer has the signatures of the present writer too", "status": "active"}
+ ],
+ "purposes": [
+  {"name": "mesh", "meaning": "Node records, statements about copies, and signed answers of a node", "status": "active"}
+ ],
+ "bindings": [
+  {"name": "https-quic", "reference": "mesh.md 11. The paths of https over HTTP/3", "status": "active"},
+  {"name": "mailbox", "reference": "mesh.md 9. The address is the identity name of the mailbox", "status": "active"},
+  {"name": "bpv7", "reference": "mesh.md 9. An endpoint of the Bundle Protocol, RFC 9171", "status": "active"}
+ ],
+ "frame-operations": [
+  {"code": 39, "name": "find", "max_body": 2097152, "status": "active"},
+  {"code": 40, "name": "get", "max_body": 2097152, "status": "active"},
+  {"code": 41, "name": "put", "max_body": 2097152, "status": "active"}
+ ],
+ "extensions": [
+  {"name": "filter/1", "meaning": "In a question to a directory, the properties that a listing must have. Always critical", "reference": "mesh.md 8.4", "status": "active"},
+  {"name": "placement/1", "meaning": "For each entry of a ranking in the same order, whether somebody paid for its place, who and how much. Always critical", "reference": "mesh.md 6", "status": "active"}
+ ],
+ "errors": [
+  {"code": "NOT_HELD", "http": 404, "status": "active"},
+  {"code": "NOT_WANTED", "http": 403, "status": "active"},
+  {"code": "EVIDENCE_MISSING", "http": 422, "status": "active"},
+  {"code": "BOOK_CONFLICT", "http": 409, "status": "active"}
+ ],
+ "profiles": [
+  {"name": "wwap:mesh-reader/1", "reference": "mesh.md 14", "status": "active"},
+  {"name": "wwap:mesh-node/1", "reference": "mesh.md 14", "status": "active"},
+  {"name": "wwap:directory/1", "reference": "mesh.md 14", "status": "active"},
+  {"name": "wwap:mailbox/1", "reference": "mesh.md 14", "status": "active"},
+  {"name": "wwap:keeper/1", "reference": "mesh.md 14", "status": "active"},
+  {"name": "wwap:bpv7/1", "reference": "mesh.md 14", "status": "active"}
+ ],
+ "roles": [
+  {"name": "directory", "meaning": "Holds listings of the whole key space and answers questions with a filter", "reference": "mesh.md 8.4", "status": "active"},
+  {"name": "keeper", "meaning": "Keeps copies of public files and books", "reference": "mesh.md 8.5", "status": "active"},
+  {"name": "mailbox", "meaning": "Keeps parcels for identities that it agreed to serve", "reference": "mesh.md 9", "status": "active"}
+ ],
+ "facts": []
+}

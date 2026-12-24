@@ -1,0 +1,328 @@
+"""`MeshNode` for ordinary programs, over real HTTPS on this computer (MSH-009, MSH-026, MSH-052, MSH-057 to MSH-059)."""
+import os
+import secrets
+import socket
+import ssl
+import time
+
+import pytest
+
+from standard.core_support import use_marks
+from wwaa import LocalNetwork, keys, signing
+from wwaa.errors import Unreachable
+from wwaa.mesh import MeshError, MeshNode
+from wwaa.mesh.asking import WrongKey
+from wwaa.mesh.https import Https, MeshServer, _group_in, certificate, secret_prefix
+from wwaa.mesh.words import ABOUT_TAKING_PART
+from wwaa.standard import suites
+from wwaa.standard.encoding import b64
+from wwaa.standard.errors import Refused
+from wwaa.standard.mesh import bundled, forms
+
+HERE = "127.0.0.1"
+MESH = "cHJpdmF0ZS13b3Jrc2hvcA"
+"""A private mesh, because records of the public one never lead to an address of this computer."""
+
+
+class _Registries:
+    registry = staticmethod(bundled.entries)
+
+
+@pytest.fixture(autouse=True)
+def _signers_know_the_mesh(monkeypatch):
+    """The signer and the key folder read the registries with the entries of WWAP Mesh (MSH-060)."""
+    monkeypatch.setattr(signing, "data", _Registries)
+    monkeypatch.setattr(keys, "data", _Registries)
+    monkeypatch.setattr(signing.records, "check", _check(signing.records.check))
+    # Signatures are hashes here. The real ones take a second each without liboqs, and `test_keys` has them.
+    use_marks(monkeypatch)
+    monkeypatch.setattr(suites, "generate", _quick_pair)
+
+
+def _quick_pair(suite):
+    public = secrets.token_bytes(32)
+    return suites.KeyPair(suite, public, bytes(32) + public)
+
+
+def _check(original):
+    def check(record, kind, known=()):
+        return forms.check(record, kind, known) if kind in forms.TYPES else original(record, kind, known)
+    return check
+
+
+@pytest.fixture
+def net():
+    with LocalNetwork() as net:
+        yield net
+
+
+def agent(net, name):
+    return net.agent(name, purposes=("ask", "mesh", "offer", "serve"))
+
+
+def taking_part(net, name, **options):
+    node = MeshNode(agent(net, name), mesh=MESH)
+    node.take_part(HERE, port=_free_port(), agreed=ABOUT_TAKING_PART, listen=HERE, keep_records=True, **options)
+    return node
+
+
+def _free_port():
+    with socket.socket() as one:
+        one.bind((HERE, 0))
+        return one.getsockname()[1]
+
+
+def test_a_newcomer_needs_three_lines(net):
+    with taking_part(net, "desk") as desk, taking_part(net, "library") as library:
+        library.join(desk.card())
+        desk.offer("cryostat", topics=["/ops/cryo"], title="Help with a cryostat that leaks")
+        me = agent(net, "me")
+        card = desk.card()
+
+        node = MeshNode(me, mesh=MESH)
+        node.join(card)
+        offers = node.find("/ops/cryo")
+
+        assert [offer["title"] for offer in offers.records] == ["Help with a cryostat that leaks"]
+        assert "Help with a cryostat that leaks" in str(offers)
+        status = node.status()
+        assert status.linked and status.few_contacts and status.single_source
+        assert "second card" in str(status)
+        # It has only asked. Nobody can ask it, and nobody has its name.
+        assert me.identity not in str(desk.look_up("id", me.identity).records)
+        node.close()
+
+
+def test_the_person_is_told_to_get_a_second_card_from_somebody_else(net):
+    with taking_part(net, "one") as one, taking_part(net, "two") as two, \
+            MeshNode(agent(net, "me"), mesh=MESH) as node:
+        first = node.join(one.card())
+        assert first and "from somebody else who does not know the first person" in first.note
+        second = node.join(two.card())
+        assert second and "second card" not in second.note and not node.status().single_source
+
+
+def test_a_card_whose_nodes_are_silent_says_so(net):
+    with taking_part(net, "gone") as gone:
+        card = gone.card()
+    with MeshNode(agent(net, "me"), mesh=MESH) as node:
+        joined = node.join(card)
+        assert not joined and joined.named == 1 and "None of its nodes answers now" in joined.note
+        assert not node.status().linked
+
+
+def test_nobody_takes_part_without_a_yes_to_the_whole_text(net):
+    with MeshNode(agent(net, "me"), mesh=MESH) as node:
+        for agreed in ("", "yes", ABOUT_TAKING_PART[:-1]):
+            with pytest.raises(MeshError, match="Nobody has agreed"):
+                node.take_part(HERE, port=8443, agreed=agreed)
+        assert node.status().state == "off" and node._server is None
+        for word in ("disk", "internet", "electricity", "address", "Laws", "leave"):
+            assert word in ABOUT_TAKING_PART
+
+
+def test_keeping_records_is_a_choice_of_its_own(net):
+    with taking_part(net, "first") as first, taking_part(net, "other") as other, \
+            MeshNode(agent(net, "me"), mesh=MESH) as node:
+        assert other.join(first.card())
+        assert node.take_part(HERE, port=_free_port(), agreed=ABOUT_TAKING_PART, listen=HERE).region is None
+        assert node.join(first.card())
+        assert _soon(lambda: other.status().region) == "/0"  # chosen after its first answered lookup (MSH-038)
+        assert node.status().region is None
+
+
+def _soon(question, seconds=30):
+    """The first answer that is not empty, or the last one."""
+    end = time.monotonic() + seconds
+    while not (answer := question()) and time.monotonic() < end:
+        time.sleep(0.2)
+    return answer
+
+
+def test_a_node_goes_on_after_a_restart_with_the_same_key_and_leaves_with_one_action(net):
+    me = agent(net, "me")
+    with taking_part(net, "desk") as desk:
+        node = MeshNode(me, mesh=MESH)
+        node.take_part(HERE, port=_free_port(), agreed=ABOUT_TAKING_PART, listen=HERE)
+        node.join(desk.card())
+        node.offer("beam", topics=["/ops/beams"], title="Beams")
+        before = node.find_node(me.identity)
+        node.close()
+
+        node = MeshNode(me, mesh=MESH)
+        assert node._server is not None and node.status().known == 1
+        assert node.find_node(me.identity)["at"] == before["at"]
+        # The node was closed at once after `offer`. It kept the offer, and delivers it after the restart.
+        assert _soon(lambda: desk.find("/ops/beams"))
+
+        assert node.leave() is None
+        assert not desk.find("/ops/beams") and desk.find_node(me.identity) is None or \
+            desk.find_node(me.identity)["withdrawn"]
+        assert node._server is None
+        node.close()
+        with MeshNode(me, mesh=MESH) as again:
+            assert again._server is None and again.status().state == "off"
+
+
+def test_the_private_key_of_the_connection_is_only_for_its_owner(net, tmp_path):
+    first = certificate(tmp_path / "key.pem", [HERE])
+    assert os.stat(tmp_path / "key.pem").st_mode & 0o777 == 0o600
+    assert certificate(tmp_path / "key.pem", ["198.51.100.4"]).pin == first.pin
+    assert certificate(tmp_path / "other.pem", [HERE]).pin != first.pin
+    assert [path.name for path in tmp_path.iterdir()].count("key.pem") == 1 and len(list(tmp_path.iterdir())) == 2
+
+
+def test_a_closed_node_says_so(net):
+    node = MeshNode(agent(net, "me"), mesh=MESH)
+    node.close()
+    node.close()
+    with pytest.raises(MeshError, match="closed"):
+        node.status()
+
+
+# The binding itself
+
+@pytest.fixture
+def server(tmp_path):
+    shown = certificate(tmp_path / "key.pem", [HERE])
+    heard = []
+
+    def answer(operation, body, address):
+        heard.append((operation, body, address))
+        if operation == "get":
+            if body["name"].endswith("0"):
+                raise bundled.refusal("NOT_HELD", "It is not here")
+            return {"name": body["name"], "bytes": b64(b"\x00\x01 any bytes")}
+        if body.get("break"):
+            raise RuntimeError("a secret of this computer")
+        return {"heard": operation}
+
+    prefix = secret_prefix()
+    with MeshServer(answer, HERE, tls=shown.context, prefix=prefix, pages={"/": b"<p>My garden</p>"}) as running:
+        running.heard, running.pin, running.prefix = heard, shown.pin, prefix
+        yield running
+
+
+def carry(server, operation, body, *, pins=None, prefix=None, check=lambda address: None):
+    import asyncio
+    way = Https()
+    place = {"binding": "https", "address": f"https://{HERE}:{server.port}{server.prefix if prefix is None else prefix}",
+             "pins": []}
+
+    async def go():
+        return await way.carry(place, operation, body, pins=[server.pin] if pins is None else pins, seconds=5,
+                               check=check)
+
+    try:
+        return asyncio.run(go()), way
+    finally:
+        way.close()
+
+
+def test_a_question_and_an_object_travel_with_the_key_that_was_checked(server):
+    checked = []
+    carried, way = carry(server, "find", {"any": "body"}, check=checked.append)
+    assert carried.body == {"heard": "find"} and carried.key == server.pin and carried.address == HERE == checked[0]
+    assert server.heard == [("find", {"any": "body"}, HERE)]
+    name = "shake256-512:" + "ab" * 64
+    assert carry(server, "get", {"name": name})[0].body == {"name": name, "bytes": b64(b"\x00\x01 any bytes")}
+    with pytest.raises(Refused) as missing:
+        carry(server, "get", {"name": "shake256-512:" + "a0" * 64})
+    assert missing.value.code == "NOT_HELD"
+    # The key agreement is recorded as it was, and never called stronger (MSH-059).
+    (agreement, times), = way.agreements.items()
+    assert times == 1 and agreement == server.last_agreement
+
+
+def test_nothing_is_sent_to_somebody_with_another_key(server):
+    with pytest.raises(WrongKey):
+        carry(server, "put", {"private": True}, pins=["shake256-512:" + "00" * 64])
+    assert server.heard == []
+
+
+def test_an_address_that_may_not_be_used_is_never_connected_to(server):
+    def refuse(address):
+        raise bundled.refusal("NOT_WANTED", "No")
+
+    with pytest.raises(Refused):
+        carry(server, "find", {}, check=refuse)
+    assert server.heard == []
+
+
+def test_a_port_where_nobody_listens_is_unreachable(server):
+    port = _free_port()
+    server_port, server.port = server.port, port
+    try:
+        with pytest.raises(Unreachable):
+            carry(server, "find", {})
+    finally:
+        server.port = server_port
+
+
+def _browser(server, request):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    with socket.create_connection((HERE, server.port), 5) as plain, context.wrap_socket(plain) as line:
+        line.sendall(request)
+        whole = b""
+        while piece := line.recv(65_536):
+            whole += piece
+        return whole
+
+
+@pytest.mark.parametrize("path", ["/wwap/v1/mesh/find", "/wwap/manifest", "/.well-known/wwap.json", "/x",
+                                  "/_wwap", "/wwap/v1/quotes"])
+def test_whoever_does_not_know_the_path_sees_an_ordinary_web_server(server, path):
+    """The last scenario of MSH-062, and MSH-058."""
+    for method in ("GET", "POST"):
+        reply = _browser(server, f"{method} {path} HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n".encode())
+        assert reply.startswith(b"HTTP/1.1 404 Not Found\r\n") and b"wwap" not in reply.lower() and b"json" not in reply
+    assert b"My garden" in _browser(server, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+    assert b"wwap" not in _browser(server, b"nonsense\r\n\r\n").lower()
+    assert server.heard == []
+
+
+def test_a_mistake_in_the_node_tells_the_caller_nothing(server):
+    raw = b'{"break":true}'
+    reply = _browser(server, f"POST {server.prefix}/wwap/v1/mesh/find HTTP/1.1\r\nHost: a\r\nContent-Length: {len(raw)}"
+                     "\r\n\r\n".encode() + raw)
+    assert reply.startswith(b"HTTP/1.1 500") and b"secret" not in reply
+
+
+def test_the_secret_path_has_128_random_bits():
+    assert len(secret_prefix()) == 33 and secret_prefix() != secret_prefix()
+
+
+def test_nothing_in_the_clear_names_this_protocol(server):
+    """The port, the certificate and the settings of TLS are ordinary ones (MSH-058)."""
+    seen = []
+    with socket.create_server((HERE, 0)) as trap:
+        import threading
+
+        def listen():
+            line, _ = trap.accept()
+            with line:
+                seen.append(line.recv(65_536))
+        thread = threading.Thread(target=listen)
+        thread.start()
+        port, server.port = server.port, trap.getsockname()[1]
+        with pytest.raises(Unreachable):
+            carry(server, "find", {"a": "wwap"})
+        server.port = port
+        thread.join(5)
+    hello = seen[0].lower()
+    assert hello and all(word not in hello for word in (b"wwap", b"wwaa", b"mesh")) and b"http/1.1" in hello
+    der = ssl.get_server_certificate((HERE, server.port))
+    from cryptography import x509
+    shown = x509.load_pem_x509_certificate(der.encode())
+    assert all(word not in repr((shown.subject, shown.issuer, list(shown.extensions))).lower()
+               for word in ("wwap", "wwaa", "mesh"))
+
+
+def test_the_group_is_read_from_the_hello_of_the_server():
+    extensions = bytes.fromhex("002b00020304") + bytes.fromhex("0033000411ec0000")
+    hello = bytes(4) + b"\x03\x03" + bytes(32) + b"\x00" + b"\x13\x01" + b"\x00" + \
+        len(extensions).to_bytes(2, "big") + extensions
+    assert _group_in(hello) == "X25519MLKEM768"
+    assert _group_in(hello.replace(b"\x11\xec", b"\x00\x1d")) == "x25519"
+    assert _group_in(hello.replace(b"\x11\xec", b"\x7f\x01")) == "group 32513"

@@ -1,0 +1,494 @@
+"""The one timer of a node and its tasks (MSH-035 to MSH-038)."""
+import asyncio
+import logging
+from collections import OrderedDict
+from collections.abc import Callable, Coroutine, Mapping
+from datetime import datetime, timedelta
+from typing import Any
+
+from ..standard.encoding import digest, format_time, parse_time
+from ..standard.mesh import publishing, rules, upkeep
+from ..standard.mesh.contacts import Contact
+from ..standard.mesh.lookup import Named
+from ..standard.mesh.names import Region, key_of
+from ..standard.mesh.upkeep import CANDIDATE, CHECK, COPY, EXPLORE, HAND_OVER, PUBLISH
+from ..standard.records import Record
+from .asking import NO_EVIDENCE, Purse, purse
+from .base import Base, question
+from .joining import Choice
+from .keeping import Keeping
+from .looking import Looking, Sought
+from .meeting import Answer, Meeting
+from .memory import COPIED
+from .owning import Owning
+
+__all__ = ["Working"]
+
+_log = logging.getLogger("wwaa.mesh")
+
+_COPY_ORDER = (("wwap.identity", "wwap.revocation"), ("wwap.node",), ())
+"""Revocations and identities come first, then node records, then the rest (MSH-037)."""
+_REMEMBERED = 16_384
+_TIDY = timedelta(hours=1)
+
+
+class _Task:
+    """One of the tasks. What does not fit into one action goes on at the next turn (MSH-036)."""
+
+    def __init__(self, run: Callable[[], Coroutine[Any, Any, None]]):
+        self._run = run
+        self._purse = Purse()
+        self._job: asyncio.Task[None] | None = None
+
+    @property
+    def unfinished(self) -> bool:
+        return self._job is not None
+
+    async def turn(self, most: int) -> int:
+        """Work until the job is done or may move no more bytes. Returns the bytes that it moved."""
+        self._purse.fill(most)
+        if self._job is None:
+            before = purse.set(self._purse)
+            self._job = asyncio.ensure_future(self._run())
+            purse.reset(before)
+        job, used_up = self._job, asyncio.ensure_future(self._purse.used_up())
+        try:
+            await asyncio.wait({job, used_up}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            await self.stop()
+            raise
+        finally:
+            used_up.cancel()
+        if job.done() and self._job is job:  # another turn or a stop can have taken it away meanwhile
+            self._job = None
+            if not job.cancelled() and job.exception() is not None:
+                # A mistake in one task must not end the others. The next turn begins anew.
+                _log.error("A task of the mesh made a mistake", exc_info=job.exception())
+        return self._purse.moved
+
+    async def stop(self) -> None:
+        job, self._job = self._job, None
+        if job is not None:
+            job.cancel()
+            await asyncio.wait({job})
+
+
+class Working:
+    """All background work of a node: one action, a wait, and the next action."""
+
+    def __init__(self, base: Base, meeting: Meeting, looking: Looking, keeping: Keeping, owning: Owning, *,
+                 capacity_bits: float | None = None):
+        self.base, self.meeting, self.looking = base, meeting, looking
+        self.keeping, self.owning, self.coverage = keeping, owning, keeping.coverage
+        self.capacity_bits = capacity_bits
+        self.timer = upkeep.Timer(base.now(), map(parse_time, base.state("hurried", [])))
+        self.moved = 0
+        """Bytes of all actions since the start."""
+        self.actions: list[tuple[int, float]] | None = None
+        """The task and the end of each action by the clock that runs forward, when somebody wants to see them."""
+        self.before_action: Callable[[], Any] = lambda: None
+        self.set_region: Callable[[Region], Coroutine[Any, Any, None]] | None = None
+        self.hand_over: Callable[[], Coroutine[Any, Any, None]] | None = None
+        self.parcels_wait: Callable[[], bool] = lambda: False
+        self.renew: Callable[[], Coroutine[Any, Any, None]] = owning.renew
+        self.first_region_pending: Callable[[], bool] = lambda: False
+        self._offered_first = False
+        self._wake = asyncio.Event()
+        self._changed = False
+        self._copied: dict[str, Record] = dict(base.memory.read(COPIED))
+        self._refused: OrderedDict[str, datetime] = OrderedDict()
+        self._kept_at: OrderedDict[str, set[str]] = OrderedDict()
+        self._knows_me: OrderedDict[str, frozenset[str]] = OrderedDict()
+        self._check_next = 0
+        self._low: dict[Region, int] = {}
+        self._tidied = base.now()
+        self._had_contact = len(meeting.contacts) > 0
+        self._tasks = {PUBLISH: _Task(self._publish), COPY: _Task(self._copy), CHECK: _Task(self._check),
+                       HAND_OVER: _Task(self._hand_over), EXPLORE: _Task(self._explore),
+                       CANDIDATE: _Task(self._candidate)}
+        meeting.met.append(self._wake.set)
+        owning.changed.append(self._go_on)
+
+    # The timer, MSH-036
+
+    async def run(self, first_wait: float) -> None:
+        """Work until the task is cancelled. `first_wait` are the seconds before the first action."""
+        await self._pause(first_wait)
+        while True:
+            if self.meeting.alone:
+                # The first node of a network, or one without a card, does nothing.
+                while self.meeting.alone:
+                    self._wake.clear()
+                    await self._wake.wait()
+                await self._pause(self._draw(rules.NEW_NODE_WAIT))
+            wait = await self.act()
+            while await self._pause(wait):
+                # A record changed. That starts one action at once.
+                wait = await self._turn(PUBLISH, changed=True)
+
+    def _go_on(self) -> None:
+        self._changed = True
+        self._wake.set()
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait. Returns true when a record changed that has to go out at once."""
+        end = self.base.forward() + seconds
+        while (left := end - self.base.forward()) > 0:
+            self._wake.clear()
+            if len(self.meeting.contacts):
+                if self._changed:
+                    return True
+                if not self._had_contact:
+                    # The first contact is there, and the first action of a new node follows soon.
+                    self._had_contact = True
+                    end = min(end, self.base.forward() + self._draw(rules.NEW_NODE_WAIT))
+                    continue
+            try:
+                await asyncio.wait_for(self._wake.wait(), left)
+            except asyncio.TimeoutError:
+                return False
+        return False
+
+    async def act(self) -> float:
+        """One action. Returns the seconds until the next one."""
+        meeting, now = self.meeting, self.base.now()
+        self.before_action()
+        self._had_contact = self._had_contact or len(meeting.contacts) > 0
+        copies = self.owning.keys.fewest_copies if len(meeting.contacts) else None
+        task = self.timer.next(self._work(), meeting.live(), now, copies, met=self._had_contact)
+        self.base.set_state("hurried", [format_time(at) for at in self.timer.hurried])
+        self.base.flush()
+        if now - self._tidied >= _TIDY:
+            self._tidy(now)
+        await self.renew()
+        return await self._turn(task)
+
+    async def _turn(self, task: int | None, changed: bool = False) -> float:
+        live, moved = self.meeting.live(), 0
+        if changed and self._tasks[PUBLISH].unfinished:
+            await self._tasks[PUBLISH].stop()
+        if task is not None:
+            moved = await self._tasks[task].turn(upkeep.most_bytes(live))
+        self.moved += moved
+        self._remember()
+        if self.actions is not None and task is not None:
+            self.actions.append((task, self.base.forward()))
+        return self._draw(self.timer.wait(moved, self.meeting.live(), self.owning.keys.fewest_copies,
+                                          self.capacity_bits))
+
+    def _draw(self, wait: tuple[float, float]) -> float:
+        return self.base.draw.uniform(*wait)
+
+    def _work(self) -> set[int]:
+        """The tasks that have something to do."""
+        meeting, there = self.meeting, set()
+        if len(meeting.contacts):
+            if len(self.owning.keys):
+                there.add(PUBLISH)
+            if self._sources_of_copies():
+                there.add(COPY)
+            if self.coverage.own is not None and self.coverage.own.bits:
+                there.add(CHECK)
+            if self.parcels_wait():
+                there.add(HAND_OVER)
+        if not meeting.alone:
+            there.add(EXPLORE)
+        return there
+
+    def _remember(self) -> None:
+        self.meeting.remember()
+        self.keeping.remember()
+        held_back = [str(region) for region in self.coverage.held_back]
+        self.base.set_state("held_back", held_back)
+        self.base.flush()
+
+    def _tidy(self, now: datetime) -> None:
+        self._tidied = now
+        self.keeping.tidy()
+        self.meeting.contacts.forget_former(now)
+        self.meeting.forget_people()
+        self._refused = OrderedDict((name, at) for name, at in self._refused.items() if now - at < timedelta(days=1))
+        for node in [node for node in self._copied if self.meeting.contacts.get(node) is None]:
+            del self._copied[node]
+            self.base.keep(COPIED, node, None)
+
+    def forget_positions(self) -> None:
+        """Another address must not go on where this one stopped, because that would connect the two (MSH-058)."""
+        for node in self._copied:
+            self.base.keep(COPIED, node, None)
+        self._copied.clear()
+
+    async def stop(self) -> None:
+        for task in self._tasks.values():
+            await task.stop()
+        self._remember()
+
+    # Publishing and reading back, MSH-035
+
+    async def _publish(self) -> None:
+        keys, new = self.owning.keys, self.timer.new
+        # What changed goes first, also when another key has fewer copies.
+        key = self._key_of_the_choice() or keys.next(new and not self._changed)
+        self._changed = False
+        if key is not None:
+            await self.publish_key(key, new)
+
+    def _key_of_the_choice(self) -> publishing.OwnKey | None:
+        """The own `id` key while a new node has not chosen its region: its lookup comes first (MSH-038)."""
+        if not self.first_region_pending() or self.owning.node_record is None:
+            return None
+        return publishing.OwnKey(self.owning.node_slot, "id", self.base.me)
+
+    async def publish_key(self, key: publishing.OwnKey, new: bool = False) -> None:
+        """Look up one key of an own record, and offer the record to those who should have it."""
+        record, keys, me = self.owning.get(key.slot), self.owning.keys, self.base.me
+        own_id = key.slot == self.owning.node_slot and (key.kind, key.value) == ("id", me)
+        choosing = own_id and self.first_region_pending()
+        if record is None:
+            return
+        name, revision = digest(record), int(record.get("revision", "0"))
+        shown: list[Named] = []
+        offered_before: list[Named] = []
+        strange: list[tuple[Named, str]] = []
+        if new and not self._offered_first:
+            self._offered_first = True
+            for contact in self.meeting.contacts.live(self.base.now()):
+                named = self.meeting.named(contact)
+                if (named.region is None or named.region.contains(key.region)) \
+                        and await self._offer(named, key, record):
+                    offered_before.append(named)
+
+        def heard(named: Named, answer: Answer) -> None:
+            if name in answer.names:
+                shown.append(named)
+            if own_id:
+                strange.extend((named, other) for other in answer.names if self.owning.is_strange(other))
+
+        sought = Sought(key_of(key.kind, key.value), types=(record["type"],), name=name, revision=revision)
+        lookup = await self.looking.look_up(sought, heard)
+        for holder, other in strange:
+            # Somebody shows an own record that this node does not know. It can be a newer one (MSH-064).
+            found = await self.looking.record(holder, other)
+            if found is not None:
+                self.keeping.take(found)
+        current = self.owning.get(key.slot)
+        if current is not record:
+            if not (choosing and not self.first_region_pending() and current is not None):
+                return
+            record = current
+            name, revision = digest(record), int(record.get("revision", "0"))
+            shown, offered_before = [], []
+        keys.shown(key, [named.node for named in shown])
+        for named in offered_before:
+            keys.kept(key, named.node)
+        for named in shown:
+            self._note_kept(named.node, name)
+            covering = named.region is not None and named.region.contains(key.region)
+            if key.slot == self.owning.node_slot and covering:
+                self.owning.returned(named.node)
+        if new or keys.changed(key):
+            work = publishing.Publication([named for named, _ in lookup.answers], key.region, lookup.reference,
+                                          [*shown, *offered_before])
+            while (choice := work.take()) is not None:
+                if await self._offer(choice, key, record):
+                    work.kept(choice)
+        else:
+            for choice in publishing.offer_again(lookup.answers, revision, key.region, lookup.reference):
+                await self._offer(choice, key, record)
+        if self.owning.get(key.slot) is record:
+            keys.done(key)
+
+    async def _offer(self, named: Named, key: publishing.OwnKey, record: Record) -> bool:
+        """Offer a record, and with it the other own ones that this node may list."""
+        kept = self._kept_at.get(named.node, set())
+        others = [item for item in self.owning.records if digest(item) not in kept]
+        batch = [dict(item) for item in publishing.offer_with(record, others, named.region)]
+        results = await self._put(named, batch)
+        if results is None or self.owning.get(key.slot) is not record:
+            return False
+        for item, result in zip(batch, results):
+            if result["status"] != "refused":
+                self._note_kept(named.node, result["name"])
+                slot = publishing.slot_of(item) or (item["type"], digest(item))
+                self.owning.keys.kept_too(slot, named)
+            elif result["known"] is not None and self.owning.is_strange(result["known"]):
+                found = await self.looking.record(named, result["known"])
+                if found is not None:
+                    self.keeping.take(found)
+        taken = results[0]["status"] != "refused"
+        if taken:
+            self.owning.keys.kept(key, named.node)
+        return taken
+
+    async def _put(self, named: Named, batch: list[Record]) -> list[Mapping[str, Any]] | None:
+        """Send own records, with the own evidence when this node has not taken it from here before."""
+        own = self.base.evidence.of([self.base.me])
+        seen = frozenset(self.base.evidence.sizes(self.base.me))
+        without = self._knows_me.get(named.node) == seen
+        for evidence in ((NO_EVIDENCE, own.body()) if without else (own.body(),)):
+            reply = await self.looking.put(named, {"evidence": evidence, "records": batch, "objects": [],
+                                                   "receipt": False})
+            if reply is None:
+                return None
+            results: list[Mapping[str, Any]] = reply["results"]
+            if any(result["code"] in ("EVIDENCE_MISSING", "NOT_AUTHORIZED", "SIGNATURE_INVALID")
+                   for result in results):
+                continue
+            self._remembered(self._knows_me, named.node, seen)
+            return results
+        return results
+
+    def _note_kept(self, node: str, name: str) -> None:
+        names = self._kept_at.get(node, set())
+        if len(names) < _REMEMBERED:
+            names.add(name)
+        self._remembered(self._kept_at, node, names)
+
+    @staticmethod
+    def _remembered(table: OrderedDict[str, Any], node: str, value: Any) -> None:
+        table[node] = value
+        table.move_to_end(node)
+        while len(table) > _REMEMBERED // 8:
+            table.popitem(last=False)
+
+    # Copying, MSH-037
+
+    def _sources_of_copies(self) -> list[Contact]:
+        own = self.coverage.own
+        if own is None:
+            return []
+        return [contact for contact in self.meeting.contacts
+                if contact.region is not None and (contact.region.contains(own) or own.contains(contact.region))]
+
+    async def _copy(self) -> None:
+        """Copy from the node of the own region that was asked the longest time ago what is new since then."""
+        own, there = self.coverage.own, self._sources_of_copies()
+        if own is None or not there:
+            return
+        live = [contact for contact in there if contact.live(self.base.now())] or there
+        contact = min(live, key=lambda item: self._copied.get(item.node, {}).get("at", ""))
+        state = self._copied.get(contact.node)
+        if state is None or state["region"] != str(own):
+            state = {"region": str(own), "after": [None] * len(_COPY_ORDER), "at": ""}
+        state["at"] = format_time(self.base.now())
+        self._copied[contact.node] = state
+        self.base.keep(COPIED, contact.node, state)
+        named, covered = self.meeting.named(contact), True
+        for number, types in enumerate(_COPY_ORDER):
+            if not await self._copy_part(named, own, types, state, number):
+                covered = False
+        if covered and self.coverage.own == own:
+            self.coverage.copied(own, contact.node, covers=True, more=False, at=self.base.now())
+
+    async def _copy_part(self, named: Named, own: Region, types: tuple[str, ...], state: Record, number: int) -> bool:
+        """Returns whether everything was copied from a node that answers for the whole region."""
+        covered = True
+        while True:
+            after = state["after"][number]
+            # First the names alone. Of what this node has already, nothing is sent again.
+            answer = await self.looking.ask(named, question(self.base, own, types, after=after))
+            if answer is None:
+                return False
+            items = [item for item in answer.found["items"] if self._is_missing(item)]
+            if len(items) * 4 <= len(answer.found["items"]):
+                for item in items:
+                    self._take(await self.looking.record(named, item["name"]), item["name"])
+            elif not await self._copy_page(named, own, types, after, answer.found["items"]):
+                return False
+            state["after"][number] = answer.found["next"]
+            self.base.keep(COPIED, named.node, state)
+            covered = covered and answer.found["covers"]
+            if not answer.found["more"]:
+                return covered
+
+    async def _copy_page(self, named: Named, own: Region, types: tuple[str, ...], after: str | None,
+                         items: list[Mapping[str, Any]]) -> bool:
+        """The records of one page of names, as many at a time as an action may move."""
+        left = len(items)
+        while left > 0:
+            count = purse.get()
+            room = max(rules.ACTION_BYTES_FEW_CONTACTS // 2, 0 if count is None else count.left // 2)
+            fitting, size = 0, 0
+            for item in items[len(items) - left:]:
+                size += int(item["size"])
+                if fitting and size > room:
+                    break
+                fitting += 1
+            asked = question(self.base, own, types, after=after, limit=fitting,
+                             room=room if fitting > 1 else rules.MAX_PUT_BYTES)
+            answer = await self.looking.ask(named, asked)
+            if answer is None or not answer.found["items"]:
+                return answer is not None
+            for record in sorted(answer.records, key=upkeep.copy_first):
+                self._take(record, digest(record))
+            for item in answer.found["items"][answer.shown:]:
+                if self._is_missing(item):
+                    self._take(await self.looking.record(named, item["name"]), item["name"])
+            left -= len(answer.found["items"])
+            after = answer.found["next"]
+        return True
+
+    def _is_missing(self, item: Mapping[str, Any]) -> bool:
+        return item["name"] not in self.keeping.holder and item["name"] not in self._refused
+
+    def _take(self, record: Record | None, name: str) -> None:
+        if record is None or self.keeping.take(record).status == "refused":
+            # Not asked again today, whoever else offers it.
+            self._refused[name] = self.base.now()
+            while len(self._refused) > _REMEMBERED:
+                self._refused.popitem(last=False)
+
+    # Healing, MSH-038
+
+    async def _check(self) -> None:
+        """Check one neighbour region. The nearer ones come first, and then all others."""
+        own, base, meeting = self.coverage.own, self.base, self.meeting
+        if own is None or own.bits == 0:
+            return
+        i = own.bits - 1 - self._check_next % own.bits
+        self._check_next += 1
+        there = own.neighbour(i)
+        asked = question(base, there, ("wwap.node",), limit=1)
+        for contact in upkeep.whom_to_ask(own, i, list(meeting.contacts)):
+            await self.looking.ask(meeting.named(contact), asked)
+        for candidate in meeting.candidates.inside(there)[:rules.CHECK_ASKS]:
+            if meeting.may_try(candidate.node, candidate.at):
+                await meeting.meet(Choice(candidate.node, candidate.at, candidate.sources))
+        left = sum(meeting.may_try(item.node, item.at) for item in meeting.candidates.inside(there))
+        stored, room = self.keeping.holder.region_bytes(own), self.keeping.room
+        result = upkeep.check_neighbour(own, i, meeting.contacts, left, self._low.get(there, 0), stored, room)
+        self._low = {region: low for region, low in self._low.items() if region != there} | {there: result.low}
+        if self.set_region is None or self.coverage.own != own:
+            return
+        narrower = upkeep.narrow(own, meeting.contacts, stored, room)
+        if narrower != own:
+            await self.set_region(narrower)
+        elif result.region != own:
+            self._low.clear()
+            await self.set_region(result.region)
+
+    # New contacts, MSH-025, MSH-028
+
+    async def _explore(self) -> None:
+        """Ask one contact at random for `near`, and try one candidate."""
+        base, meeting = self.base, self.meeting
+        there = [contact for contact in meeting.contacts if not meeting.patience.waits(contact.node, base.now())]
+        if there:
+            await self.looking.ask(meeting.named(base.draw.choice(there)), question(base, None))
+        choice = meeting.next_candidate(former_first=self.timer.tries_former_contact())
+        if choice is not None:
+            await meeting.meet(choice)
+
+    async def _candidate(self) -> None:
+        """Try somebody new. A new node that has nobody to try publishes in this turn."""
+        choice = self.meeting.next_candidate(contacts_first=True)
+        if choice is not None:
+            await self.meeting.meet(choice)
+        elif self.timer.new and len(self.meeting.contacts):
+            key = self._key_of_the_choice() or self.owning.keys.next(True)
+            if key is not None:
+                await self.publish_key(key, True)
+
+    async def _hand_over(self) -> None:
+        if self.hand_over is not None:
+            await self.hand_over()

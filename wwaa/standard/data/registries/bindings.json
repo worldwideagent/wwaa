@@ -1,0 +1,11 @@
+{
+  "registry": "bindings",
+  "description": "Ways to carry records.",
+  "document": "WWAP-CORE",
+  "revision": 1,
+  "entries": [
+    {"name": "https", "reference": "core.md 9.1", "status": "active"},
+    {"name": "frame-websocket", "reference": "core.md 9.2. Path /_wwap, subprotocol wwap.v5.3 or wwap.v5.6.2. The names are not registered with IANA", "status": "active"},
+    {"name": "frame-stream", "reference": "core.md 9.2. TCP port 9754 unless the locator names another", "status": "active"}
+  ]
+}
