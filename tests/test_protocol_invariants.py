@@ -329,6 +329,169 @@ def test_worker_legacy_shortfall_keeps_confirmed_capture(signer):
     assert state["holds"] == holds and state["budget"] == 10
 
 
+def test_worker_keeps_a_provider_contradiction_at_full_amount():
+    root = Mandate("owner", "agent", {"PAY"}, {"p"}, {"private"}, 10, 100)
+    intent = Intent("a", "PAY", "p", 8, "terms", "bytes")
+    broker = Broker(root)
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    assert broker.reserve(intent, root, 1) == "ALLOW"
+    lease.record("a", 0, broker.snapshot(), {}, [])
+    base = {k: broker.snapshot()["a"][k] for k in ("intent_cid", "provider")}
+
+    def answer(outcome):
+        evidence = {"operation_id": "a", "outcome": outcome, **base}
+        broker.reconcile("a", evidence, b"sig", lambda *_: True)
+        lease.record("a", 0, broker.snapshot(), {}, [outcome])
+
+    answer("rejected")
+    answer("confirmed")
+    assert broker.status("a") == "review" and broker.remaining == 2
+    ops = broker.snapshot()
+    assert lease._state["operations"] == ops
+    new = {"provider": "p", "intent_cid": "second", "status": "reserved", "amount": 3}
+    with pytest.raises(ValueError, match="aggregate budget"):
+        lease.record("a", 0, {**ops, "b": new}, {}, [])
+    lease.record("a", 0, {**ops, "b": dict(new, amount=2)}, {}, [])
+    for status in ("reserved", "unknown", "captured", "released"):
+        with pytest.raises(ValueError, match="prior operation"):
+            lease.record("a", 0, {"a": dict(ops["a"], status=status), "b": dict(new, amount=2)}, {}, [])
+
+
+def test_worker_records_a_contradiction_over_budget_but_no_new_work():
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "reserved", "amount": 8}
+    b = dict(a, intent_cid="second", amount=5)
+    c = dict(a, intent_cid="third", amount=1)
+    lease.record("a", 0, {"A": a}, {"A": 8}, [])
+    lease.record("a", 0, {"A": dict(a, status="released")}, {}, [])
+    lease.record("a", 0, {"A": dict(a, status="released"), "B": b}, {"B": 5}, [])
+    review = {"A": dict(a, status="review"), "B": b}
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.record("a", 0, {**review, "C": c}, {"B": 5}, [])
+    with pytest.raises(ValueError, match="prior obligation"):
+        lease.record("a", 0, review, {}, [])
+    lease.record("a", 0, review, {"B": 5}, ["contradiction"])
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.record("a", 0, {**review, "C": c}, {"B": 5}, [])
+    # The other operation can still finish.
+    done = {**review, "B": dict(b, status="released")}
+    lease.record("a", 0, done, {}, [])
+    lease.record("a", 0, {**done, "C": c}, {}, [])
+
+
+@pytest.mark.parametrize(
+    "first, hold, held",
+    [
+        ("reserved", 8, 8),
+        ("reserved", 0, 8),
+        ("unknown", 3, 8),
+        ("captured", 8, 16),
+        ("released", 8, 16),
+    ],
+)
+def test_worker_contradiction_never_counts_less_than_before(first, hold, held):
+    """A hold that survived a final answer is an obligation of its own."""
+    lease = WorkerLease("job", "a", {"v": 1}, budget=20, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "reserved", "amount": 8}
+    b = {"provider": "p", "intent_cid": "second", "status": "reserved", "amount": 20 - held}
+    holds = {"A": hold}
+    lease.record("a", 0, {"A": a}, holds, [])
+    lease.record("a", 0, {"A": dict(a, status=first)}, holds, [])
+    review = {"A": dict(a, status="review")}
+    lease.record("a", 0, review, holds, [])
+    with pytest.raises(ValueError, match="aggregate budget"):
+        lease.record("a", 0, {**review, "B": dict(b, amount=b["amount"] + 1)}, holds, [])
+    lease.record("a", 0, {**review, "B": b}, holds, [])
+
+
+def test_worker_over_budget_can_go_on_with_old_work_only():
+    """A hold that outlived the release counts beside the contradicted amount."""
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "reserved", "amount": 8}
+    lease.record("a", 0, {"A": a}, {"A": 8}, [])
+    lease.record("a", 0, {"A": dict(a, status="released")}, {"A": 8}, [])
+    review = {"A": dict(a, status="review")}
+    lease.record("a", 0, review, {"A": 8}, ["contradiction"])
+    lease.record("a", 0, review, {"A": 8}, ["nothing new"])
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.record("a", 0, review, {"A": 8, "new": 1}, [])
+    assert lease._state["receipts"] == ["contradiction", "nothing new"]
+
+
+def test_worker_contradiction_does_not_excuse_another_excess():
+    lease = WorkerLease("job", "a", {"v": 1}, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "released", "amount": 8}
+    b = {"provider": "p", "intent_cid": "second", "status": "reserved", "amount": 6}
+    lease.record("a", 0, {"A": a, "B": b}, {"B": 6}, [])
+    review = dict(a, status="review")
+    # B's own hold has to shrink with its capture, contradiction or not.
+    with pytest.raises(ValueError, match="aggregate budget"):
+        lease.record("a", 0, {"A": review, "B": dict(b, status="captured")}, {"B": 6}, [])
+    lease.record("a", 0, {"A": review, "B": dict(b, status="captured")}, {}, [])
+
+
+def test_worker_over_budget_cannot_hand_over(signer):
+    terms = {"v": 1}
+    lease = WorkerLease("job", "a", terms, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "released", "amount": 8}
+    lease.record("a", 0, {"A": dict(a, status="reserved")}, {"A": 8}, [])
+    lease.record("a", 0, {"A": a}, {"A": 8}, [])
+    lease.record("a", 0, {"A": dict(a, status="review")}, {"A": 8}, [])
+    with pytest.raises(ValueError, match="shortfall"):
+        lease.migrate(
+            lease.export("a", 0, "b", signer), "b", signer.public_keys()["128f"],
+            supported_terms_cid=digest("WWAA-TERMS-v5.3", terms),
+        )
+
+
+def test_worker_moves_with_an_open_contradiction(signer):
+    terms = {"v": 1}
+    lease = WorkerLease("job", "a", terms, budget=10, grants=["x"], recovery_ref="r")
+    a = {"provider": "p", "intent_cid": "first", "status": "released", "amount": 8}
+    lease.record("a", 0, {"A": a}, {}, [])
+    lease.record("a", 0, {"A": dict(a, status="review")}, {}, [])
+    state = lease.migrate(
+        lease.export("a", 0, "b", signer), "b", signer.public_keys()["128f"],
+        supported_terms_cid=digest("WWAA-TERMS-v5.3", terms),
+    )
+    assert state["operations"]["A"]["status"] == "review"
+    with pytest.raises(PermissionError):
+        lease.record("a", 0, state["operations"], {}, [])
+    new = {"provider": "p", "intent_cid": "second", "status": "reserved", "amount": 3}
+    with pytest.raises(ValueError, match="aggregate budget"):
+        lease.record("b", 1, {**state["operations"], "B": new}, {}, [])
+
+
+def test_rights_refusal_does_not_depend_on_the_order_of_dependencies():
+    from itertools import permutations
+
+    leaf = {"rights": ["read"], "complete": True, "fresh": True, "dependencies": []}
+    grants = {
+        "ok": leaf,
+        "malformed": {**leaf, "dependencies": "x"},
+        "loop": {**leaf, "dependencies": ["root"]},
+        "old": {**leaf, "fresh": False},
+        "revoked": {**leaf, "revoked": True},
+    }
+    unclear = ("ok", "malformed", "loop", "old", "absent")
+    for names, expected in ((unclear, "INDETERMINATE"), ((*unclear, "revoked"), "DENY")):
+        for order in permutations(names):
+            graph = {"root": {**leaf, "dependencies": list(order)}, **grants}
+            assert check_rights("root", graph, ["read"]) == expected, order
+    # A nameless entry hides nothing beside it.
+    for order in ([None, "revoked"], ["revoked", None], ["", "revoked"]):
+        graph = {"root": {**leaf, "dependencies": order}, **grants}
+        assert check_rights("root", graph, ["read"]) == "DENY"
+    graph = {"root": {**leaf, "dependencies": ["ok", None]}, **grants}
+    assert check_rights("root", graph, ["read"]) == "INDETERMINATE"
+    # The limits stay safe: too many nodes or edges never authorize.
+    many = {str(i): leaf for i in range(5)}
+    many["root"] = {**leaf, "dependencies": list("01234")}
+    assert check_rights("root", many, ["read"], max_nodes=6) == "ALLOW"
+    assert check_rights("root", many, ["read"], max_nodes=5) == "INDETERMINATE"
+    assert check_rights("root", many, ["read"], max_edges=4) == "INDETERMINATE"
+
+
 def test_rights_bound_allows_shared_node_but_denies_malformed_status():
     leaf = {"rights": ["read"], "complete": True, "fresh": True, "dependencies": []}
     grants = {"root": {**leaf, "dependencies": ["a", "a"]}, "a": leaf}

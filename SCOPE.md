@@ -2,7 +2,7 @@
 
 Run `wwaa-client scope` to see the whole map or `wwaa-client scope --chapter 40` to inspect one boundary. Both commands return JSON offline. A missing test reference means this map makes no direct test claim.
 
-The SDK version is independent of the [v5.6 protocol baseline](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6). The packaged reading guide remains pinned to that edition. The framed transport retains WWAP/5.3, worker handoff retains its v5.3 profile and commerce retains WWAP-COMMERCE-CLOSE/1.0. The proposed CORE-101 and CLS-T17 work adds local checks. It grants no new wire authority or qualification to an earlier installation.
+The SDK version is independent of the [v5.6 protocol baseline](https://github.com/worldwideagent/wwaa-spec/tree/af4baeabf8513842edb4bbfb9ea3acb21a863a7b/docs/v5.6). The packaged reading guide remains pinned to that edition. The framed transport retains WWAP/5.3 frames while WebSocket negotiation prefers `wwap.v5.6.2` with `wwap.v5.3` fallback. Worker handoff retains its v5.3 profile and commerce retains WWAP-COMMERCE-CLOSE/1.0. The proposed CORE-101, CLS-T17 and CORE-102 work adds local checks. It grants no new wire authority or qualification to an earlier installation.
 
 ## Read the map
 
@@ -71,7 +71,7 @@ Chapters 7, 11, 17, 20, 35 and 40 also have a [local service discovery exercise]
 
 Trace the last system able to act. Bind its issuer, operation, scope, time window and replay protection to the decision. If it can still act independently, retain exposure and offer status or supervised reconciliation. Keep unrelated safe work available within its own budget. A matching code path or a link to a test file only identifies where to start the review.
 
-See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and [the public conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
+See [commerce deployment assumptions](COMMERCE.md), [SPINE projection recovery](SPINE.md) and the [historical v5.6.1 conformance draft](https://github.com/worldwideagent/wwaa-spec/pull/1). The protocol also contains appendices, shared contracts and reconciliation decisions. This chapter map is an SDK index. The specification repository owns the clause and interaction inventories.
 
 ## Checkpoint a worker after a lost reply
 
@@ -81,7 +81,11 @@ local writer. The lease stores a checkpoint. It has no provider keys and cannot
 authenticate a caller's status string. Never expose it as a peer endpoint.
 
 A reservation can become unknown. Either pending state can become captured or
-released once. Keep every other field identical. For a hold that collateralizes
+released once. If the provider later signs the opposite answer, the broker
+reports `review`. The lease records it from any state, keeps it for good and
+counts the full amount again. It records this even over budget and then admits
+no new work and no handover until the exposure fits. If it never fits, settle the
+case with the parties and start a new lease on the agreed terms. Keep every other field identical. For a hold that collateralizes
 one operation, use that operation ID as its key from the start. Reduce it in
 the **same checkpoint** as the verified decision, by at most the original
 amount. Omit a fully discharged hold or set it to zero. Carry, differently

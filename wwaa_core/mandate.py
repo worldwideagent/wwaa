@@ -76,7 +76,11 @@ def check_rights(
     max_nodes: int = 128,
     max_edges: int = 512,
 ) -> str:
-    """Check the root and every dependency. Incomplete graphs never authorize."""
+    """Check the root and every dependency. Incomplete graphs never authorize.
+
+    Within the limits the order of the dependencies does not matter: a known
+    refusal wins over a missing or malformed part (TS-02).
+    """
     visited, stack = set(), set()
     pending, remaining = [(root, False)], max_edges
     required = frozenset(required)
@@ -89,7 +93,10 @@ def check_rights(
             continue
         if node in visited:
             continue
-        if node in stack or len(visited) + len(stack) >= max_nodes:
+        if node in stack:
+            incomplete = True
+            continue
+        if len(visited) + len(stack) >= max_nodes:
             return "INDETERMINATE"
         grant = graph.get(node)
         if not isinstance(grant, dict):
@@ -111,14 +118,15 @@ def check_rights(
         if grant.get("complete") is not True or grant.get("fresh") is not True:
             incomplete = True
         edges = grant.get("dependencies")
-        if (
-            not isinstance(edges, (list, tuple))
-            or len(edges) > remaining
-            or any(type(dep) is not str or not dep for dep in edges)
-        ):
-            return "INDETERMINATE"
+        if not isinstance(edges, (list, tuple)) or len(edges) > remaining:
+            # Do not follow it. What is already known can still refuse.
+            incomplete = True
+            continue
         remaining -= len(edges)
+        named = [dep for dep in edges if type(dep) is str and dep]
+        if len(named) < len(edges):
+            incomplete = True
         stack.add(node)
         pending.append((node, True))
-        pending.extend((dep, False) for dep in edges)
+        pending.extend((dep, False) for dep in named)
     return "INDETERMINATE" if incomplete else "ALLOW"

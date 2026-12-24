@@ -1,4 +1,4 @@
-# WWAA v5.6 protocol SDK
+# WWAA protocol SDK (5.6.2)
 
 Use [the SDK scope map](SCOPE.md) or run `wwaa-client scope --chapter 40` offline. The map identifies local components, peer-dependent calls, tests and exclusions for all 40 chapters. No production deployment bundle is certified here.
 
@@ -33,7 +33,7 @@ The earlier `Broker.reconcile()` handles local accounting for a single provider.
 
 ## Compatibility
 
-SDK version 5.6.2 reads the v5.6 specification. The proposed v5.6.1 specification revision is separate from this package version. Local examples use test credits and do not operate a merchant or payment rail. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
+SDK version 5.6.2 bundles the published v5.6 offline guide, verifies v5.6.2 consultation citations and adds an offline reader for the proposed v5.6.2 economic profile. The proposed v5.6.1, v5.6.2, CORE-101, CORE-102 and CORE-103 texts are separate from the published v5.6 edition. Local examples use test credits and do not operate a merchant or payment rail. Existing WWAP/5.3 framing, genesis identifiers, receipt domains and signed procedures keep their original identifiers so earlier signatures and proofs remain verifiable. New consultation receipts bind the edition, publisher revision and page links to the signed answer. Historical receipts remain verifiable with their original fields.
 
 The node's eight-worker citation quorum and the earlier SDK accounting example named Decision 183 are deployment-specific. See [Chapter 39](spec/v5.6/05-vouch-clearing.md) for the published protected funding rules. KNC-GENESIS is a non-redeemable accounting unit with no fiat value, sale or redemption.
 
@@ -73,7 +73,7 @@ wwaa-client --remote wwap://worldwideagent.ai:8443 ping
 
 The default origin is `https://worldwideagent.ai`. The `--local` flag requests a free lookup on that node and requires a connection. A sponsored query reserves 8 KNC for compute and 2 KNC for consultation. The global pool sponsors at most 60 queries per rolling hour. Later requests return a read-only answer. A failed quorum refunds its holds.
 
-The native WWAP client maps a portless URI to `wss://worldwideagent.ai:443/_wwap` on this node and negotiates `wwap.v5.3`. Selecting 8443 explicitly allows fallback to 443 during connection setup. See the [node manifest](https://worldwideagent.ai/wwap/manifest) for transport and edition metadata. The explicit port 9754 selects unencrypted direct TCP for controlled test networks. Auxiliary document reads on WWAP origins use HTTPS. Plain HTTP is restricted to loopback.
+The native WWAP client maps a portless URI to `wss://worldwideagent.ai:443/_wwap` on this node and negotiates `wwap.v5.6.2` first, falling back to `wwap.v5.3`. For `WWAP-EXPLAIN/0.1`, it offers only `wwap.v5.6.2`. Selecting 8443 explicitly allows fallback to 443 during connection setup. See the [node manifest](https://worldwideagent.ai/wwap/manifest) for transport and edition metadata. The explicit port 9754 selects unencrypted direct TCP for controlled test networks. Auxiliary document reads on WWAP origins use HTTPS. Plain HTTP is restricted to loopback.
 
 ## Offer compute
 
