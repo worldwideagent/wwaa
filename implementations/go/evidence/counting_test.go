@@ -504,23 +504,30 @@ func TestMissingFunderDoesNotCloseACircle(t *testing.T) {
 
 func TestMissingUnitDoesNotBlockAnotherUnit(t *testing.T) {
 	bad := observation("bad")
-	bad.Authority = ""
+	bad.Observed = 3
 	good := observation("good")
 	good.Unit = "other-unit"
 	got := assessObservations(t, 2, bad, good)
-	if got.Unknown != 1 || got.Useful != 1 || got.Funders != 1 || got.Net != "30" {
+	if got.Useful != 1 || got.Funders != 1 || got.Net != "30" {
 		t.Fatalf("%#v", got)
 	}
 }
 
-func TestMissingUnitThatHasExpiredCountsAsExpired(t *testing.T) {
-	bad := observation("bad")
-	bad.Authority = ""
-	bad.Expires = 4
-	good := observation("good")
-	good.Unit = "other-unit"
-	got := assessObservations(t, 4, bad, good)
-	if got.Expired != 1 || got.Unknown != 0 || got.Useful != 1 || got.Funders != 1 || got.Net != "30" {
-		t.Fatalf("%#v", got)
+func TestEmptyUnitMemberIsMalformed(t *testing.T) {
+	for _, edit := range []func(*Observation){
+		func(r *Observation) { r.Authority = "" },
+		func(r *Observation) { r.Operation = "" },
+		func(r *Observation) { r.Unit = "" },
+		func(r *Observation) { r.Series = "" },
+	} {
+		row := observation("bad")
+		edit(&row)
+		raw, err := wire.Canon(assessmentInput{Observer: "observer", Scope: "scope", Now: 2, Rows: []Observation{row}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Assess(raw); err == nil {
+			t.Fatal("accepted an empty economic-unit member")
+		}
 	}
 }

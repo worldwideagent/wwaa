@@ -60,6 +60,7 @@ type Result struct {
 	Status       string  `json:"status"`
 	Alternatives []Path  `json:"alternatives"`
 	Expired      []Path  `json:"expired"`
+	Sponsored    []Path  `json:"sponsored"`
 	Issues       []Issue `json:"issues"`
 }
 
@@ -249,6 +250,9 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 		if e != nil {
 			return Result{}, e
 		}
+		for _, issue := range report.Issues {
+			reject(out.Query, issue)
+		}
 	} else {
 		reject(out.Query, "HISTORY_UNKNOWN")
 	}
@@ -293,12 +297,7 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 			reject(p.Reference, e.Error())
 			return
 		}
-		if category == "EXPIRED" {
-			p.Category = category
-			out.Expired = append(out.Expired, p)
-			return
-		}
-		if category != "OBSERVED" && category != "TRIAL" {
+		if category != "EXPIRED" && category != "OBSERVED" && category != "TRIAL" {
 			reject(p.Reference, "POLICY_UNKNOWN")
 			return
 		}
@@ -307,6 +306,14 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 			return
 		}
 		p.Category = category
+		if category == "EXPIRED" {
+			out.Expired = append(out.Expired, p)
+			return
+		}
+		if p.Sponsored {
+			out.Sponsored = append(out.Sponsored, p)
+			return
+		}
 		out.Alternatives = append(out.Alternatives, p)
 	}
 	finish := func(xs []Choice, rail []wire.Tuple) {
@@ -381,7 +388,8 @@ func (q Request) Search(j *Journal, now uint64, policy Policy) (Result, error) {
 	}
 	slices.SortFunc(out.Alternatives, order)
 	slices.SortFunc(out.Expired, order)
-	if len(out.Alternatives) > 0 {
+	slices.SortFunc(out.Sponsored, order)
+	if len(out.Alternatives) > 0 || len(out.Sponsored) > 0 {
 		out.Status = "ALTERNATIVES"
 	} else {
 		reject(out.Query, "NO_ELIGIBLE_PATH")

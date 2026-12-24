@@ -127,7 +127,8 @@ func do(op string, raw wire.Raw) (any, error) {
 			return nil, wire.Err("SCHEMA")
 		}
 		if op == "directory.export" {
-			return discovery.ExportState(r.Now, r.Steps, r.Trust)
+			state, err := discovery.ExportState(r.Now, r.Steps, r.Trust)
+			return map[string]any{"records": state.Records}, err
 		}
 		if len(r.Query) == 0 {
 			return nil, wire.Err("QUERY")
@@ -175,11 +176,8 @@ func do(op string, raw wire.Raw) (any, error) {
 			return map[string]any{"record": string(signed)}, err
 		}
 	case "offer.verify":
-		r, err := wire.Parse([]byte(in.Record))
+		r, err := wire.Authenticate([]byte(in.Record), in.Trust)
 		if err != nil {
-			return nil, err
-		}
-		if err = in.Trust.Verify(r.Key, r.Message(), r.Signature); err != nil {
 			return nil, err
 		}
 		return body(r), nil

@@ -133,7 +133,7 @@ func TestSignatureRetentionLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := len(journal.Portable()); got != 8 {
+	if got := len(journal.Portable(ring)); got != 8 {
 		t.Fatalf("kept %d signatures, want 8", got)
 	}
 	view := journal.View(ring, 2)
@@ -170,7 +170,7 @@ func TestAcceptedSignatureReplacesRefusedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := journal.heads[o.Key]
-	if len(h.records) != 8 || !h.dropped {
+	if len(h.records) != 8 || h.dropped {
 		t.Fatalf("replacement state: %#v", h)
 	}
 	for _, record := range h.records {
@@ -190,7 +190,7 @@ func TestAcceptedSignatureReplacesRefusedOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := len(restored.Portable()); got != 8 {
+	if got := len(restored.Portable(withoutFirst)); got != 8 {
 		t.Fatalf("restart changed retained signature count to %d", got)
 	}
 	foundReplacement := false
@@ -211,7 +211,7 @@ func TestAcceptedSignatureReplacesRefusedOne(t *testing.T) {
 	}
 }
 
-func TestDroppedSignatureAfterRestartNeedsSourceRead(t *testing.T) {
+func TestDroppedSignatureAfterRestartNeedsAcceptedSignature(t *testing.T) {
 	o := sample()
 	seeds := make([]wire.Seed, 9)
 	records := make([]wire.Raw, 9)
@@ -247,8 +247,12 @@ func TestDroppedSignatureAfterRestartNeedsSourceRead(t *testing.T) {
 		return restored
 	}()
 	after, err := ResolveJournal(&journal, 2, query, ring)
-	if err != nil || after.Complete || len(after.Candidates) != 1 {
-		t.Fatalf("restart hid signature loss: %#v %v", after, err)
+	if err != nil || !after.Complete || len(after.Candidates) != 1 {
+		t.Fatalf("accepted signatures did not clear signature loss: %#v %v", after, err)
+	}
+	after, err = ResolveJournal(&journal, 2, query, keyRing{})
+	if err != nil || after.Complete || len(after.Candidates) != 0 {
+		t.Fatalf("restart hid total signature loss: %#v %v", after, err)
 	}
 	if err := journal.Add(ring, "origin", 3, records[0]); err != nil {
 		t.Fatal(err)
@@ -272,7 +276,7 @@ func TestDroppedSignatureAfterHandoverNeedsSourceRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records := predecessor.Portable()
+	records := predecessor.Portable(ring)
 	stmt := predecessor.Statement()
 	if len(records) != 8 || !stmt.DroppedSignature {
 		t.Fatalf("export: len=%d stmt=%#v", len(records), stmt)
@@ -283,8 +287,12 @@ func TestDroppedSignatureAfterHandoverNeedsSourceRead(t *testing.T) {
 	}
 	query := rawQuery(t, basicQuery("service"))
 	got, err := ResolveJournal(successor, 2, query, ring)
-	if err != nil || got.Complete || len(got.Candidates) != 1 {
-		t.Fatalf("handover with dropped-signature statement stayed complete: %#v %v", got, err)
+	if err != nil || !got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("accepted handover signatures did not clear signature loss: %#v %v", got, err)
+	}
+	lost, err := ResolveJournal(successor, 2, query, keyRing{})
+	if err != nil || lost.Complete || len(lost.Candidates) != 0 {
+		t.Fatalf("handover hid total signature loss: %#v %v", lost, err)
 	}
 	saved, err := successor.Save()
 	if err != nil {
@@ -295,8 +303,12 @@ func TestDroppedSignatureAfterHandoverNeedsSourceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = ResolveJournal(successor, 2, query, ring)
-	if err != nil || got.Complete || len(got.Candidates) != 1 {
-		t.Fatalf("statement was lost on restart: %#v %v", got, err)
+	if err != nil || !got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("accepted statement signatures were lost on restart: %#v %v", got, err)
+	}
+	got, err = ResolveJournal(successor, 2, query, keyRing{})
+	if err != nil || got.Complete || len(got.Candidates) != 0 {
+		t.Fatalf("statement loss was forgotten on restart: %#v %v", got, err)
 	}
 	if err := successor.Add(ring, "origin", 3, mustReviewSign(t, o, seeds[0])); err != nil {
 		t.Fatal(err)
@@ -424,8 +436,16 @@ func TestRefusedKeyAfterRestartNeedsSourceRead(t *testing.T) {
 	}
 	query := rawQuery(t, basicQuery("service"))
 	got, err := ResolveJournal(restored, 2, query, remaining)
-	if err != nil || got.Complete || len(got.Candidates) != 1 {
-		t.Fatalf("refused key was forgotten on restart: %#v %v", got, err)
+	if err != nil || !got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("accepted signature did not clear inferred key loss: %#v %v", got, err)
+	}
+	emptyRestored, err := Restore(saved, keyRing{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutAccepted, err := ResolveJournal(emptyRestored, 2, query, keyRing{})
+	if err != nil || withoutAccepted.Complete || len(withoutAccepted.Candidates) != 0 {
+		t.Fatalf("total key loss stayed complete: %#v %v", withoutAccepted, err)
 	}
 	saved2, err := restored.Save()
 	if err != nil {
@@ -436,8 +456,8 @@ func TestRefusedKeyAfterRestartNeedsSourceRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = ResolveJournal(restored, 2, query, remaining)
-	if err != nil || got.Complete || len(got.Candidates) != 1 {
-		t.Fatalf("refused key was forgotten on second restart: %#v %v", got, err)
+	if err != nil || !got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("accepted signature was forgotten on second restart: %#v %v", got, err)
 	}
 	if err := restored.Add(remaining, "origin", 3, second); err != nil {
 		t.Fatal(err)
@@ -475,7 +495,7 @@ func TestRefusedKeyAfterHandoverIsIncomplete(t *testing.T) {
 		t.Fatalf("predecessor did not report refused key: %#v", stmt)
 	}
 	query := rawQuery(t, basicQuery("service"))
-	successor, err := ImportState(PortableState{Records: restoredPred.Portable()}, keyRing{}, 2, stmt)
+	successor, err := ImportState(PortableState{Records: restoredPred.Portable(keyRing{})}, keyRing{}, 2, stmt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -740,8 +760,8 @@ func TestImportStateUnauthenticRecordMarksKeyIncomplete(t *testing.T) {
 					t.Fatal(err)
 				}
 				got1, err := ResolveJournal(j, 2, q1, active)
-				if err != nil || got1.Complete || len(got1.Candidates) != 1 {
-					t.Fatalf("mixed handover for key stayed complete: %#v %v", got1, err)
+				if err != nil || !got1.Complete || len(got1.Candidates) != 1 {
+					t.Fatalf("accepted handover record did not clear inferred loss: %#v %v", got1, err)
 				}
 				saved, err := j.Save()
 				if err != nil {
@@ -752,8 +772,8 @@ func TestImportStateUnauthenticRecordMarksKeyIncomplete(t *testing.T) {
 					t.Fatal(err)
 				}
 				got1, err = ResolveJournal(restored, 2, q1, active)
-				if err != nil || got1.Complete || len(got1.Candidates) != 1 {
-					t.Fatalf("mixed handover hold was lost on restart: %#v %v", got1, err)
+				if err != nil || !got1.Complete || len(got1.Candidates) != 1 {
+					t.Fatalf("accepted handover record was lost on restart: %#v %v", got1, err)
 				}
 				if err := restored.Add(active, "origin", 3, []byte(k1Active)); err != nil {
 					t.Fatal(err)
@@ -1054,14 +1074,14 @@ func TestRestartPreservesSavedRefusedKeyUntilAuthenticArrival(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Replaying the saved authentic event for k1 must not clear the saved refused-key mark.
+		// An accepted record at the refused sequence is the floor of its own key.
 		restored2, err := Restore(saved2, only2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got1, err := ResolveJournal(restored2, 2, q1, only2)
-		if err != nil || got1.Complete || len(got1.Candidates) != 1 {
-			t.Fatalf("replayed saved event cleared refused-key mark: %#v %v", got1, err)
+		if err != nil || !got1.Complete || len(got1.Candidates) != 1 {
+			t.Fatalf("accepted replayed record did not clear inferred loss: %#v %v", got1, err)
 		}
 		// An authentic record arriving from a source clears the mark.
 		if err := restored2.Add(only2, "origin", 3, k1By2); err != nil {

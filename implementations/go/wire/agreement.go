@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -57,7 +58,8 @@ func (p Pins) At(k Key, n uint64) (Pin, error) {
 }
 func (p Pins) Verify(k Key, b []byte, s string) error {
 	var h Header
-	if len(b) <= len(Profile)+1 || string(b[:len(Profile)+1]) != Profile+"\x00" || json.Unmarshal(b[len(Profile)+1:], &h) != nil || h.Key != k {
+	zero := bytes.IndexByte(b, 0)
+	if zero <= 0 || zero+1 >= len(b) || json.Unmarshal(b[zero+1:], &h) != nil || h.Key != k || h.Profile != string(b[:zero]) || !IDs(h.Profile) {
 		return Err("BINDING")
 	}
 	v, e := p.At(k, h.Sequence)
@@ -134,18 +136,6 @@ func Extract(b []byte) (Manifest, error) {
 		var m Manifest
 		if json.Unmarshal(raw, &m.Catalog) != nil {
 			return Manifest{}, Err("CATALOG")
-		}
-		if v, ok := obj["issuer"]; ok {
-			var s string
-			if json.Unmarshal(v, &s) != nil || !IDs(s) {
-				return m, Err("MANIFEST_ISSUER")
-			}
-			m.Issuer = s
-		}
-		if v, ok := obj["profiles"]; ok {
-			if json.Unmarshal(v, &m.Profiles) != nil || !List(m.Profiles) {
-				return m, Err("PROFILE_LIST")
-			}
 		}
 		return m, nil
 	}

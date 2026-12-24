@@ -367,13 +367,13 @@ func TestSettlementConflictHidesOnlyAFittingOffer(t *testing.T) {
 			t.Fatalf("unfitting asset hid the answer: %#v", got)
 		}
 	})
-	t.Run("operation does not fit", func(t *testing.T) {
+	t.Run("operation on contested settlement does not count", func(t *testing.T) {
 		service := serviceOffer("bank")
 		query := fittingQuery("service")
 		query["operations"] = []string{"refund"}
 		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
-		if !got.Complete {
-			t.Fatalf("missing operation hid the answer: %#v", got)
+		if got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("contested settlement operations were trusted: %#v", got)
 		}
 	})
 	t.Run("expired offer", func(t *testing.T) {

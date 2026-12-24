@@ -112,7 +112,7 @@ func validateAssessmentJSON(raw []byte) error {
 
 func validObservation(r Observation) bool {
 	s := r.Subject
-	if !wire.IDs(s.Issuer, s.Capability, s.Release, s.Basis, r.Observer, r.Scope, r.Revision) || (s.Role != "service" && s.Role != "adapter" && s.Role != "settlement") {
+	if !wire.IDs(s.Issuer, s.Capability, s.Release, s.Basis, r.Observer, r.Scope, r.Revision, r.Authority, r.Operation, r.Unit, r.Series) || (s.Role != "service" && s.Role != "adapter" && s.Role != "settlement") {
 		return false
 	}
 	if r.Corrects != nil && !wire.IDs(*r.Corrects) || r.Funder != nil && !wire.IDs(*r.Funder) {
@@ -280,6 +280,16 @@ func globalRevision(s string) bool {
 	}
 	return true
 }
+
+var startAccounts = map[string]bool{
+	"SPEC_COMMONS_BOUNTY_POOL": true, "FOUNDER_CUSTODIAN_TREASURY": true,
+	"UPSTREAM_SPEC_RIGHTS_POOL": true, "VERIFIER_AUDIT_POOL": true,
+	"worker_builtin_0": true, "worker_builtin_1": true, "worker_builtin_2": true, "worker_builtin_3": true,
+	"worker_builtin_4": true, "worker_builtin_5": true, "worker_builtin_6": true, "worker_builtin_7": true,
+	"HUMAN_CONTINUITY_ENDOWMENT": true,
+}
+
+func startAccount(s string) bool { return startAccounts[s] }
 
 func (h *history) prepare() {
 	deduped, ok := dedupeRows(h.rows)
@@ -494,16 +504,29 @@ func Assess(raw []byte) ([]Assessment, error) {
 			local[r.Revision] = true
 		}
 		for _, r := range h.rows {
-			if r.Corrects == nil || local[*r.Corrects] {
+			if r.Corrects == nil {
 				continue
 			}
-			h.intact = false
-			h.chain = nil
-			for _, other := range heldBy[*r.Corrects] {
-				if other != k {
-					groups[other].intact = false
-					groups[other].chain = nil
+			name := *r.Corrects
+			if !globalRevision(name) {
+				if local[name] {
+					continue
 				}
+				h.intact = false
+				h.chain = nil
+				continue
+			}
+			owners := heldBy[name]
+			if len(owners) != 1 {
+				h.intact = false
+				h.chain = nil
+				continue
+			}
+			if owners[0] != k {
+				h.intact = false
+				h.chain = nil
+				groups[owners[0]].intact = false
+				groups[owners[0]].chain = nil
 			}
 		}
 	}
@@ -568,7 +591,7 @@ func Assess(raw []byte) ([]Assessment, error) {
 		if h.unit.series != "KNC-GENESIS" || last.Funding != "independent_knc" || last.Funder == nil || !last.Final || last.PaymentDisputed || last.Mature > in.Now || last.Net == "0" {
 			continue
 		}
-		if parties[h.unit][*last.Funder] || pays.circled(*last.Funder, last.Subject.Issuer) {
+		if startAccount(*last.Funder) || startAccount(last.Subject.Issuer) || parties[h.unit][*last.Funder] || pays.circled(*last.Funder, last.Subject.Issuer) {
 			continue
 		}
 		n, _ := new(big.Int).SetString(last.Net, 10)

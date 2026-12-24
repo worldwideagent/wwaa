@@ -133,8 +133,11 @@ func TestAssessExactLargeTotal(t *testing.T) {
 func TestAssessIncompleteEconomicUnit(t *testing.T) {
 	r := observation("rev-1")
 	r.Authority = ""
-	got := assessObservations(t, 2, r)
-	if got.Unknown != 1 || got.Useful != 0 || got.Funders != 0 || got.Net != "0" {
-		t.Fatalf("invented an economic unit: %#v", got)
+	raw, err := wire.Canon(assessmentInput{Observer: "observer", Scope: "scope", Now: 2, Rows: []Observation{r}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Assess(raw); err == nil {
+		t.Fatal("accepted an empty economic-unit member")
 	}
 }

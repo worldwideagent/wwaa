@@ -805,6 +805,8 @@ Checked against the source after the register was saved.
 
 **Provisional choice.** Reading (A). It uses the only global-reference form defined by this profile and avoids treating an ordinary shared name as a citation. Code: `evidence/assess.go`.
 
+**Settled in part.** The exact form `sha256:` with 64 lowercase hexadecimal digits identifies one row anywhere. A correction can cross unit and role. If different rows used by the assessment carry that name, the correction leads nowhere. Other names stay local to unit and role.
+
 **Still open.** Name any reference form besides the exact digest form that can identify one row anywhere.
 
 ## Differences that survived inspection
@@ -820,3 +822,25 @@ These are the places where this reading and the earlier code still would not do 
 | AMB-027 | A dispute holds paid support and leaves an already useful finding useful. | A work outcome of `DISPUTED` is not counted as useful. |
 | AMB-029 | Any null required field yields inconclusive, even if another field differs. | A differing field yields `CONTRADICTION` even when another required field is null. |
 | AMB-032 | "Check a preserving case as well" asks for an extra case, not a flag on every finding. | `preserving: false` withholds the useful count. |
+
+## AMB-043
+
+**Settled.** The start allocation and endowment accounts are named by the profile. They are never independent funders. A subject whose issuer is one of them has no independent paid support. Its verified work still counts.
+
+## AMB-044
+
+**Settled.** The profile gives the refusal order for overlapping classes. Common-header malformation comes first. An unknown profile comes second. Lack of an accepted signature comes third. A later version of this profile comes fourth. A rule of the current version, including the size limit, comes last. This order does not change arrival order.
+
+## AMB-045
+
+**Settled.** A need that no offer can meet has an empty and complete answer. Conflicts and predecessor loss cannot hide a candidate from it. The profile names free settlement needs, incompatible free-service needs, and empty issuer or settler lists.
+
+## AMB-046
+
+**Settled.** A held record with an accepted signature is the floor of its own key. A refused key can hide a candidate from every need. A dropped signature affects only its key and only while no kept signature over that record is accepted. A higher sequence ends the dropped-signature hold. Reading the sources again ends both holds. Restart follows the same rule. Portable export contains only signatures accepted at export time.
+
+## Other points settled by the second review
+
+AMB-027 now has a precise empty-member rule. An empty authority, operation, delivered unit, or series is malformed. A missing member still means that the observer holds the amount and passes no row.
+
+AMB-042 now has a precise duplicate-digest rule. Only rows used by the assessment count. Different used rows with the same digest make a correction of that digest lead nowhere. Other global-reference forms remain open.

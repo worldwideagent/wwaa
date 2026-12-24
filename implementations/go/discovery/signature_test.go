@@ -49,7 +49,7 @@ func TestMultipleAcceptedSignatures(t *testing.T) {
 	if err := journal.Add(ring, "two", 1, second); err != nil {
 		t.Fatal(err)
 	}
-	if len(journal.Portable()) != 2 {
+	if len(journal.Portable(ring)) != 2 {
 		t.Fatal("a second signature over the same body was discarded")
 	}
 	view := journal.View(keyRing{publicKey(secondSeed)}, 2)

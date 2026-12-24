@@ -28,6 +28,8 @@ All of them were made by outside coding agents in a folder of their own, from th
 | Third | The text as it was after the first generated inputs, a list of the changed sentences, the 437 cases | The SDK, that file, the 53 newer cases, every generated input |
 | Fourth | The text as it was after the final review, a list of the changed sentences, the 437 cases | The SDK, the 81 newer cases, every generated input |
 | Handover of the fourth | The same, and the two rules about a handover in words | The same |
+| Fifth | The text as it was after the second reader of the final review, a list of the changed sentences, a list of the faults that the reader had found in this program, the 521 cases of that time | The SDK, the 60 newer cases, every generated input |
+| Two more steps of the fifth | The same, two sentences that the text had got since, and in words what was still wrong | The same |
 
 A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/integration/core-104-independent-conformance/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
 

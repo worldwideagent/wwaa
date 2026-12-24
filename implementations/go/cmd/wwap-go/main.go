@@ -250,7 +250,7 @@ func discover(args []string) (any, error) {
 		return out, e
 	}
 	out.Selection = v
-	if len(v.Alternatives) == 0 {
+	if len(v.Alternatives) == 0 && len(v.Sponsored) == 0 {
 		return out, wire.Err("NO_MATCH")
 	}
 	return out, nil

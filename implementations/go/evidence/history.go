@@ -195,7 +195,7 @@ func paid(r Revision, f *Finding, now uint64, reused map[string]bool) string {
 	if p.Floor == 0 || p.Qualified < p.Floor {
 		return "FLOOR"
 	}
-	if !p.Independent || !wire.IDs(p.Group) || p.Group == f.Work.Control {
+	if !p.Independent || !wire.IDs(p.Group) || startAccount(p.Group) || startAccount(f.Work.Control) || p.Group == f.Work.Control {
 		return "SOURCE_UNRESOLVED"
 	}
 	if p.Beneficiary != f.Work.Subject {
@@ -254,7 +254,8 @@ func (h History) Examine(now uint64) (Report, error) {
 	}
 	for _, u := range order {
 		if conflict[u] {
-			return out, wire.Err("REVISION_CONFLICT")
+			out.Issues = append(out.Issues, "REVISION_CONFLICT")
+			continue
 		}
 		r := latest[u]
 		for _, w := range r.Work {

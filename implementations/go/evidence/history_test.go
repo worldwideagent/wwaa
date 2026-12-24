@@ -38,8 +38,9 @@ func TestCorrection(t *testing.T) {
 	}
 	r.Exposure++
 	h.Revisions = append(h.Revisions, r)
-	if _, e := h.Examine(6); e == nil {
-		t.Fatal("conflict")
+	report, err := h.Examine(6)
+	if err != nil || len(report.Findings) != 0 || len(report.Issues) != 1 || report.Issues[0] != "REVISION_CONFLICT" {
+		t.Fatal(report, err)
 	}
 }
 func TestSeparation(t *testing.T) {

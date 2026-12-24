@@ -192,11 +192,12 @@ func profileVersion(p string) bool {
 // later profile version so admission can fence an older record.
 func Envelope(b []byte) (Record, error) {
 	var r Record
-	if _, e := Canonical(b); e != nil {
+	signed, e := Canonical(b)
+	if e != nil {
 		return r, e
 	}
 	var m Object
-	if json.Unmarshal(b, &m) != nil {
+	if json.Unmarshal(b, &m) != nil || m == nil {
 		return r, Err("JSON")
 	}
 	for _, name := range []string{"profile", "issuer", "role", "capability", "audience", "sequence", "signature"} {
@@ -221,11 +222,6 @@ func Envelope(b []byte) (Record, error) {
 	body, e := Canon(m)
 	if e != nil {
 		return r, e
-	}
-	m["signature"], _ = Canon(r.Signature)
-	signed, e := Canon(m)
-	if e != nil {
-		return Record{}, Err("RECORD_SIZE")
 	}
 	r = Record{h, body, r.Signature, Raw(b).Clone(), nil}
 	if len(signed) > MaxRecordBytes {
@@ -271,22 +267,30 @@ func Parse(b []byte) (Record, error) {
 // ParseBody reads an unsigned offer or withdrawal for local signing and inspection.
 func ParseBody(b []byte) (Record, error) {
 	body, e := Canonical(b)
-	if e != nil || len(body) > MaxRecordBytes {
-		return Record{}, Err("RECORD_SIZE")
+	if e != nil {
+		return Record{}, e
 	}
 	var m Object
-	if e := Decode(body, &m); e != nil {
-		return Record{}, e
+	if json.Unmarshal(body, &m) != nil || m == nil {
+		return Record{}, Err("JSON")
 	}
 	if _, ok := m["signature"]; ok {
 		return Record{}, Err("SCHEMA")
 	}
+	for _, name := range []string{"profile", "issuer", "role", "capability", "audience", "sequence"} {
+		if _, ok := m[name]; !ok {
+			return Record{}, Err("HEADER")
+		}
+	}
 	var h Header
-	if json.Unmarshal(body, &h) != nil || !h.Key.Valid() || h.Sequence == 0 || h.Sequence > Max || h.Profile == "" {
+	if json.Unmarshal(body, &h) != nil || !h.Key.Valid() || h.Sequence == 0 || h.Sequence > Max {
 		return Record{}, Err("HEADER")
 	}
 	if e := profileClass(h.Profile); e != nil {
 		return Record{}, e
+	}
+	if len(body) > MaxRecordBytes {
+		return Record{}, Err("RECORD_SIZE")
 	}
 	return parseRecordBody(Record{Header: h, Body: body, Original: body.Clone()})
 }
@@ -343,15 +347,31 @@ func Sign(body any, s Signer) (Raw, error) {
 	}
 	return signed, nil
 }
-func Verify(b []byte, a Auth, now uint64) (Record, error) {
-	r, e := Parse(b)
-	if e != nil {
-		return Record{}, e
+
+// Authenticate applies common-header, profile, and signature checks before the rules of this version.
+func Authenticate(b []byte, a Auth) (Record, error) {
+	r, envelopeErr := Envelope(b)
+	if envelopeErr != nil && envelopeErr.Error() != "RECORD_SIZE" {
+		return Record{}, envelopeErr
 	}
 	if a == nil {
 		return Record{}, Err("AUTH_REQUIRED")
 	}
-	if e = a.Verify(r.Key, r.Message(), r.Signature); e != nil {
+	if e := a.Verify(r.Key, r.Message(), r.Signature); e != nil {
+		return Record{}, e
+	}
+	if r.Profile != Profile {
+		return Record{}, Err("UNSUPPORTED_PROFILE")
+	}
+	if envelopeErr != nil {
+		return Record{}, envelopeErr
+	}
+	return parseRecordBody(r)
+}
+
+func Verify(b []byte, a Auth, now uint64) (Record, error) {
+	r, e := Authenticate(b, a)
+	if e != nil {
 		return Record{}, e
 	}
 	if r.Offer != nil {

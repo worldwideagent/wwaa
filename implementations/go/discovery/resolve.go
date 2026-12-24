@@ -45,7 +45,8 @@ type Matches struct {
 	Complete   bool    `json:"complete"`
 }
 type PortableState struct {
-	Records []string `json:"records"`
+	Records   []string  `json:"records"`
+	Statement Statement `json:"statement,omitzero"`
 }
 
 func ParseQuery(raw []byte) (Query, error) {
@@ -130,20 +131,27 @@ func ExportState(now uint64, steps []Step, a wire.Auth) (PortableState, error) {
 	if e != nil {
 		return PortableState{}, e
 	}
-	return PortableState{Records: j.Portable()}, nil
+	return j.Export(a), nil
 }
 
-// ImportState replays portable held records from a predecessor.
-// A readable record that this reader cannot authenticate marks its key refused
-// until an authentic record for that key arrives from a source. An
-// unrecognizable record marks the handed-over state incomplete. When every
-// record is authentic and no incomplete statement is given, answers stay complete.
+// ImportState replays portable held records from a predecessor together with
+// any handover statement carried in state or passed separately.
+// An unauthentic record marks its key refused when no accepted higher sequence
+// is held and no accepted record matches its body at the same sequence. An
+// unaccepted different body at the same sequence preserves the conflict so the
+// remaining body does not become usable. An unrecognizable record marks the
+// handed-over state incomplete. A handover without loss stays complete.
 func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Statement) (*Journal, error) {
-	if a == nil || now > wire.Max {
+	if a == nil || now > wire.Max || !validStatement(state.Statement) {
 		return nil, wire.Err("RUN_INPUT")
 	}
+	for _, s := range statements {
+		if !validStatement(s) {
+			return nil, wire.Err("RUN_INPUT")
+		}
+	}
 	j := new(Journal)
-	var lost []wire.Key
+	lost := map[wire.Key][]lostRecord{}
 	for _, record := range state.Records {
 		raw := []byte(record)
 		r, envelopeErr := wire.Envelope(raw)
@@ -152,23 +160,13 @@ func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Sta
 			continue
 		}
 		if a.Verify(r.Key, r.Message(), r.Signature) != nil {
-			if !slices.Contains(lost, r.Key) {
-				lost = append(lost, r.Key)
-			}
+			lost[r.Key] = append(lost[r.Key], lostRecord{"handover", now, r})
 			continue
 		}
 		_ = j.Add(a, "handover", now, raw)
 	}
-	for _, k := range lost {
-		if !slices.Contains(j.refusedKeys, k) {
-			j.refusedKeys = append(j.refusedKeys, k)
-		}
-	}
-	for k, h := range j.heads {
-		if slices.Contains(lost, k) {
-			h.needsReread = true
-		}
-	}
+	j.applyLost(lost)
+	j.NotePredecessor(state.Statement)
 	for _, s := range statements {
 		j.NotePredecessor(s)
 	}
@@ -219,7 +217,19 @@ func offerMeets(q Query, o wire.Offer) bool {
 	return q.IncludeSponsored || !o.Sponsored
 }
 
-// settlementCanHide reports whether this settlement issuer could still join a usable offer for a service or adapter need.
+func noOfferCanMeet(q Query) bool {
+	if q.Issuers != nil && len(q.Issuers) == 0 || q.Settlers != nil && len(q.Settlers) == 0 {
+		return true
+	}
+	if q.Role == "settlement" && q.Paid == "free" {
+		return true
+	}
+	return q.Paid == "free" && (q.Asset != "" || q.Rail != "" || len(q.Operations) > 0 || q.Settlers != nil)
+}
+
+// settlementCanHide checks only whether a usable offer meets the need and has
+// a fitting rail that allows the settlement issuer. Contested or unusable
+// settlement records are not inspected.
 func settlementCanHide(q Query, bank wire.Key, snapshot Snapshot) bool {
 	if q.Paid == "free" || bank.Audience != q.Audience || !accepted(q.Settlers, bank.Issuer) {
 		return false
@@ -230,7 +240,7 @@ func settlementCanHide(q Query, bank wire.Key, snapshot Snapshot) bool {
 			continue
 		}
 		for _, rail := range o.Rails {
-			if tupleNeed(q, rail.Tuple) && operations(q.Operations, rail.Operations) && slices.Contains(rail.Allowed, bank.Issuer) {
+			if tupleNeed(q, rail.Tuple) && slices.Contains(rail.Allowed, bank.Issuer) {
 				return true
 			}
 		}
@@ -238,42 +248,65 @@ func settlementCanHide(q Query, bank wire.Key, snapshot Snapshot) bool {
 	return false
 }
 
-func completeness(j *Journal, snapshot Snapshot, q Query) bool {
-	if j.statement.Incomplete() {
+func keyCanHide(q Query, k wire.Key, snapshot Snapshot) bool {
+	if k.Role == "settlement" && q.Role != "settlement" {
+		return settlementCanHide(q, k, snapshot)
+	}
+	return relevant(q, k)
+}
+
+func completeness(j *Journal, snapshot Snapshot, q Query, a wire.Auth) bool {
+	if noOfferCanMeet(q) {
+		return true
+	}
+	s := j.statement
+	if s.MissingRetiredFloor || s.UnrecognizedRecord || s.RefusedKey && len(s.RefusedKeys) == 0 || s.DroppedSignature && len(s.DroppedKeys) == 0 {
 		return false
 	}
 	keys := map[string]wire.Key{}
 	for k, h := range j.heads {
-		keys[wire.Ref(h.records[0].Body)] = k
+		for _, r := range h.records {
+			keys[wire.Ref(r.Body)] = k
+		}
 	}
-	for _, k := range j.refusedKeys {
+	refused := slices.Clone(j.refusedKeys)
+	for _, k := range s.RefusedKeys {
+		if !slices.Contains(refused, k) {
+			refused = append(refused, k)
+		}
+	}
+	for _, k := range refused {
 		raw, _ := wire.Canon(k)
 		keys[wire.Ref(raw)] = k
-		if k.Role == "settlement" && q.Role != "settlement" {
-			if settlementCanHide(q, k, snapshot) {
-				return false
-			}
+		if keyCanHide(q, k, snapshot) {
+			return false
+		}
+	}
+	dropped := slices.Clone(s.DroppedKeys)
+	for k, h := range j.heads {
+		if h.dropped && !slices.Contains(dropped, k) {
+			dropped = append(dropped, k)
+		}
+	}
+	for _, k := range dropped {
+		raw, _ := wire.Canon(k)
+		keys[wire.Ref(raw)] = k
+		if h := j.heads[k]; h != nil && len(acceptedSignatures(a, h)) > 0 {
 			continue
 		}
-		if relevant(q, k) {
+		if keyCanHide(q, k, snapshot) {
 			return false
 		}
 	}
 	for _, issue := range snapshot.Issues {
-		if issue.Reason == "EXPIRED" || issue.Reason == "WITHDRAWN" || issue.Reason == "ENDPOINT_POLICY" {
+		if issue.Reason == "EXPIRED" || issue.Reason == "WITHDRAWN" || issue.Reason == "ENDPOINT_POLICY" || issue.Reason == "UNAUTHENTIC" {
 			continue
 		}
 		k, ok := keys[issue.Ref]
 		if !ok {
 			return false
 		}
-		if k.Role == "settlement" && q.Role != "settlement" {
-			if settlementCanHide(q, k, snapshot) {
-				return false
-			}
-			continue
-		}
-		if relevant(q, k) {
+		if keyCanHide(q, k, snapshot) {
 			return false
 		}
 	}
@@ -306,7 +339,7 @@ func ResolveJournal(j *Journal, now uint64, rawQuery []byte, a wire.Auth) (Match
 
 func resolve(j *Journal, now uint64, q Query, a wire.Auth) Matches {
 	snapshot := j.View(a, now)
-	out := Matches{Candidates: []Match{}, Complete: completeness(j, snapshot, q)}
+	out := Matches{Candidates: []Match{}, Complete: completeness(j, snapshot, q, a)}
 	for _, c := range snapshot.Candidates {
 		o := c.Offer
 		if !fields(q, o) {
