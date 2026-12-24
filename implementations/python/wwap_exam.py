@@ -55,7 +55,7 @@ class Trust:
                     or not entry.keys() <= {"issuer", "public_key", "roles", "audiences", "capabilities"}):
                 raise ValueError("invalid trust entry")
             services._name(entry["issuer"])
-            if type(entry["public_key"]) is not str or not re.fullmatch(r"[0-9A-Fa-f]{64}", entry["public_key"]):
+            if type(entry["public_key"]) is not str or not re.fullmatch(r"[0-9a-f]{64}", entry["public_key"]):
                 raise ValueError("invalid trust public key")
             for field in ("roles", "audiences", "capabilities"):
                 if field not in entry:
@@ -70,7 +70,7 @@ class Trust:
 
     def allowed(self):
         """Every (issuer, key, role, audience, capability) that may sign. None stands for all capabilities."""
-        return {(e["issuer"], e["public_key"].lower(), role, audience, capability) for e in self.entries
+        return {(e["issuer"], e["public_key"], role, audience, capability) for e in self.entries
                 for role in e["roles"] for audience in e["audiences"] for capability in e.get("capabilities", [None])}
 
     def __call__(self, issuer, message, signature):

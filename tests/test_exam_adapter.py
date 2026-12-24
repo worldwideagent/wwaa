@@ -345,5 +345,7 @@ def test_only_a_trust_list_that_allows_more_opens_the_gap_of_a_later_key():
         assert not exam.directory_run(2, less, steps(more), need)["complete"], more
         assert exam.directory_export(2, less, steps(more))["refused"]
         assert exam.directory_run(2, more, steps(less), need)["complete"], less
-    for same in ([entry(), entry()], [entry(), limited], [entry(public_key=entry()["public_key"].upper())]):
+    for same in ([entry(), entry()], [entry(), limited]):
         assert exam.directory_run(2, [entry()], steps(same), need)["complete"], same
+    with pytest.raises(ValueError):
+        exam.Trust([entry(public_key=entry()["public_key"].upper())])

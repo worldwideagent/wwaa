@@ -663,6 +663,45 @@ def test_a_signing_key_accepted_later_leaves_a_gap_until_all_sources_were_read()
     assert d.search(CAP, trials=True, issuers=(), **ARGS).complete
 
 
+@pytest.mark.parametrize("gap", ["new_key", "refused", "dropped"])
+@pytest.mark.parametrize("where, error", [("verify", OSError), ("fetch", KeyboardInterrupt)])
+def test_an_interrupted_reading_ends_no_gap(gap, where, error):
+    broken = []
+
+    def verify(issuer, message, signature):
+        if broken and where == "verify":
+            raise error
+        return True
+
+    def fetch(origin):
+        assert state() == before  # Nothing ends before the reading does.
+        if broken and where == "fetch" and origin.startswith("https://b"):
+            raise error
+        return manifest
+
+    body = offers()[0] | {"rails": []}
+    raw = publish(body, lambda _: "one")
+    manifest = json.dumps({"service_catalog": [json.loads(raw)]}).encode()
+    dropped = [(tuple(body[name] for name in ("issuer", "role", "capability", "audience")), 1)]
+    d = Directory.restore([raw], verify, incomplete=gap == "refused", dropped=dropped if gap == "dropped" else ())
+    if gap == "new_key":
+        d.key_accepted()
+    state = lambda: (d.incomplete, d.dropped)
+    before = state()
+    assert before != (False, ())
+
+    sources = ["https://a.example", "https://b.example"]
+    broken.append(True)
+    with pytest.raises(error):
+        d.refresh(sources, fetch, all_sources=True)
+    broken.clear()
+    assert state() == before
+    page = d.search(CAP, trials=True, **ARGS)
+    assert not page.complete and "incomplete" in dict(page.sources).values()
+    d.refresh(sources, fetch, all_sources=True)
+    assert state() == (False, ()) and d.search(CAP, trials=True, **ARGS).complete
+
+
 def test_nothing_can_hide_an_offer_from_a_need_that_none_can_meet():
     s, t = offers()
     d = Directory(lambda *_: True)

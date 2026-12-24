@@ -323,9 +323,12 @@ class Directory:
         self._eligible = eligible
         self._heads = {}
         self._sources = {}
-        self._gaps = {"handover"} if incomplete else set()  # They concern every need until all sources were read again.
+        self._reading = 0  # The number of readings of all sources that have begun.
+        # What concerns every need until all sources were read again: the reason, and the reading in which it arose.
+        self._gaps = {"handover": 0} if incomplete else {}
         self._unreadable = unreadable
         self._dropped = {}  # key: the sequence at which a signature or a record is missing
+        self._dropped_in = {}  # key: the reading in which that arose
         self._unseen = set()  # keys whose held record this directory never accepted itself
 
     @classmethod
@@ -371,7 +374,10 @@ class Directory:
     def _floor(self, key, sequence):
         """Something is missing at this sequence. A held higher record has settled it."""
         if key not in self._heads or self._heads[key][0] <= sequence:
-            self._dropped[key] = max(sequence, self._dropped.get(key, 0))
+            self._drop(key, max(sequence, self._dropped.get(key, 0)))
+
+    def _drop(self, key, sequence):
+        self._dropped[key], self._dropped_in[key] = sequence, self._reading
 
     @property
     def incomplete(self):
@@ -397,7 +403,7 @@ class Directory:
         search is incomplete until refresh(..., all_sources=True) has read every source.
         A retired key needs no call.
         """
-        self._gaps.add("new_key")
+        self._gaps["new_key"] = self._reading
 
     def _authenticate(self, packet):
         _check(type(packet) is dict, "expected JSON object")
@@ -419,19 +425,20 @@ class Directory:
         if seq < prior or seq < floor:
             return "STALE"
         if key not in self._heads and len(self._heads) >= MAX_KEYS:
-            self._gaps.add("catalog_full")
+            self._gaps["catalog_full"] = self._reading
             raise ValueError("catalog scope full")
         if seq > prior:
             heads = {}
             if seq >= floor:
                 self._dropped.pop(key, None)
+                self._dropped_in.pop(key, None)
         ref = digest(PROFILE + "/offer", body)
         if ref in heads:
             if sig not in heads[ref]:
                 if len(heads[ref]) >= MAX_WITNESSES:
                     # A signature that is no longer accepted makes room for one that is.
                     # Each one that is not kept counts as dropped.
-                    self._dropped[key] = seq
+                    self._drop(key, seq)
                     old = next((k for k, held in heads[ref].items() if not self._accepted(held)), None)
                     if accepted and old is not None:
                         del heads[ref][old]
@@ -440,7 +447,7 @@ class Directory:
         elif len(heads) < 2:  # two witnesses suffice to quarantine equivocation
             heads[ref] = {sig: canon}
         else:
-            self._dropped[key] = seq
+            self._drop(key, seq)
         self._heads[key] = seq, heads
         return "CONFLICT" if len(heads) > 1 else "HELD"
 
@@ -473,12 +480,44 @@ class Directory:
                      for _, witnesses in sorted(self._heads[key][1].items())
                      for _, raw in sorted(witnesses.items()))
 
+    def _read(self, origin, fetch, outcomes, errors):
+        """Read one source and say how far that went."""
+        try:
+            raw = fetch(origin + "/wwap/manifest")
+        except Exception as exc:
+            errors.append(RefreshError(origin, None, str(exc)))
+            return "unreachable"
+        try:
+            _check(type(raw) is bytes and len(raw) <= MANIFEST_LIMIT,
+                   "bounded manifest required")
+            # Other sections may hold any number. A -0 stays a float, so that ingest refuses it.
+            manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                                  parse_int=lambda n: -0.0 if n == "-0" else int(n))
+            _check(type(manifest) is dict, "expected manifest")
+            records = manifest.get("service_catalog", [])
+            _check(type(records) is list, "invalid service catalog")
+        except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError,
+                RecursionError) as exc:
+            errors.append(RefreshError(origin, None, str(exc)))
+            return "incomplete"
+        too_many = len(records) > MAX_CATALOG
+        if too_many:
+            errors.append(RefreshError(origin, MAX_CATALOG, "invalid service catalog"))
+        for idx, record in enumerate(records[:MAX_CATALOG]):
+            try:
+                outcomes.append(self.ingest(canonical_bytes(record)))
+            except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+                errors.append(RefreshError(origin, idx, str(exc)))  # Refused, and read all the same.
+        return "incomplete" if too_many else "searched"
+
     def refresh(self, origins, fetch, *, max_contacts=8, all_sources=False):
         """Fetch an additive manifest section through caller-supplied read-only I/O.
 
         all_sources=True says that these origins are every source there is, also those of
-        a predecessor. When each one was searched, what was refused or dropped before is
-        settled, also what a signing key signed before it was accepted. A sequence without its record and an unreadable record stay missing.
+        a predecessor. When each one was read to its end, what was refused or dropped
+        before this call is settled, also what a signing key signed before it was accepted.
+        Until then nothing is settled, also when `fetch` or `verify` raises. A sequence
+        without its record and an unreadable record stay missing.
 
         The caller supplies approved origins and enforces DNS/redirect/egress,
         size, timeout, privacy and total budget rules through the transport.
@@ -490,52 +529,26 @@ class Directory:
         for origin in origins:
             _url(origin, origin=True)
         _check(type(all_sources) is bool and (origins or not all_sources), "name every source")
-        before, dropped = self._gaps, {}
         if all_sources:
-            self._gaps = set()
-            # A sequence without its record stays the floor of its key.
-            floors = {key: seq for key, seq in self._dropped.items() if seq > self._heads.get(key, (0,))[0]}
-            dropped = {key: seq for key, seq in self._dropped.items() if key not in floors}
-            self._dropped = floors
+            self._reading += 1
+        reading = self._reading
         outcomes = []
         errors = []
         for origin in dict.fromkeys(origins):
             try:
-                raw = fetch(origin + "/wwap/manifest")
-            except Exception as exc:
-                errors.append(RefreshError(origin, None, str(exc)))
-                self._sources[origin] = "unreachable"
-                continue
-            try:
-                _check(type(raw) is bytes and len(raw) <= MANIFEST_LIMIT,
-                       "bounded manifest required")
-                # Other sections may hold any number. A -0 stays a float, so that ingest refuses it.
-                manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
-                                      parse_int=lambda n: -0.0 if n == "-0" else int(n))
-                _check(type(manifest) is dict, "expected manifest")
-                records = manifest.get("service_catalog", [])
-                _check(type(records) is list, "invalid service catalog")
-            except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError,
-                    RecursionError) as exc:
-                errors.append(RefreshError(origin, None, str(exc)))
+                status = self._read(origin, fetch, outcomes, errors)
+            except BaseException:  # Interrupted, so nobody knows what the rest says.
                 self._sources[origin] = "incomplete"
-                continue
-            origin_ok = True
-            if len(records) > MAX_CATALOG:
-                errors.append(RefreshError(origin, MAX_CATALOG, "invalid service catalog"))
-                origin_ok = False
-            for idx, record in enumerate(records[:MAX_CATALOG]):
-                try:
-                    outcomes.append(self.ingest(canonical_bytes(record)))
-                except (KeyError, TypeError, ValueError, UnicodeError) as exc:
-                    errors.append(RefreshError(origin, idx, str(exc)))  # Refused, and read all the same.
-            self._sources[origin] = "searched" if origin_ok else "incomplete"
-        if all_sources and all(self._sources[origin] == "searched" for origin in origins):
+                raise
+            self._sources[origin] = status
+            all_sources = all_sources and status == "searched"
+        if all_sources:  # What arose during this reading stays.
+            self._gaps = {reason: arose for reason, arose in self._gaps.items() if arose >= reading}
+            for key, arose in list(self._dropped_in.items()):
+                # A sequence without its record stays the floor of its key.
+                if arose < reading and key in self._heads and self._dropped[key] <= self._heads[key][0]:
+                    del self._dropped[key], self._dropped_in[key]
             self._unseen.clear()
-        elif all_sources:
-            self._gaps |= before
-            for key, sequence in dropped.items():
-                self._floor(key, sequence)
         return Refresh(outcomes, errors, self._sources)
 
     def _accepted(self, raw):
@@ -622,7 +635,7 @@ class Directory:
         reasons = set()
         if any(st != "searched" for st in self._sources.values()):
             reasons.add("failed_source")
-        reasons |= self._gaps
+        reasons.update(self._gaps)
         if self._unreadable:
             reasons.add("handover")
         expired_match = False
