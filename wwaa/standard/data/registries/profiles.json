@@ -1,0 +1,21 @@
+{
+  "registry": "profiles",
+  "description": "What an implementation claims to do.",
+  "document": "WWAP standard documents",
+  "revision": 1,
+  "entries": [
+    {"name": "wwap:verify/1", "reference": "core.md 13", "status": "active"},
+    {"name": "wwap:caller/1", "reference": "core.md 13", "status": "active"},
+    {"name": "wwap:provider/1", "reference": "core.md 13", "status": "active"},
+    {"name": "wwap:publication/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:order-caller/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:order-seller/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:record-keeper/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:set-off/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:offline-payment/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:reputation/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:funding-round/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:assisted-action/1", "reference": "trade.md 8", "status": "active"},
+    {"name": "wwap:liquidity-observer/1", "reference": "liquidity.md 15", "status": "active"}
+  ]
+}
