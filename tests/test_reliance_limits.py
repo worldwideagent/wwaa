@@ -11,7 +11,9 @@ import pytest
 from test_commerce import Rig
 
 from wwaa_core.commerce import LOCAL_ABSENT, LocalEffect, OwnerJournal, Refused
-from wwaa_core.reliance import Assumption, Policy, Question, appraise, observation_from_receipt
+from wwaa_core.reliance import (
+    Assumption, Policy, Question, Scope, appraise, observation_from_receipt,
+)
 
 
 def _ready(tmp_path):
@@ -89,10 +91,13 @@ def test_an_independent_recipient_acceptance_is_only_a_statement(tmp_path):
     observed = next(row for row in status["outcomes"] if row["slot"] == recipient.key)
     assert observed["observed"] == "EFFECT_FINAL"
     question = Question(
-        proposition="allocated while open", operation=rig.p.op, unit="room-4",
-        terms=rig.p.intent.terms_cid, audience=rig.p.principal, purpose="status", time=5,
+        proposition="allocated while open",
+        scope=Scope(
+            operation=rig.p.op, unit="room-4", terms=rig.p.intent.terms_cid,
+            audience=rig.p.principal, purpose="status", time=5,
+        ),
     )
-    said = observation_from_receipt(package, rig.p, recipient, rig.verify, question.scope(), 110)
+    said = observation_from_receipt(package, rig.p, recipient, rig.verify, question.scope, 110)
     rule = Policy(
         needed=("allocated", "open"),
         answers=((said.source, "issuer_said"),),

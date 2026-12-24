@@ -1,15 +1,7 @@
-"""Appraise observations against an accepted policy.
-
-The caller supplies every observation. A yes here is not permission to act.
-"""
-
+"""Optional evidence appraisal; a positive result grants no permission."""
 from dataclasses import dataclass
-
+from itertools import combinations
 from .commerce import validate
-
-_BIND = ("operation", "unit", "terms", "audience", "purpose", "time")
-_NOTES = ("copy", "incomplete", "expired", "unknown independence")
-
 
 @dataclass(frozen=True, kw_only=True)
 class Scope:
@@ -19,22 +11,10 @@ class Scope:
     audience: str
     purpose: str
     time: int
-
-
 @dataclass(frozen=True, kw_only=True)
 class Question:
     proposition: str
-    operation: str
-    unit: str
-    terms: str
-    audience: str
-    purpose: str
-    time: int
-
-    def scope(self):
-        return Scope(**{name: getattr(self, name) for name in _BIND})
-
-
+    scope: Scope
 @dataclass(frozen=True, kw_only=True)
 class Observation:
     source: str
@@ -45,15 +25,11 @@ class Observation:
     complete: bool
     usable_until: int
     copy_of: str | None = None
-
-
 @dataclass(frozen=True, kw_only=True)
 class Assumption:
     premise: str
     bearer: str
     limit: int
-
-
 @dataclass(frozen=True, kw_only=True)
 class Policy:
     needed: tuple
@@ -64,8 +40,6 @@ class Policy:
     alternatives: tuple = ()
     sources_each: int = 1
     assumption: Assumption | None = None
-
-
 @dataclass(frozen=True)
 class Appraisal:
     conclusion: str
@@ -76,38 +50,34 @@ class Appraisal:
     fresh_until: int | None
     purpose: str
     policy: Policy
-
-
+    question: Question
+    appraised_at: int
+    conflicts: tuple
+    refuted: tuple
 @dataclass(frozen=True)
 class Reliance:
     rely: bool
     reason: str
     assumption: Assumption | None
-
-
+    def __bool__(self):
+        return self.rely
 def _text(value):
     if type(value) is not str or not value.strip():
         raise ValueError("invalid text")
-
-
 def _whole(value):
     if type(value) is not int or value < 0:
         raise ValueError("invalid number")
-
-
-def _binding(obj):
-    if type(obj) not in (Question, Scope):
-        raise ValueError("invalid question")
-    for name in _BIND:
-        (_whole if name == "time" else _text)(getattr(obj, name))
-    if type(obj) is Question:
-        _text(obj.proposition)
-
-
+def _binding(value):
+    if type(value) not in (Question, Scope):
+        raise ValueError("invalid question or scope")
+    scope = value.scope if type(value) is Question else value
+    for name in ("operation", "unit", "terms", "audience", "purpose"):
+        _text(getattr(scope, name))
+    _whole(scope.time)
+    if type(value) is Question:
+        _text(value.proposition)
 def _named(values):
     return type(values) is tuple and all(type(item) is str and item.strip() for item in values)
-
-
 def _check_observation(item):
     if type(item) is not Observation:
         raise ValueError("invalid observation")
@@ -120,11 +90,8 @@ def _check_observation(item):
     if item.copy_of is not None:
         _text(item.copy_of)
     control = item.control
-    if control is not None and (type(control) is not frozenset or not control or any(
-            type(part) is not str or not part.strip() for part in control)):
+    if control is not None and (type(control) is not frozenset or not control or any(type(part) is not str or not part.strip() for part in control)):
         raise ValueError("invalid control")
-
-
 def _check_policy(policy):
     if type(policy) is not Policy:
         raise ValueError("invalid policy")
@@ -133,12 +100,11 @@ def _check_policy(policy):
     _whole(policy.limit)
     if type(policy.sources_each) is not int or policy.sources_each < 1:
         raise ValueError("invalid independence requirement")
-    paths = (policy.needed,) + tuple(policy.alternatives)
-    if not paths or any(not path or not _named(path) for path in paths):
+    if type(policy.alternatives) is not tuple:
         raise ValueError("invalid policy paths")
-    pairs = policy.answers
-    if type(pairs) is not tuple or any(
-            type(pair) is not tuple or len(pair) != 2 or not _named(pair) for pair in pairs):
+    if any(not path or not _named(path) for path in (policy.needed,) + tuple(policy.alternatives)):
+        raise ValueError("invalid policy paths")
+    if type(policy.answers) is not tuple or any(type(pair) is not tuple or len(pair) != 2 or not _named(pair) for pair in policy.answers):
         raise ValueError("invalid source map")
     held = policy.assumption
     if held is None:
@@ -148,213 +114,147 @@ def _check_policy(policy):
     _text(held.premise)
     _text(held.bearer)
     _whole(held.limit)
-
-
-def _same(question, scope):
-    return all(getattr(scope, name) == getattr(question, name) for name in _BIND)
-
-
-def _seats(groups):
+    if held.limit > policy.limit:
+        raise ValueError("assumption limit exceeds policy limit")
+def _independent(groups, need):
     unique = tuple(dict.fromkeys(groups))
     if len(unique) > 12:
         raise ValueError("too many control groups")
-    best = 0
-    for mask in range(1 << len(unique)):
-        picked = [unique[i] for i in range(len(unique)) if mask >> i & 1]
-        if all(a.isdisjoint(b) for i, a in enumerate(picked) for b in picked[i + 1:]):
-            best = max(best, len(picked))
-    return best
-
-
+    if len(unique) < need:
+        return False
+    return any(all(a.isdisjoint(b) for i, a in enumerate(picked) for b in picked[i + 1:])
+               for picked in combinations(unique, need))
 def _keep(observations, question, allowed, tick):
-    """Keep the longest-lived usable report for each source, predicate and value."""
-    notes, best = [], {}
+    buckets, notes = {}, []
     for item in observations:
         _check_observation(item)
+        if item.scope != question.scope or (item.source, item.predicate) not in allowed:
+            continue
         if item.copy_of:
             notes.append("copy")
-            continue
-        usable = (
-            _same(question, item.scope)
-            and (item.source, item.predicate) in allowed
-            and item.complete
-            and tick < item.usable_until
-        )
-        known = item.control is not None
-        control = tuple(sorted(item.control)) if known else ()
-        rank = (usable, item.usable_until, known, control)
-        key = (item.source, item.predicate, item.value)
-        if key not in best or rank > best[key][0]:
-            best[key] = (rank, item)
+            if item.value is True:
+                continue
+        buckets.setdefault((item.source, item.predicate, item.value), []).append(item)
     chosen = []
-    for (usable, _until, _known, _control), item in best.values():
-        if usable:
-            if item.control is None:
-                # A missing control group can still answer. It cannot fill a seat.
-                notes.append("unknown independence")
-            chosen.append(item)
+    for rows in buckets.values():
+        usable = [item for item in rows if item.complete and tick < item.usable_until]
+        if not usable:
+            item = max(rows, key=lambda row: row.usable_until)
+            notes.append("incomplete" if not item.complete else "expired")
             continue
-        if not _same(question, item.scope) or (item.source, item.predicate) not in allowed:
-            continue
-        notes.append("incomplete" if not item.complete else "expired")
+        item = max(usable, key=lambda row: (row.usable_until, row.control is not None, tuple(sorted(row.control or ()))))
+        control = None if any(row.control is None for row in usable) else frozenset().union(*(row.control for row in usable))
+        chosen.append((item, control))
     return chosen, notes
-
-
-def _fact(name, values, groups, need):
+def _fact(name, votes, groups, need):
+    values = votes.get(name, set())
     if not values:
-        return "GAP", (f"a complete in-time observation of {name}",)
+        return "GAP", name, "missing"
     if len(values) > 1:
-        return "CONFLICT", ()
+        return "CONFLICT", name, ""
     if False in values:
-        return "NO", ()
-    winning = [group for value, group in groups if value is True]
-    counted = _seats(winning)
-    if counted >= need:
+        return "NO", name, ""
+    controls = groups.get(name, ())
+    if _independent([group for group in controls if group is not None], need):
+        return "YES", name, ""
+    if None in controls:
+        return "GAP", name, "unknown"
+    if len(controls) < need:
+        return "GAP", name, "sources"
+    return "GAP", name, "shared"
+def _join(paths, ways, facts):
+    if "YES" in ways:
         return "YES", ()
-    if counted:
-        return "GAP", ("an observation whose control group is disjoint from those already used",)
-    return "GAP", ("a stated independent control group for a missing premise",)
-
-
-def _way(predicates, votes, groups, need):
-    """Every fact in one way must hold. One no closes that way only."""
-    stats = [_fact(name, votes.get(name, ()), groups.get(name, ()), need) for name in predicates]
-    words = [word for word, _needs in stats]
-    if "CONFLICT" in words:
+    if "CONFLICT" in ways:
         return "CONFLICT", ()
-    if "NO" in words:
+    if all(kind == "NO" for kind in ways):
         return "NO", ()
-    if "GAP" in words:
-        found = []
-        for word, items in stats:
-            if word == "GAP":
-                found.extend(items)
-        return "GAP", tuple(dict.fromkeys(found))
-    return "YES", ()
-
-
-def _join(results):
-    """A complete yes answers the question. No requires every way to be no."""
-    words = [word for word, _needs in results]
-    if "YES" in words:
-        return "YES", "independent observations", ()
-    if "CONFLICT" in words:
-        return "CONFLICT", "contradiction", ()
-    if words and all(word == "NO" for word in words):
-        return "NO", "refuted", ()
-    found = []
-    for word, items in results:
-        if word == "GAP":
-            found.extend(items)
-    needs = tuple(dict.fromkeys(found))
-    if any(item.startswith("a complete") for item in needs):
-        names = [item.removeprefix("a complete in-time observation of ")
-                 for item in needs if item.startswith("a complete")]
-        return "GAP", "missing:" + ",".join(names), needs
-    if any("disjoint" in item for item in needs):
-        return "GAP", "shared control", needs
-    return "GAP", "unknown independence", needs
-
-
-def _used(chosen, paths, results, conclusion, extra):
-    if conclusion == "NO":
-        names = {name for path in paths for name in path}
-    elif conclusion == "YES":
-        names = {name for path, item in zip(paths, results) if item[0] == "YES" for name in path}
-    elif conclusion == "CONFLICT":
-        names = {name for path, item in zip(paths, results) if item[0] != "GAP" for name in path}
-    else:
-        names = {name for path, item in zip(paths, results) if item[0] == "GAP" for name in path}
-    names = names | extra
-    return tuple(item for item in chosen if item.predicate in names)
-
-
-def _reasons(reason, notes):
-    ordered = [reason]
-    for name in _NOTES:
-        if name in notes and name not in ordered:
-            ordered.append(name)
-    return tuple(ordered)
-
-
-def _settled(conclusion, needs):
-    if needs:
-        return needs
-    text = {
-        "YES": "recheck the same evidence before use",
-        "NO": "a correction from the source of the refuting observation",
-        "CONFLICT": "the conflict procedure the parties already accepted",
+    gaps = [facts[name] for path, kind in zip(paths, ways) if kind == "GAP" for name in path if facts[name][0] == "GAP"]
+    return "GAP", tuple(dict.fromkeys(gaps))
+def _wording(conclusion, gaps, notes):
+    phrases = {
+        "missing": ("missing:{}", "a complete in-time observation of {}"),
+        "sources": ("too few independent sources: {}", "another independent observation of {}"),
+        "shared": ("shared control: {}", "an observation of {} with disjoint control"),
+        "unknown": ("unknown independence: {}", "a stated independent control group for {}"),
     }
-    return (text[conclusion],)
-
-
+    if conclusion == "GAP":
+        reasons = [phrases[detail][0].format(name) for _kind, name, detail in gaps]
+        settles = [phrases[detail][1].format(name) for _kind, name, detail in gaps]
+    else:
+        reasons = [{"YES": "independent observations", "NO": "refuted", "CONFLICT": "contradiction"}[conclusion]]
+        settles = [{"YES": "recheck the same evidence before use", "NO": "a correction from the source of the refuting observation", "CONFLICT": "the conflict procedure the parties already accepted"}[conclusion]]
+    reasons.extend(note for note in ("copy", "incomplete", "expired", "unknown independence") if note in notes and note not in reasons)
+    return tuple(reasons), tuple(settles)
 def appraise(question, observations, policy, tick):
     _binding(question)
     _check_policy(policy)
     _whole(tick)
-    chosen, notes = _keep(observations, question, set(policy.answers), tick)
-    votes, groups = {}, {}
-    for item in chosen:
-        votes.setdefault(item.predicate, set()).add(item.value)
-        if item.control is not None:
-            groups.setdefault(item.predicate, []).append((item.value, item.control))
     paths = (policy.needed,) + tuple(policy.alternatives)
-    results = [_way(path, votes, groups, policy.sources_each) for path in paths]
-    conclusion, reason, needs = _join(results)
-    assumptions, extra = (), set()
     premise = policy.assumption
+    names = {name for path in paths for name in path}
+    if premise is not None:
+        names.add(premise.premise)
+    allowed = {(source, name) for source, name in policy.answers if name in names}
+    chosen, notes = _keep(observations, question, allowed, tick)
+    votes, groups = {}, {}
+    for item, control in chosen:
+        votes.setdefault(item.predicate, set()).add(item.value)
+        if item.value is True:
+            groups.setdefault(item.predicate, []).append(control)
+            if control is None:
+                notes.append("unknown independence")
+    facts = {name: _fact(name, votes, groups, policy.sources_each) for name in names}
+    ways = [next((kind for kind in ("CONFLICT", "NO", "GAP") if kind in [facts[name][0] for name in path]), "YES") for path in paths]
+    conclusion, gaps = _join(paths, ways, facts)
+    conflicts = tuple(sorted(name for name in names if facts[name][0] == "CONFLICT"))
+    refuted = tuple(sorted(name for name in names if facts[name][0] == "NO"))
+    assumptions = ()
     if premise is not None and conclusion == "GAP" and votes.get(premise.premise) == {True}:
-        assumptions, extra = (premise,), {premise.premise}
-    used = _used(chosen, paths, results, conclusion, extra)
-    fresh = [item.usable_until for item in used]
-    return Appraisal(
-        conclusion, _reasons(reason, notes), used, assumptions, _settled(conclusion, needs),
-        min(fresh) if fresh else None, question.purpose, policy,
-    )
-
-
-def may_rely(appraisal, policy, party, use, amount, tick):
-    """A positive answer is no permission.
-
-    The caller still needs current standing (CORE-102) and every other gate
-    before an effect.
-    """
+        assumptions = (premise,)
+    visible = set(conflicts) | set(refuted) | ({premise.premise} if assumptions else set())
+    if conclusion == "YES":
+        basis = {name for path, kind in zip(paths, ways) if kind == "YES" for name in path}
+    elif conclusion in ("NO", "CONFLICT"):
+        basis = set(names)
+    else:
+        basis = {name for path, kind in zip(paths, ways) if kind == "GAP" for name in path}
+    used = tuple(item for item, _control in chosen if item.predicate in visible | basis)
+    fresh = [item.usable_until for item in used if item.predicate in basis]
+    reasons, settles = _wording(conclusion, gaps, notes)
+    return Appraisal(conclusion, reasons, used, assumptions, settles, min(fresh) if fresh else None, question.scope.purpose, policy, question, tick, conflicts, refuted)
+def may_rely(appraisal, question, policy, party, use, amount, tick):
+    """Return whether this appraisal covers the proposed use, not permission."""
     if type(appraisal) is not Appraisal:
         raise ValueError("invalid appraisal")
+    _binding(question)
     _check_policy(policy)
     _text(party)
     _text(use)
     _whole(amount)
     _whole(tick)
     held = appraisal.assumptions[0] if appraisal.assumptions else None
+    if appraisal.question != question:
+        return Reliance(False, "different question", None)
     if appraisal.policy != policy:
         return Reliance(False, "appraised under another policy", None)
     if party != policy.party or use != policy.use or use != appraisal.purpose:
         return Reliance(False, "different party or use", None)
+    if tick < appraisal.appraised_at:
+        return Reliance(False, "before appraisal", None)
     if appraisal.fresh_until is not None and tick >= appraisal.fresh_until:
         return Reliance(False, "expired before use", None)
     if appraisal.conclusion == "YES":
-        if amount > policy.limit:
-            return Reliance(False, "above the policy limit", None)
-        return Reliance(True, "evidence covers this use", None)
+        return Reliance(amount <= policy.limit, "evidence covers this use" if amount <= policy.limit else "above the policy limit", None)
     if appraisal.conclusion == "GAP" and held is not None and party == held.bearer:
-        if amount > held.limit:
-            return Reliance(False, "assumption above its limit", held)
-        return Reliance(True, "named assumption", held)
+        allowed = amount <= held.limit
+        return Reliance(allowed, "named assumption" if allowed else "assumption above its limit", held)
     return Reliance(False, "not established", held)
-
-
 def observation_from_receipt(package, purchase, owner, verify, scope, usable_until):
-    """A checked commerce receipt shows that this issuer said so. Nothing more.
-
-    The value is True for a final effect and False for a closed or reversed one.
-    A pending receipt answers nothing, so it stays incomplete.
-    """
+    """Turn a checked receipt into a statement by its issuer, nothing more."""
     body = validate(package, purchase, owner, verify)
     _binding(scope)
     _whole(usable_until)
-    return Observation(
-        source=owner.issuer, control=frozenset({owner.issuer}), scope=scope,
-        predicate="issuer_said", value=body["disposition"] == "EFFECT_FINAL",
-        complete=body["disposition"] != "PENDING", usable_until=usable_until,
-    )
+    if scope.operation != purchase.intent.operation_id or scope.terms != purchase.intent.terms_cid:
+        raise ValueError("receipt scope differs from purchase")
+    return Observation(source=owner.issuer, control=frozenset({owner.issuer}), scope=scope, predicate="issuer_said", value=body["disposition"] == "EFFECT_FINAL", complete=body["disposition"] != "PENDING", usable_until=usable_until)

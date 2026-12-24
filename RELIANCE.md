@@ -1,58 +1,63 @@
 # Evidence and reliance
 
-A signed report can be true and still not answer the question you have to act on. This helper takes reports you already hold, applies a policy you already accepted, and says yes, no, gap, or conflict.
-
-It is an experimental, optional helper for proposed CORE-103. A yes is not permission to act. Before an effect, the caller still needs current standing (CORE-102) and every other gate.
+This optional, experimental helper applies proposed CORE-103, which nobody has ratified. It separates observations, conclusions and accepted trust when you must decide whether evidence covers a proposed use. A **YES grants no permission**: the caller must still check standing, authority and every other gate.
 
 ```python
-from wwaa_core.reliance import Observation, Policy, Question, appraise
-
-question = Question(
-    proposition="allocated while open",
-    operation="stay-17",
-    unit="room-4",
-    terms="terms-1",
-    audience="guest-a",
-    purpose="status",
-    time=100,
+from wwaa_core.reliance import (
+    Assumption, Observation, Policy, Question, Scope, appraise, may_rely,
 )
+
+scope = Scope(
+    operation="stay-17", unit="room-4", terms="terms-1",
+    audience="guest-a", purpose="status", time=100,
+)
+question = Question(proposition="allocated while open", scope=scope)
+trust = Assumption(premise="issuer_said", bearer="guest-a", limit=8)
 policy = Policy(
     needed=("allocated", "open"),
-    answers=(("monitor", "allocated"), ("calendar", "open")),
-    party="guest-a",
-    use="status",
-    limit=8,
+    answers=(
+        ("monitor", "allocated"), ("calendar", "open"),
+        ("audit", "open"), ("inn", "issuer_said"),
+    ),
+    party="guest-a", use="status", limit=8, assumption=trust,
 )
-scope = question.scope()
-monitor = Observation(
-    source="monitor", control=frozenset({"inspector"}), scope=scope,
-    predicate="allocated", value=True, complete=True, usable_until=110,
-)
-open_room = Observation(
-    source="calendar", control=frozenset({"registrar"}), scope=scope,
-    predicate="open", value=True, complete=True, usable_until=110,
-)
-closed_room = Observation(
-    source="calendar", control=frozenset({"registrar"}), scope=scope,
-    predicate="open", value=False, complete=True, usable_until=110,
-)
-yes = appraise(question, (monitor, open_room), policy, 100)
-gap = appraise(question, (monitor,), policy, 100)
-no = appraise(question, (closed_room,), policy, 100)
+
+def report(source, predicate, value, control):
+    return Observation(
+        source=source, predicate=predicate, value=value, scope=scope,
+        control=frozenset({control}), complete=True, usable_until=110,
+    )
+
+monitor = report("monitor", "allocated", True, "inspector")
+opened = report("calendar", "open", True, "registrar")
+closed = report("calendar", "open", False, "registrar")
+contradiction = report("audit", "open", False, "auditor")
+inn = report("inn", "issuer_said", True, "inn")
+
+yes = appraise(question, (monitor, opened), policy, 100)
+gap = appraise(question, (monitor, inn), policy, 100)
+no = appraise(question, (closed,), policy, 100)
+conflict = appraise(question, (monitor, opened, contradiction), policy, 100)
+decision = may_rely(gap, question, policy, "guest-a", "status", 8, 100)
+
+print(yes.conclusion, gap.conclusion, no.conclusion, conflict.conclusion)
+print(decision.rely, decision.reason, decision.assumption.premise)
+# YES GAP NO CONFLICT
+# True named assumption issuer_said
 ```
 
-`yes.conclusion` is YES. `gap.conclusion` is GAP. `no.conclusion` is NO. A no on one way to answer the question does not close a different way.
+`alternatives` holds other complete ways to answer the same question. `sources_each` is the number of sources with disjoint control required for each affirmative predicate. `control=None` means unknown independence and fills no seat. A usable affirming copy fills no seat; a usable authorized refuting copy still counts.
 
 | What it checks | What it cannot know |
 | --- | --- |
-| Each required fact is present, on time, and from a named source. A pending receipt answers nothing | Whether that report is actually true |
-| A no closes the question only when every way is no | Who may act, or whether standing is current |
-| How many named sources of one fact have disjoint control groups | Any gate besides this policy |
+| Scope, named authority, completeness and expiry | Whether a report is true |
+| Contradictions, refutations, alternatives and missing evidence | Who has authority to act |
+| Disjoint control groups and unknown independence | Undisclosed common control |
+| Question, policy, party, use, amount and appraisal time at reliance | Current standing or later corrections |
+| A named, bounded assumption on a GAP | Whether the assumption is justified |
 
-`may_rely(appraisal, policy, party, use, amount, tick)` answers for one party, one use and one amount. It refuses an appraisal that was made under another policy or whose evidence has expired. A report marked `copy_of` is left out, and the reasons say so.
+`observation_from_receipt` converts a validated receipt into an `issuer_said` observation only after checking its operation and terms against the purchase. Pending receipts remain incomplete.
 
-Run this from the SDK repository root:
+Callers must inspect `Appraisal.conclusion`, `conflicts`, `refuted`, `reasons`, `used`, `assumptions`, `settles` and `fresh_until`. `conflicts` and `refuted` remain populated even when another way is YES. `Reliance.rely` is the decision; also read `reason` and `assumption`. `bool(Reliance)` returns `rely`.
 
-```sh
-python -m pytest tests/test_reliance.py tests/test_reliance_limits.py
-```
+A question's `scope.audience` says who may see it, not who may rely. Reusing an appraisal requires the same `Question`; `may_rely` refuses a different question or policy, an earlier time, expired evidence, or an amount above the applicable limit.

@@ -7,12 +7,16 @@ from pathlib import Path
 import pytest
 
 from wwaa_core.reliance import (
-    Assumption, Observation, Policy, Question, appraise, may_rely, observation_from_receipt,
+    Assumption, Observation, Policy, Question, Scope, appraise, may_rely,
+    observation_from_receipt,
 )
 
 QUESTION = Question(
-    proposition="allocated while open", operation="stay-17", unit="room-4",
-    terms="terms-1", audience="guest-a", purpose="status", time=100,
+    proposition="allocated while open",
+    scope=Scope(
+        operation="stay-17", unit="room-4", terms="terms-1",
+        audience="guest-a", purpose="status", time=100,
+    ),
 )
 TRUST = Assumption(premise="issuer_said", bearer="guest-a", limit=8)
 ROOM = (
@@ -32,7 +36,7 @@ def policy(needed=("allocated", "open"), alternatives=(), answers=ROOM, sources_
 
 def obs(source, predicate, value, control, **over):
     return Observation(
-        source=source, control=control, scope=over.get("scope", QUESTION.scope()),
+        source=source, control=control, scope=over.get("scope", QUESTION.scope),
         predicate=predicate, value=value, complete=over.get("complete", True),
         usable_until=over.get("until", 110), copy_of=over.get("copy_of"),
     )
@@ -59,7 +63,155 @@ def test_readme_example():
     assert namespace["yes"].conclusion == "YES"
     assert namespace["gap"].conclusion == "GAP"
     assert namespace["no"].conclusion == "NO"
+    assert namespace["conflict"].conclusion == "CONFLICT"
     assert namespace["yes"].assumptions == ()
+    assert namespace["decision"].rely is True
+    assert namespace["decision"].assumption is namespace["trust"]
+
+
+def test_f1_unites_usable_control_and_unknown_makes_it_unknown():
+    rule = policy(
+        needed=("allocated",),
+        answers=(("monitor", "allocated"), ("audit", "allocated")),
+        sources_each=2, assumption=None,
+    )
+    seen = (
+        obs("monitor", "allocated", True, frozenset({"inspector"}), until=120),
+        obs("monitor", "allocated", True, frozenset({"auditor"}), until=180),
+        obs("audit", "allocated", True, frozenset({"inspector"}), until=180),
+    )
+    found = appraise(QUESTION, seen, rule, 100)
+    assert found.conclusion == "GAP"
+    assert "shared control: allocated" in found.reasons
+    unknown = appraise(QUESTION, seen[:1] + (
+        obs("monitor", "allocated", True, None, until=180), seen[2],
+    ), rule, 100)
+    assert unknown.conclusion == "GAP"
+    assert "unknown independence: allocated" in unknown.reasons
+
+
+def test_f2_refuting_copy_counts_but_affirming_copy_fills_no_seat():
+    rule = policy(
+        needed=("open",), answers=(("calendar", "open"), ("relay", "open")),
+        sources_each=2, assumption=None,
+    )
+    opened = obs("calendar", "open", True, frozenset({"registrar"}))
+    affirming = obs("relay", "open", True, frozenset({"other"}), copy_of="calendar")
+    assert appraise(QUESTION, (opened, affirming), rule, 100).conclusion == "GAP"
+    refuting = obs("relay", "open", False, frozenset({"other"}), copy_of="calendar")
+    found = appraise(QUESTION, (opened, refuting), rule, 100)
+    assert found.conclusion == "CONFLICT"
+    assert refuting in found.used
+    assert may_rely(found, QUESTION, rule, "guest-a", "status", 8, 100).rely is False
+    for weak in (replace(refuting, complete=False), replace(refuting, usable_until=100)):
+        weak_found = appraise(QUESTION, (opened, weak), rule, 100)
+        assert weak_found.conclusion == "GAP"
+        assert weak_found.conflicts == ()
+
+
+def test_f3_conflicts_and_refutations_stay_visible():
+    clash = (
+        obs("monitor", "allocated", True, frozenset({"inspector"})),
+        obs("audit", "allocated", False, frozenset({"auditor"})),
+        obs("calendar", "open", True, frozenset({"registrar"})),
+        obs("relay", "open", False, frozenset({"other"})),
+        obs("witness", "witness", True, frozenset({"clerk"})),
+    )
+    rule = policy(
+        alternatives=(("witness",),),
+        answers=ROOM + (
+            ("audit", "allocated"), ("relay", "open"), ("witness", "witness"),
+        ),
+        assumption=None,
+    )
+    found = appraise(QUESTION, clash, rule, 100)
+    assert found.conclusion == "YES"
+    assert found.conflicts == ("allocated", "open")
+    premise_rule = policy(
+        needed=("allocated",),
+        answers=(("monitor", "allocated"), ("inn", "issuer_said"), ("audit", "issuer_said")),
+    )
+    premise = appraise(QUESTION, (
+        obs("inn", "issuer_said", True, frozenset({"inn"})),
+        obs("audit", "issuer_said", False, frozenset({"auditor"})),
+    ), premise_rule, 100)
+    assert premise.conflicts == ("issuer_said",)
+    assert premise.assumptions == ()
+    no_and_gap = appraise(QUESTION, (
+        obs("calendar", "open", False, frozenset({"registrar"})),
+    ), rule, 100)
+    assert no_and_gap.conclusion == "GAP"
+    assert no_and_gap.refuted == ("open",)
+
+
+def test_f4_reliance_truth_is_the_rely_field():
+    found = appraise(QUESTION, (), policy(), 100)
+    refused = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100)
+    assert refused.rely is False
+    assert bool(refused) is False
+    established = appraise(QUESTION, (
+        obs("monitor", "allocated", True, frozenset({"inspector"})),
+        obs("calendar", "open", True, frozenset({"registrar"})),
+    ), policy(), 100)
+    assert bool(may_rely(established, QUESTION, policy(), "guest-a", "status", 8, 100)) is True
+
+
+def test_f5_reliance_is_bound_to_question_policy_and_appraisal_time():
+    seen = (obs("monitor", "allocated", True, frozenset({"inspector"})),)
+    rule = policy(needed=("allocated",), assumption=None)
+    found = appraise(QUESTION, seen, rule, 100)
+    assert found.question == QUESTION
+    assert found.appraised_at == 100
+    other = replace(QUESTION, scope=replace(QUESTION.scope, operation="stay-99"))
+    assert may_rely(found, other, rule, "guest-a", "status", 8, 100).rely is False
+    assert may_rely(found, QUESTION, policy(needed=("open",)), "guest-a", "status", 8, 100).rely is False
+    assert may_rely(found, QUESTION, rule, "guest-a", "status", 8, 99).rely is False
+    viewed = replace(QUESTION, scope=replace(QUESTION.scope, audience="someone-else"))
+    audience_found = appraise(viewed, (
+        obs("monitor", "allocated", True, frozenset({"inspector"}), scope=viewed.scope),
+    ), rule, 100)
+    assert may_rely(audience_found, viewed, rule, "guest-a", "status", 8, 100).rely is True
+
+
+def test_f6_assumption_cannot_exceed_policy_limit():
+    invalid = policy(assumption=Assumption(premise="issuer_said", bearer="guest-a", limit=9))
+    with pytest.raises(ValueError, match="assumption limit exceeds policy limit"):
+        appraise(QUESTION, (), invalid, 100)
+    found = appraise(QUESTION, (), policy(), 100)
+    with pytest.raises(ValueError, match="assumption limit exceeds policy limit"):
+        may_rely(found, QUESTION, invalid, "guest-a", "status", 8, 100)
+
+
+def test_f7_alternatives_must_be_a_tuple():
+    with pytest.raises(ValueError, match="invalid policy paths"):
+        appraise(QUESTION, (), policy(alternatives=[("witness",)]), 100)
+
+
+def test_f8_receipt_scope_must_match_purchase_operation_and_terms():
+    package, purchase, owner, verify = _signed("EFFECT_FINAL")
+    for field in ("operation", "terms"):
+        wrong = replace(QUESTION.scope, **{field: "different"})
+        with pytest.raises(ValueError, match="receipt scope differs from purchase"):
+            observation_from_receipt(package, purchase, owner, verify, wrong, 110)
+
+
+def test_f9_ignored_reports_change_nothing_and_source_gaps_name_the_predicate():
+    good = obs("calendar", "open", True, frozenset({"registrar"}))
+    rule = policy(needed=("open",), assumption=None)
+    alien = obs(
+        "calendar", "open", False, frozenset({"registrar"}),
+        scope=replace(QUESTION.scope, operation="stay-99"), until=250,
+    )
+    unauthorized = obs("stranger", "open", False, frozenset({"other"}), copy_of="calendar")
+    assert appraise(QUESTION, (good, alien, unauthorized), rule, 100) == appraise(
+        QUESTION, (good,), rule, 100)
+    need_two = policy(
+        needed=("open",), answers=(("calendar", "open"), ("relay", "open")),
+        sources_each=2, assumption=None,
+    )
+    found = appraise(QUESTION, (good,), need_two, 100)
+    assert "too few independent sources: open" in found.reasons
+    assert "open" in found.settles[0]
 
 
 def test_two_histories_and_every_visible_subset():
@@ -91,7 +243,7 @@ def test_two_histories_and_every_visible_subset():
             else:
                 assert found.assumptions == ()
             if found.conclusion == "YES":
-                decision = may_rely(found, rule, "guest-a", "status", 8, 100)
+                decision = may_rely(found, QUESTION, rule, "guest-a", "status", 8, 100)
                 assert decision.rely is True
                 assert decision.assumption is None
                 assert tuple(item.source for item in found.used) == ("monitor", "calendar")
@@ -145,7 +297,7 @@ def test_other_scope_changes_nothing():
     )
     alien = obs(
         "calendar", "open", False, frozenset({"registrar"}),
-        scope=replace(QUESTION.scope(), operation="stay-18"),
+        scope=replace(QUESTION.scope, operation="stay-18"),
     )
     found = appraise(QUESTION, good + (alien,), policy(), 100)
     alone = appraise(QUESTION, good, policy(), 100)
@@ -207,7 +359,7 @@ def test_overlapping_control_is_one_source():
     )
     found = appraise(QUESTION, seen, rule, 100)
     assert found.conclusion == "GAP"
-    assert "shared control" in found.reasons
+    assert any(reason.startswith("shared control") for reason in found.reasons)
 
 
 def test_sources_for_different_facts_do_not_corroborate():
@@ -217,7 +369,8 @@ def test_sources_for_different_facts_do_not_corroborate():
     )
     found = appraise(QUESTION, seen, policy(sources_each=2), 100)
     assert found.conclusion == "GAP"
-    assert "shared control" in found.reasons
+    assert "too few independent sources: allocated" in found.reasons
+    assert "too few independent sources: open" in found.reasons
 
 
 def test_two_disjoint_sources_of_one_fact():
@@ -303,7 +456,8 @@ def test_a_complete_yes_survives_a_no_on_another_path():
     )
     found = appraise(QUESTION, seen, rule, 100)
     assert found.conclusion == "YES"
-    assert [item.source for item in found.used] == ["witness"]
+    assert found.refuted == ("open",)
+    assert {item.source for item in found.used} == {"calendar", "witness"}
 
 
 def test_a_no_closes_only_its_own_way():
@@ -333,12 +487,13 @@ def test_a_conflict_stands_until_another_way_is_yes():
     witness = obs("witness", "witness", True, frozenset({"clerk"}))
     found = appraise(QUESTION, clash + (witness,), rule, 100)
     assert found.conclusion == "YES"
-    assert [item.source for item in found.used] == ["witness"]
+    assert found.conflicts == ("allocated",)
+    assert {item.source for item in found.used} == {"monitor", "audit", "witness"}
 
 
 def test_assumption_remains_a_gap():
     found = appraise(QUESTION, (obs("inn", "issuer_said", True, frozenset({"inn"})),), policy(), 100)
-    decision = may_rely(found, policy(), "guest-a", "status", 8, 100)
+    decision = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100)
     assert found.conclusion == "GAP"
     assert found.assumptions == (TRUST,)
     assert decision.rely is True
@@ -347,7 +502,7 @@ def test_assumption_remains_a_gap():
 
 def test_assumption_above_its_limit():
     found = appraise(QUESTION, (obs("inn", "issuer_said", True, frozenset({"inn"})),), policy(), 100)
-    decision = may_rely(found, policy(), "guest-a", "status", 9, 100)
+    decision = may_rely(found, QUESTION, policy(), "guest-a", "status", 9, 100)
     assert found.conclusion == "GAP"
     assert decision.rely is False
     assert decision.assumption is TRUST
@@ -361,8 +516,8 @@ def test_expiry_between_appraisal_and_use():
     )
     found = appraise(QUESTION, seen, policy(), 100)
     assert found.conclusion == "YES"
-    assert may_rely(found, policy(), "guest-a", "status", 8, 109).rely is True
-    later = may_rely(found, policy(), "guest-a", "status", 8, 110)
+    assert may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 109).rely is True
+    later = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 110)
     assert later.rely is False
     assert later.reason == "expired before use"
     assert found.conclusion == "YES"
@@ -374,9 +529,9 @@ def test_a_different_use_is_refused():
         obs("calendar", "open", True, frozenset({"registrar"})),
     )
     found = appraise(QUESTION, seen, policy(), 100)
-    assert may_rely(found, policy(), "guest-a", "charge", 8, 100).rely is False
-    assert may_rely(found, policy(), "other", "status", 8, 100).rely is False
-    assert may_rely(found, policy(), "guest-a", "status", 8, 100).rely is True
+    assert may_rely(found, QUESTION, policy(), "guest-a", "charge", 8, 100).rely is False
+    assert may_rely(found, QUESTION, policy(), "other", "status", 8, 100).rely is False
+    assert may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100).rely is True
 
 
 def test_evidenced_reliance_stops_at_the_policy_limit():
@@ -385,8 +540,8 @@ def test_evidenced_reliance_stops_at_the_policy_limit():
         obs("calendar", "open", True, frozenset({"registrar"})),
     )
     found = appraise(QUESTION, seen, policy(), 100)
-    assert may_rely(found, policy(), "guest-a", "status", 9, 100).rely is False
-    assert may_rely(found, policy(), "guest-a", "status", 8, 100).rely is True
+    assert may_rely(found, QUESTION, policy(), "guest-a", "status", 9, 100).rely is False
+    assert may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100).rely is True
 
 
 def test_malformed_values_raise():
@@ -412,7 +567,7 @@ def test_malformed_values_raise():
 def test_caller_that_ignores_the_result():
     account = {"balance": 8}
     found = appraise(QUESTION, (), policy(), 100)
-    decision = may_rely(found, policy(), "guest-a", "status", 8, 100)
+    decision = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100)
     account["booked"] = True
     assert decision.rely is False
     assert account["balance"] == 8
@@ -420,7 +575,7 @@ def test_caller_that_ignores_the_result():
 
 
 def test_a_weak_report_does_not_hide_a_stronger_one():
-    other = replace(QUESTION.scope(), operation="stay-18")
+    other = replace(QUESTION.scope, operation="stay-18")
     weak = (
         obs("monitor", "allocated", True, frozenset({"inspector"}), complete=False),
         obs("monitor", "allocated", True, frozenset({"inspector"}), until=100),
@@ -452,7 +607,7 @@ def test_order_does_not_change_the_conclusion():
     copy = obs("relay", "allocated", True, frozenset({"other"}), copy_of="monitor")
     alien = obs(
         "calendar", "open", False, frozenset({"registrar"}),
-        scope=replace(QUESTION.scope(), operation="stay-18"),
+        scope=replace(QUESTION.scope, operation="stay-18"),
     )
     rows = (fresh, stale, calendar, copy, alien)
     rule = policy(answers=ROOM + (("relay", "allocated"),))
@@ -527,10 +682,13 @@ def test_matches_a_separate_reading_of_the_rules():
     slots = (None,) + tuple((value, control) for value in (True, False) for control in controls)
     keys = tuple((source, predicate) for source in sources for predicate in predicates)
     question = Question(
-        proposition="p0 and p1", operation="op", unit="unit",
-        terms="terms", audience="guest", purpose="status", time=10,
+        proposition="p0 and p1",
+        scope=Scope(
+            operation="op", unit="unit", terms="terms",
+            audience="guest", purpose="status", time=10,
+        ),
     )
-    scope = question.scope()
+    scope = question.scope
     pool = {}
     for source, predicate in keys:
         for value, control in slots[1:]:
@@ -565,6 +723,96 @@ def test_matches_a_separate_reading_of_the_rules():
             assert found == _oracle(reports, ways, 2)
         checked += 1
     assert checked == 7 ** 6
+
+
+def _extended_oracle(slots, need):
+    """Independent reading with copies, two ways, and a trust premise."""
+    usable = {}
+    for (source, predicate), slot in slots.items():
+        if slot is None:
+            continue
+        value, control, complete, until, copy_of = slot
+        if not complete or until <= 10 or (copy_of is not None and value is True):
+            continue
+        usable.setdefault((source, predicate), []).append((value, control))
+
+    def fact(predicate):
+        rows = [row for (source, name), values in usable.items() if name == predicate for row in values]
+        values = {value for value, _control in rows}
+        if not values:
+            return "GAP"
+        if len(values) > 1:
+            return "CONFLICT"
+        if False in values:
+            return "NO"
+        groups = [control for value, control in rows if control is not None]
+        return "YES" if _oracle_seats(groups) >= need else "GAP"
+
+    facts = {name: fact(name) for name in ("p0", "p1", "issuer_said")}
+    ways = (facts["p0"], facts["p1"])
+    if "YES" in ways:
+        conclusion = "YES"
+    elif "CONFLICT" in ways:
+        conclusion = "CONFLICT"
+    elif all(kind == "NO" for kind in ways):
+        conclusion = "NO"
+    else:
+        conclusion = "GAP"
+    conflicts = tuple(sorted(name for name, kind in facts.items() if kind == "CONFLICT"))
+    refuted = tuple(sorted(name for name, kind in facts.items() if kind == "NO"))
+    issuer_values = {
+        value for (_source, name), rows in usable.items() if name == "issuer_said"
+        for value, _control in rows
+    }
+    assumption = conclusion == "GAP" and issuer_values == {True}
+    return conclusion, conflicts, refuted, assumption
+
+
+def test_extended_arrangements_match_the_separate_reading():
+    variants = (
+        None,
+        (True, frozenset({"a"}), True, 20, None),
+        (True, frozenset({"b"}), True, 20, None),
+        (True, None, True, 20, None),
+        (True, frozenset({"a"}), True, 20, "s0"),
+        (False, frozenset({"b"}), True, 20, "s0"),
+        (False, frozenset({"a"}), True, 20, None),
+        (True, frozenset({"a"}), False, 20, None),
+        (True, frozenset({"a"}), True, 10, None),
+    )
+    p1_variants = (
+        None,
+        (True, frozenset({"witness"}), True, 20, None),
+        (False, frozenset({"witness"}), True, 20, None),
+    )
+    inn = (True, frozenset({"inn"}), True, 20, None)
+    answers = (
+        ("s0", "p0"), ("s1", "p0"), ("witness", "p1"), ("inn", "issuer_said"),
+    )
+    checked = 0
+    for s0, s1, p1, has_inn, need in product(variants, variants, p1_variants, (False, True), (1, 2)):
+        slots = {("s0", "p0"): s0, ("s1", "p0"): s1, ("witness", "p1"): p1}
+        if has_inn:
+            slots[("inn", "issuer_said")] = inn
+        rows = tuple(
+            Observation(
+                source=source, predicate=predicate, value=slot[0], control=slot[1],
+                complete=slot[2], usable_until=slot[3], copy_of=slot[4], scope=QUESTION.scope,
+            )
+            for (source, predicate), slot in slots.items() if slot is not None
+        )
+        rule = Policy(
+            needed=("p0",), alternatives=(("p1",),), answers=answers,
+            party="guest-a", use="status", limit=8, sources_each=need, assumption=TRUST,
+        )
+        found = appraise(QUESTION, rows, rule, 10)
+        expected = _extended_oracle(slots, need)
+        actual = (found.conclusion, found.conflicts, found.refuted, bool(found.assumptions))
+        assert actual == expected
+        decision = may_rely(found, QUESTION, rule, "guest-a", "status", 8, 10)
+        assert decision.rely == (found.conclusion == "YES" or expected[3])
+        checked += 1
+    assert checked == 972
 
 
 def _signed(state):
@@ -608,13 +856,13 @@ def _signed(state):
 
 def test_receipt_is_only_the_issuer_statement():
     package, purchase, owner, verify = _signed("EFFECT_FINAL")
-    said = observation_from_receipt(package, purchase, owner, verify, QUESTION.scope(), 110)
+    said = observation_from_receipt(package, purchase, owner, verify, QUESTION.scope, 110)
     assert said.predicate == "issuer_said"
     assert said.value is True
     assert said.control == frozenset({"inn"})
     fenced, fenced_purchase, fenced_owner, fenced_verify = _signed("FENCED_UNUSED")
     denied = observation_from_receipt(
-        fenced, fenced_purchase, fenced_owner, fenced_verify, QUESTION.scope(), 110)
+        fenced, fenced_purchase, fenced_owner, fenced_verify, QUESTION.scope, 110)
     assert denied.predicate == "issuer_said"
     assert denied.value is False
     rule = policy()
@@ -634,7 +882,7 @@ def test_receipt_is_only_the_issuer_statement():
 
 def test_a_pending_receipt_is_no_answer():
     package, purchase, owner, verify = _signed("PENDING")
-    waiting = observation_from_receipt(package, purchase, owner, verify, QUESTION.scope(), 110)
+    waiting = observation_from_receipt(package, purchase, owner, verify, QUESTION.scope, 110)
     rule = policy(needed=("issuer_said",), assumption=None)
     found = appraise(QUESTION, (waiting,), rule, 100)
     assert (found.conclusion, "incomplete" in found.reasons) == ("GAP", True)
@@ -644,6 +892,6 @@ def test_an_appraisal_counts_only_under_its_own_policy():
     seen = (obs("monitor", "allocated", True, frozenset({"inspector"})),)
     weak = policy(needed=("allocated",))
     found = appraise(QUESTION, seen, weak, 100)
-    assert may_rely(found, weak, "guest-a", "status", 8, 100).rely is True
-    refused = may_rely(found, policy(), "guest-a", "status", 8, 100)
+    assert may_rely(found, QUESTION, weak, "guest-a", "status", 8, 100).rely is True
+    refused = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100)
     assert (refused.rely, refused.reason) == (False, "appraised under another policy")
