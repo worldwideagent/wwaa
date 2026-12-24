@@ -1,0 +1,69 @@
+{
+  "Need": {
+    "Scope": {
+      "Observer": "demo:observer",
+      "Domain": "refunds",
+      "Policy": "private-1",
+      "Cohort": "demo-1",
+      "Use": "review",
+      "Audience": "demo"
+    },
+    "Principal": "demo:buyer",
+    "Authority": "grant-1",
+    "Service": {
+      "Capability": "temporal-standing.examine",
+      "Release": "v1",
+      "Terms": "terms-v1",
+      "Proof": "proof-v1",
+      "Effect": "observe",
+      "Transport": "HTTPS"
+    },
+    "Adapter": [],
+    "Settlement": [],
+    "Rails": [],
+    "AllowFree": true,
+    "Trial": true,
+    "MaxExposure": 0
+  },
+  "Pins": [
+    {
+      "issuer": "demo:service",
+      "role": "service",
+      "capability": "temporal-standing.examine",
+      "audience": "demo",
+      "Public": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
+      "First": 1,
+      "Last": 99,
+      "Start": 1700000000,
+      "End": 2000000000,
+      "Skew": 1,
+      "Endpoint": "https://service.example/api",
+      "Control": "demo:control",
+      "Active": true
+    }
+  ],
+  "Approvals": [
+    {
+      "Subject": {
+        "Basis": "sha256:7d7f638a99f3236aceaf44a041503afca3cfe816a898740e9c6a20adc7e2ab2c",
+        "Control": "demo:control",
+        "Role": "service"
+      },
+      "Scope": {
+        "Observer": "demo:observer",
+        "Domain": "refunds",
+        "Policy": "private-1",
+        "Cohort": "demo-1",
+        "Use": "review",
+        "Audience": "demo"
+      },
+      "Principal": "demo:buyer",
+      "Authority": "grant-1",
+      "Target": "",
+      "Mapping": "demo:verified-contract-v1",
+      "Exposure": 0,
+      "Until": 2000000000
+    }
+  ],
+  "Histories": []
+}

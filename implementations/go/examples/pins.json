@@ -1,0 +1,17 @@
+[
+  {
+    "issuer": "demo:service",
+    "role": "service",
+    "capability": "temporal-standing.examine",
+    "audience": "demo",
+    "Public": "O2onvM62pC1io6jQKm8Nc2UyFXcd4kOmOsBIoYtZ2ik",
+    "First": 1,
+    "Last": 99,
+    "Start": 1700000000,
+    "End": 2000000000,
+    "Skew": 1,
+    "Endpoint": "https://service.example/api",
+    "Control": "demo:control",
+    "Active": true
+  }
+]

@@ -1,0 +1,28 @@
+{
+ "profile":"WWAP-SERVICE/0.1",
+ "status":"independent local review only",
+ "supported":[
+  {"clause":"SD-01, PROFILE 2","feature":"strict pilot offers, withdrawals, catalogs, local JCS and Ed25519 agreement"},
+  {"clause":"PROFILE 2 updates","feature":"replayable authenticated sequence journal, quarantine and source retention"},
+  {"clause":"SD-02, PROFILE 3.1-3","feature":"exact predicates, free paths and one settlement join"},
+  {"clause":"SD-03, PROFILE 4","feature":"replaceable private shortlist, observed and explicit trial"},
+  {"clause":"CONFORMANCE 5-21","feature":"nine synthetic cases and 27 comparisons"}
+ ],
+ "partial":[
+  {"clause":"SD-01, PROFILE 1, Appendix A","feature":"closed local manifest subset, named files and HTTPS reads, HTTP demo publisher, exact version only"},
+  {"clause":"SD-02, PROFILE 3.4","feature":"one free adapter bound to externally checked terms and downstream basis"},
+  {"clause":"SD-04, PROFILE 3.6","feature":"discovery only, no commitment or authority transfer"},
+  {"clause":"SD-05, FLW-025","feature":"role and use attribution in private records, no beneficiary inference"},
+  {"clause":"SD-06, CORE-103","feature":"caller verified scoped evidence, no independent observation collection"},
+  {"clause":"SD-07, LIQ-012, LIQ-017","feature":"one reconciled net fee and one supported beneficiary per unit, external lineage and control checks"},
+  {"clause":"SD-08","feature":"local revision replay, correction and expiry, trusted checkpoint required"}
+ ],
+ "unsupported":[
+  {"clause":"PROFILE 1, NET-013-016","feature":"remote ranked responses, delegated signing and Interest-Consult","reason":"no negotiated relay or delegation contract"},
+  {"clause":"PROFILE 2, Appendix A","feature":"general envelope negotiation, PQ assurance and live key status","reason":"external agreement and authority required"},
+  {"clause":"SD-02, PROFILE 3","feature":"paid adapter chains and MCP or A2A execution","reason":"missing independent fee and runtime contracts"},
+  {"clause":"SD-03/04, CORE-102","feature":"trial execution, quotes, commitments, settlement, PAYMENT_UNKNOWN recovery","reason":"no mandate, writer, exposure journal or driver"},
+  {"clause":"SD-05/07, PROFILE 4","feature":"royalties, multi-fee allocations, monetary effects, propagation","reason":"no funded grant, ledger or trust graph"},
+  {"clause":"SD-08, CONFORMANCE 23-29","feature":"tamper or rollback resistant storage, live interoperability certification","reason":"requires external checkpoint owner and independent operators"}
+ ]
+}
