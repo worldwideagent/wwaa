@@ -410,31 +410,108 @@ def test_a_refused_key_stays_visible_after_a_restart():
     assert not d.incomplete and d.search(CAP, trials=True, **ARGS).complete
     with pytest.raises(ValueError, match="full"):
         d.ingest(publish(s | {"issuer": "demo:one-more"}, lambda _: "ok"))
-    assert d.incomplete
-    after = Directory(verify, incomplete=d.incomplete)
-    for record in d.snapshot():
-        after.ingest(record)
+    assert d.incomplete and not d.dropped
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
     page = after.search(CAP, trials=True, **ARGS)
-    assert not page.complete and page.reasons == ("catalog_full",)
+    assert not page.complete and page.reasons == ("handover",) and after.incomplete
     with pytest.raises(ValueError):
         Directory(verify, incomplete=1)
 
 
-def test_a_successor_that_lacks_a_retired_key_can_say_so():
+def test_a_successor_that_lacks_a_retired_key_says_so():
     body = offers()[0] | {"rails": []}
-    d = Directory(lambda *_: True)
-    d.ingest(publish(body, lambda _: "retired"))
-    refused = 0
-    after = Directory(lambda issuer, message, signature: signature != "retired")
-    for record in d.snapshot():
-        try:
-            after.ingest(record)
-        except ValueError as error:
-            refused += str(error) == "signature or role rejected"
-    assert refused == 1  # The sign that SERVICES.md names.
-    after = Directory(lambda issuer, message, signature: signature != "retired", incomplete=True)
+    accepted = {"retired", "new"}
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    d.ingest(publish(body | {"sequence": 5}, lambda _: "retired"))
+    d.ingest(publish(body | {"issuer": "demo:fine"}, lambda _: "new"))
+    accepted.remove("retired")
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
     page = after.search(CAP, trials=True, **ARGS)
-    assert not page.matches and not page.complete
+    assert [m.provider.issuer for m in page.matches] == ["demo:fine"]
+    assert not page.complete and page.reasons == ("witness_overflow",)
+    # Only a need that this key could meet is affected.
+    assert after.search(CAP, trials=True, issuers=["demo:fine"], **ARGS).complete
+    assert after.search("other.capability", trials=True, **ARGS).complete
+    # A lower sequence does not end it, and the next successor still learns of it.
+    after.ingest(publish(body | {"sequence": 4}, lambda _: "new"))
+    assert not after.search(CAP, trials=True, **ARGS).complete
+    third = Directory.restore(after.snapshot(), verify, incomplete=after.incomplete, dropped=after.dropped)
+    assert third.dropped == after.dropped and not third.search(CAP, trials=True, **ARGS).complete
+    after.ingest(publish(body | {"sequence": 5}, lambda _: "new"))
+    page = after.search(CAP, trials=True, **ARGS)
+    assert page.complete and len(page.matches) == 2
+
+
+def test_a_key_that_was_changed_in_time_is_no_loss():
+    body = offers()[0] | {"rails": []}
+    accepted = {"old", "new"}
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    for signature in ("old", "new"):
+        d.ingest(publish(body, lambda _: signature))
+    accepted.remove("old")
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
+    page = after.search(CAP, trials=True, **ARGS)
+    assert len(page.matches) == 1 and page.complete and not after.dropped
+
+
+def test_a_dropped_signature_concerns_its_own_key_only():
+    body = offers()[0] | {"rails": []}
+    accepted = set(map(str, range(9)))
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    for n in range(9):
+        d.ingest(publish(body, lambda _: str(n)))
+    assert not d.incomplete and len(d.dropped) == 1
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
+    assert after.dropped == d.dropped and after.search(CAP, trials=True, **ARGS).complete
+    accepted = {"8"}
+    page = after.search(CAP, trials=True, **ARGS)
+    assert not page.complete and page.reasons == ("witness_overflow",)
+    accepted = {"0"}
+    after.ingest(publish(body | {"sequence": 2}, lambda _: "0"))
+    page = after.search(CAP, trials=True, **ARGS)
+    assert page.complete and len(page.matches) == 1 and not after.dropped
+    for wrong in ((("a", "service", "c"), 1), (("a", "service", "c", "d"), -1), (("a", "service", "c", 4), 1)):
+        with pytest.raises(ValueError):
+            Directory.restore((), verify, dropped=(wrong,))
+    assert Directory.restore((b"broken",), verify).incomplete
+
+
+def test_reading_every_source_again_settles_what_was_missing():
+    body = offers()[0] | {"rails": []}
+    record = json.loads(publish(body, lambda _: "ok"))
+    key = tuple(body[k] for k in ("issuer", "role", "capability", "audience"))
+    fetch = lambda url: json.dumps({"service_catalog": [record] if "good" in url else [{}]}).encode()
+
+    def successor():
+        return Directory.restore((), lambda *_: True, incomplete=True, dropped=((key, 9),))
+
+    d = successor()
+    d.refresh(["https://good.example"], fetch)  # Nobody said that this is every source.
+    assert d.incomplete and d.dropped and not d.search(CAP, trials=True, **ARGS).complete
+    d.refresh(["https://good.example"], fetch, all_sources=True)
+    assert not d.incomplete and not d.dropped and d.search(CAP, trials=True, **ARGS).complete
+    d = successor()
+    d.refresh(["https://good.example", "https://bad.example"], fetch, all_sources=True)
+    assert d.incomplete and d.dropped
+    with pytest.raises(ValueError):
+        d.refresh([], fetch, all_sources=True)
+
+
+def test_nothing_can_hide_an_offer_from_a_need_that_none_can_meet():
+    s, t = offers()
+    d = Directory(lambda *_: True)
+    for body in (s, t):
+        for release in ("v1", "v2"):
+            d.ingest(publish(body | {"release": release}, lambda _: "ok"))
+    assert not d.search(CAP, trials=True, **ARGS).complete
+    for need in ({"issuers": []}, {"settlers": []}, {"paid": "free", "asset_id": "EUR"},
+                 {"paid": "free", "required": ["refund"]}, {"paid": "free", "settlers": ["demo:any"]}):
+        assert d.search(CAP, trials=True, **need, **ARGS).complete, need
+    assert not d.search(CAP, trials=True, paid="free", **ARGS).complete
+    assert d.search(t["capability"], role="settlement", trials=True, paid="free", **ARGS).complete
 
 
 def test_a_record_above_the_size_limit_still_replaces_the_old_offer():

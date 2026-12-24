@@ -283,20 +283,57 @@ class Directory:
     """Local cache of origin statements, including tombstones and contested heads."""
 
     def __init__(self, verify, eligible=None, *, incomplete=False):
-        """Pass incomplete=True when the snapshot comes from a directory with `incomplete`."""
+        """Pass incomplete=True when a predecessor had to refuse a key. See restore()."""
         _check(eligible is None or callable(eligible), "eligible must be callable")
         _check(type(incomplete) is bool, "incomplete is a boolean")
         self._verify = verify
         self._eligible = eligible
         self._heads = {}
         self._sources = {}
-        self._overflow = incomplete
-        self._witness_overflow = set()
+        self._overflow = False
+        self._inherited = incomplete
+        self._dropped = {}  # key: the sequence at which a signature or a record is missing
+
+    @classmethod
+    def restore(cls, records, verify, eligible=None, *, incomplete=False, dropped=()):
+        """Continue from snapshot(), incomplete and dropped of a predecessor.
+
+        A record whose signature is no longer accepted is not taken over. Its key stays
+        marked, so that no answer calls itself complete while this could hide a candidate.
+        """
+        directory = cls(verify, eligible, incomplete=incomplete)
+        missing = [(tuple(key), sequence) for key, sequence in dropped]
+        for raw in records:
+            try:
+                directory.ingest(raw)
+            except (KeyError, TypeError, ValueError, UnicodeError):
+                try:
+                    body = parse_json(raw)
+                    _recognizable_header(body)
+                    key, sequence = _key(body), body["sequence"]
+                except (KeyError, TypeError, ValueError, UnicodeError):
+                    directory._inherited = True  # Nobody can say which key this was.
+                    continue
+                if key not in directory._heads or directory._heads[key][0] < sequence:
+                    missing.append((key, sequence))
+        for key, sequence in missing:
+            _check(len(key) == 4, "a dropped entry names issuer, role, capability and audience")
+            for name in key:
+                _name(name)
+            _nat(sequence)
+            if key not in directory._heads or directory._heads[key][0] <= sequence:
+                directory._dropped[key] = max(sequence, directory._dropped.get(key, 0))
+        return directory
 
     @property
     def incomplete(self):
-        """A key was refused or a signature dropped. Store it with the snapshot."""
-        return self._overflow or bool(self._witness_overflow)
+        """This directory or its predecessor refused a key. Store it with the snapshot."""
+        return self._overflow or self._inherited
+
+    @property
+    def dropped(self):
+        """Keys with a missing signature or record, each with its sequence. Store it too."""
+        return tuple(sorted(self._dropped.items()))
 
     def _authenticate(self, packet):
         _check(type(packet) is dict, "expected JSON object")
@@ -324,7 +361,8 @@ class Directory:
             return "STALE"
         if seq > prior:
             heads = {}
-            self._witness_overflow.discard(key)
+            if seq > self._dropped.get(key, 0):
+                self._dropped.pop(key, None)
         ref = digest(PROFILE + "/offer", body)
         if ref in heads:
             if sig not in heads[ref]:
@@ -336,9 +374,11 @@ class Directory:
                 if len(heads[ref]) < MAX_WITNESSES:
                     heads[ref][sig] = canon
                 else:
-                    self._witness_overflow.add(key)
+                    self._dropped[key] = seq
         elif len(heads) < 2:  # two witnesses suffice to quarantine equivocation
             heads[ref] = {sig: canon}
+        else:
+            self._dropped[key] = seq
         self._heads[key] = seq, heads
         if len(heads) > 1:
             return "CONFLICT"
@@ -355,14 +395,18 @@ class Directory:
     def snapshot(self):
         """Persist privately with an authenticated, rollback-protected checkpoint.
 
-        Store `incomplete` next to it. The records alone do not show what was refused.
+        Store `incomplete` and `dropped` next to it. The records alone do not show what
+        was refused. restore() reads all three.
         """
         return tuple(raw for key in sorted(self._heads)
                      for _, witnesses in sorted(self._heads[key][1].items())
                      for _, raw in sorted(witnesses.items()))
 
-    def refresh(self, origins, fetch, *, max_contacts=8):
+    def refresh(self, origins, fetch, *, max_contacts=8, all_sources=False):
         """Fetch an additive manifest section through caller-supplied read-only I/O.
+
+        all_sources=True says that these origins are every source there is, also those of
+        a predecessor. When each one was searched, what was missing before is settled.
 
         The caller supplies approved origins and enforces DNS/redirect/egress,
         size, timeout, privacy and total budget rules through the transport.
@@ -373,6 +417,10 @@ class Directory:
                "contact budget exceeded")
         for origin in origins:
             _url(origin, origin=True)
+        _check(type(all_sources) is bool and (origins or not all_sources), "name every source")
+        before = self._overflow, self._inherited, dict(self._dropped)
+        if all_sources:
+            self._overflow, self._inherited, self._dropped = False, False, {}
         outcomes = []
         errors = []
         for origin in dict.fromkeys(origins):
@@ -407,6 +455,12 @@ class Directory:
                     errors.append(RefreshError(origin, idx, str(exc)))
                     origin_ok = False
             self._sources[origin] = "searched" if origin_ok else "incomplete"
+        if all_sources and any(self._sources[origin] != "searched" for origin in origins):
+            self._overflow |= before[0]
+            self._inherited |= before[1]
+            for key, sequence in before[2].items():
+                if key not in self._heads or self._heads[key][0] <= sequence:
+                    self._dropped[key] = max(sequence, self._dropped.get(key, 0))
         return Refresh(outcomes, errors, self._sources)
 
     def _accepted(self, raw):
@@ -421,12 +475,12 @@ class Directory:
         if len(heads) > 1:
             if any(self._accepted(raw) for witnesses in heads.values() for raw in witnesses.values()):
                 return "CONFLICT", None, None
-            return "DROPPED" if key in self._witness_overflow else "UNAUTHENTIC", None, None
+            return "DROPPED" if key in self._dropped else "UNAUTHENTIC", None, None
         ref, witnesses = next(iter(heads.items()))
         raw = next((raw for raw in witnesses.values() if self._accepted(raw)), None)
         if raw is None:
             # A signature that did not fit could still be accepted.
-            return "DROPPED" if key in self._witness_overflow else "UNAUTHENTIC", None, None
+            return "DROPPED" if key in self._dropped else "UNAUTHENTIC", None, None
         body = {k: v for k, v in parse_json(raw).items() if k != "signature"}
         try:
             _check(len(raw) <= LIMIT, "advertisement too large")
@@ -494,6 +548,8 @@ class Directory:
             reasons.add("failed_source")
         if self._overflow:
             reasons.add("catalog_full")
+        if self._inherited:
+            reasons.add("handover")
         expired_match = False
         broken_settlers = {}
 
@@ -516,11 +572,16 @@ class Directory:
                     and (terms is None or ad["terms"] == terms)
                     and (release is None or ad["release"] == release))
 
-        for key in self._heads:
-            k_issuer, k_role, k_cap, k_aud = key
-            if k_aud != audience:
-                continue
-            status, ref, data = self._inspect_key(key, now)
+        def _states():
+            for key in self._heads:
+                if key[3] == audience:
+                    yield key, *self._inspect_key(key, now)
+            for key, sequence in self._dropped.items():
+                if key[3] == audience and (key not in self._heads or self._heads[key][0] < sequence):
+                    yield key, "DROPPED", None, None
+
+        for key, status, ref, data in _states():
+            k_issuer, k_role, k_cap, _ = key
             if status == "ACTIVE":
                 offers.append((ref, data))
             elif _matches_primary_key(key):
@@ -608,6 +669,9 @@ class Directory:
                                 and set(required).union(rail["operations"]) <= set(payment["operations"])):
                             add(ref, ad, key, rail, sid, s)
 
+        if (issuers is not None and not issuers or settlers is not None and not settlers
+                or paid == "free" and (role == "settlement" or not no_payment_filter)):
+            reasons.clear()  # No offer can meet this need, so nothing can hide one.
         complete = not reasons
         if matches:
             search_status = "MATCHED"

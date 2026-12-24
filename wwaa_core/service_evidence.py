@@ -24,6 +24,7 @@ from .canonical import digest
 from .liquidity_sales import _components
 from .vouch import ENDOWMENT, GENESIS_ACCOUNTS
 
+# Accounts of the start: no customer earned this money (WWAP-SERVICE/0.1, section 4).
 _EXCLUDED = {*GENESIS_ACCOUNTS, ENDOWMENT}
 
 

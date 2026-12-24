@@ -22,6 +22,7 @@ SEARCH = inspect.signature(services.Directory.search).parameters
 RENAMED = {"operations": "required"}
 OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "exponent",
            "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations", "paid")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class Refused(Exception):
@@ -81,9 +82,22 @@ def named(value):
     return True
 
 
-def refusal(data, error):
-    other = type(data) is dict and named(data.get("profile")) and data["profile"] != services.PROFILE
-    return Refused("UNSUPPORTED" if other else "MALFORMED", error)
+def refusal(data, error, unauthentic=False, signed=False):
+    """The first class that fits, in the order of the profile, section 3."""
+    try:
+        head = {k: data[k] for k in services.BASE}
+        services._recognizable_header(head | {"profile": services.PROFILE})
+        signature = data["signature"] if signed else "x"
+        readable = named(head["profile"]) and type(signature) is str and signature != ""
+    except (KeyError, TypeError, ValueError):
+        readable = False
+    if not readable:
+        return Refused("MALFORMED", error)
+    if not services._PROFILE_RE.fullmatch(head["profile"]):
+        return Refused("UNSUPPORTED", error)
+    if unauthentic:
+        return Refused("UNAUTHENTIC", error)
+    return Refused("MALFORMED" if head["profile"] == services.PROFILE else "UNSUPPORTED", error)
 
 
 def checked(raw):
@@ -113,9 +127,7 @@ def offer_verify(record, trust):
     try:
         services.Directory(trust).ingest(record.encode())
     except (KeyError, TypeError, ValueError, UnicodeError) as e:
-        if trust.refused:
-            raise Refused("UNAUTHENTIC", e) from None
-        raise refusal(parsed(record), e) from None
+        raise refusal(parsed(record), e, trust.refused, signed=True) from None
     body = {k: v for k, v in parsed(record).items() if k != "signature"}
     return {"kind": kind_of(body), "body": body}
 
@@ -127,9 +139,8 @@ def played(now, trust, steps):
         if "now" in step:
             now = step["now"]
         elif "restart" in step:
-            saved, directory = directory.snapshot(), services.Directory(trust, incomplete=directory.incomplete)
-            for raw in saved:
-                keep(directory, raw)
+            directory = services.Directory.restore(directory.snapshot(), trust, incomplete=directory.incomplete,
+                                                   dropped=directory.dropped)
         else:
             keep(directory, step["ingest"].encode())
     return directory, now
@@ -182,6 +193,8 @@ def linked(rows):
                    final=r["final"], disputed=r["disputed"], payment_disputed=r["payment_disputed"], prior=prior)
 
     def key(r, revision):
+        if DIGEST.fullmatch(revision):  # It names one row anywhere. The library then breaks both histories.
+            return r["observer"], r["scope"], revision
         return (r["observer"], r["scope"], r["series"], r["authority"], r["operation"], r["unit"],
                 r["subject"]["role"], revision)
 
