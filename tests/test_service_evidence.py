@@ -190,6 +190,13 @@ def test_expired_conflict_counts_as_expired_once_per_subject():
     }
 
 
+def test_censored_outcome_is_kept_and_counts_as_unknown():
+    row = replace(PAID, outcome="censored")
+    assert row.outcome == "censored" and view(row)[SERVICE] == Track(unknown=1)
+    with pytest.raises(ValueError):
+        replace(PAID, outcome="missed")
+
+
 def test_immature_payment_preserves_useful_work():
     assert view(PAID, now=4)[SERVICE] == Track(useful=1)
     assert view(PAID, now=5)[SERVICE] == Track(useful=1, knc_backers=1, knc_micro=30)

@@ -54,8 +54,9 @@ class Subject:
 class Use:
     """One cumulative observation, with integer seconds and exclusive expiry.
 
-    A useful outcome includes a refusal for a verified correct reason. Independent
-    refers to the outcome check. Only independent_knc asserts qualified funding
+    A useful outcome includes a refusal for a verified correct reason. A censored
+    one could not be observed in full. It stays recorded and counts as unknown.
+    Independent refers to the outcome check. Only independent_knc asserts qualified funding
     after the separate rights, delivery, funding and fee-policy checks. group
     identifies the effective funder in the same namespace as issuer. net_micro
     is the retained slice after refunds, credits and any ineligible amounts.
@@ -75,7 +76,7 @@ class Use:
     observed: int
     mature: int
     expires: int
-    outcome: Literal["useful", "adverse", "unknown"] = "unknown"
+    outcome: Literal["useful", "adverse", "unknown", "censored"] = "unknown"
     independent: bool = False
     revision: int = 1
     funding: str = "free"
@@ -98,7 +99,7 @@ class Use:
                 _name(field)
         for n in (self.observed, self.mature, self.expires, self.revision, self.net_micro):
             _uint(n)
-        if not self.revision or self.outcome not in ("useful", "adverse", "unknown"):
+        if not self.revision or self.outcome not in ("useful", "adverse", "unknown", "censored"):
             raise ValueError("invalid revision or outcome")
         flags = self.independent, self.final, self.disputed, self.payment_disputed
         if any(type(v) is not bool for v in flags):
@@ -232,7 +233,7 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
                     counts[subject]["expired"] += 1
                     accounted.add(subject)
                 continue
-            if row is None or row.disputed or not row.independent or row.outcome == "unknown":
+            if row is None or row.disputed or not row.independent or row.outcome not in ("useful", "adverse"):
                 continue
             accounted.add(row.subject)
             counts[row.subject][row.outcome] += 1
