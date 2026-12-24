@@ -267,6 +267,10 @@ class Search:
     sources: tuple[tuple[str, str], ...] = ()
 
 
+# Held records that offer nothing now and may hide a candidate.
+_HIDING = {"CONFLICT": "conflict", "UNSUPPORTED": "unsupported_head", "DROPPED": "witness_overflow"}
+
+
 def _rank(m):
     # Never reward the price, transaction volume, wallet balance, or a bid.
     def evidence(t):
@@ -278,19 +282,25 @@ def _rank(m):
 class Directory:
     """Local cache of origin statements, including tombstones and contested heads."""
 
-    def __init__(self, verify, eligible=None):
+    def __init__(self, verify, eligible=None, *, incomplete=False):
+        """Pass incomplete=True when the snapshot comes from a directory with `incomplete`."""
         _check(eligible is None or callable(eligible), "eligible must be callable")
+        _check(type(incomplete) is bool, "incomplete is a boolean")
         self._verify = verify
         self._eligible = eligible
         self._heads = {}
         self._sources = {}
-        self._overflow = False
+        self._overflow = incomplete
         self._witness_overflow = set()
+
+    @property
+    def incomplete(self):
+        """A key was refused or a signature dropped. Store it with the snapshot."""
+        return self._overflow or bool(self._witness_overflow)
 
     def _authenticate(self, packet):
         _check(type(packet) is dict, "expected JSON object")
         canon = canonical_bytes(packet)
-        _check(len(canon) <= LIMIT, "advertisement too large")
         sig = packet.get("signature")
         _check(type(sig) is str and bool(sig.strip())
                and not sig.startswith("SYNTHETIC-PLACEHOLDER"), "missing signature")
@@ -318,6 +328,11 @@ class Directory:
         ref = digest(PROFILE + "/offer", body)
         if ref in heads:
             if sig not in heads[ref]:
+                if len(heads[ref]) >= MAX_WITNESSES:
+                    # A signature that is no longer accepted makes room for one that is.
+                    old = next((k for k, held in heads[ref].items() if not self._accepted(held)), None)
+                    if old is not None:
+                        del heads[ref][old]
                 if len(heads[ref]) < MAX_WITNESSES:
                     heads[ref][sig] = canon
                 else:
@@ -327,7 +342,9 @@ class Directory:
         self._heads[key] = seq, heads
         if len(heads) > 1:
             return "CONFLICT"
-        # An authentic higher sequence always suppresses its predecessor first.
+        # An authentic higher sequence always suppresses its predecessor first,
+        # also when a rule of the profile, such as the size, refuses the new record.
+        _check(len(canon) <= LIMIT, "advertisement too large")
         data = validate(body)
         if data.get("withdrawn"):
             return "WITHDRAWN"
@@ -336,7 +353,10 @@ class Directory:
         return "CURRENT"
 
     def snapshot(self):
-        """Persist privately with an authenticated, rollback-protected checkpoint."""
+        """Persist privately with an authenticated, rollback-protected checkpoint.
+
+        Store `incomplete` next to it. The records alone do not show what was refused.
+        """
         return tuple(raw for key in sorted(self._heads)
                      for _, witnesses in sorted(self._heads[key][1].items())
                      for _, raw in sorted(witnesses.items()))
@@ -389,28 +409,27 @@ class Directory:
             self._sources[origin] = "searched" if origin_ok else "incomplete"
         return Refresh(outcomes, errors, self._sources)
 
+    def _accepted(self, raw):
+        try:
+            self._authenticate(parse_json(raw))
+            return True
+        except (TypeError, ValueError, UnicodeError):
+            return False
+
     def _inspect_key(self, key, now):
         _, heads = self._heads[key]
         if len(heads) > 1:
-            for witnesses in heads.values():
-                for raw in witnesses.values():
-                    try:
-                        self._authenticate(parse_json(raw))
-                        return "CONFLICT", None, None
-                    except (TypeError, ValueError, UnicodeError):
-                        continue
-            return "UNAUTHENTIC", None, None
+            if any(self._accepted(raw) for witnesses in heads.values() for raw in witnesses.values()):
+                return "CONFLICT", None, None
+            return "DROPPED" if key in self._witness_overflow else "UNAUTHENTIC", None, None
         ref, witnesses = next(iter(heads.items()))
-        body = None
-        for raw in witnesses.values():
-            try:
-                body, _, _ = self._authenticate(parse_json(raw))
-                break
-            except (TypeError, ValueError, UnicodeError):
-                continue
-        if body is None:
-            return "UNAUTHENTIC", None, None
+        raw = next((raw for raw in witnesses.values() if self._accepted(raw)), None)
+        if raw is None:
+            # A signature that did not fit could still be accepted.
+            return "DROPPED" if key in self._witness_overflow else "UNAUTHENTIC", None, None
+        body = {k: v for k, v in parse_json(raw).items() if k != "signature"}
         try:
+            _check(len(raw) <= LIMIT, "advertisement too large")
             data = validate(body)
         except (TypeError, ValueError):
             return "UNSUPPORTED", ref, body
@@ -504,22 +523,16 @@ class Directory:
             status, ref, data = self._inspect_key(key, now)
             if status == "ACTIVE":
                 offers.append((ref, data))
-                if key in self._witness_overflow and _matches_primary_key(key):
-                    reasons.add("witness_overflow")
             elif _matches_primary_key(key):
-                if status == "CONFLICT":
-                    reasons.add("conflict")
-                elif status == "UNSUPPORTED":
-                    reasons.add("unsupported_head")
+                if status in _HIDING:
+                    reasons.add(_HIDING[status])
                 elif status == "EXPIRED" and _matches_offer_fields(data):
                     expired_match = True
             elif (role in ("service", "adapter") and k_role == "settlement"
                   and (settlers is None or k_issuer in settlers)
                   and (settlement_capability is None or k_cap == settlement_capability)):
-                if status == "CONFLICT":
-                    broken_settlers.setdefault(k_issuer, set()).add("conflict")
-                elif status == "UNSUPPORTED":
-                    broken_settlers.setdefault(k_issuer, set()).add("unsupported_head")
+                if status in _HIDING:
+                    broken_settlers.setdefault(k_issuer, set()).add(_HIDING[status])
 
         rails = {}
         for sid, s in offers:

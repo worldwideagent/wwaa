@@ -228,3 +228,9 @@ def test_revision_rules_other_role_fork_excluded_seller_and_authority_gaps():
     assert view(PAID, replace(PAID, authority="distinct-source"))[SERVICE].useful == 2
 
 
+def test_a_wrong_link_between_histories_leaves_each_its_own_expiry():
+    old = replace(GOOD, root="old")
+    current = replace(GOOD, root="new", subject=replace(SERVICE, issuer="second"), expires=20,
+                      revision=2, prior=old.fingerprint())
+    assert view(old, current, now=12) == {
+        SERVICE: Track(expired=1), current.subject: Track(unknown=1)}

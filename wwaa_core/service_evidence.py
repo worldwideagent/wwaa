@@ -180,7 +180,6 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
         admitted.append(row)
         by_fp[row.fingerprint()] = (key, row.subject.role, row)
     held = set()
-    held_links = defaultdict(set)
     for row in admitted:
         if row.prior is not None and row.prior in by_fp:
             t_key, t_role, target = by_fp[row.prior]
@@ -189,23 +188,14 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
                 h2 = (t_key, t_role)
                 held.add(h1)
                 held.add(h2)
-                held_links[h1].add(h2)
-                held_links[h2].add(h1)
     resolved = {}
     graph = defaultdict(set)
     for key, roles in units.items():
         for role, history in roles.items():
             hk = (key, role)
             head = None if hk in held else _latest(history)
-            if hk in held:
-                linked = {hk} | held_links[hk]
-                is_expired = all(
-                    r.expires <= now for u_key, u_role in linked for r in units[u_key][u_role]
-                )
-            elif head is not None:
-                is_expired = head.expires <= now
-            else:
-                is_expired = all(r.expires <= now for r in history)
+            # Every history answers for itself, also when a wrong link broke it.
+            is_expired = head.expires <= now if head is not None else all(r.expires <= now for r in history)
             resolved[hk] = (head, is_expired)
             if head is not None:
                 if not is_expired and head.group and head.net_micro and head.series == "KNC-GENESIS":

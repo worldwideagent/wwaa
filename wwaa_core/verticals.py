@@ -177,7 +177,7 @@ def evaluate(slug, facts):
             missing.append(item.field)
         elif (type(actual) is not type(item.expected)
               or (type(actual) is int and not 0 <= actual < 2**53)
-              or (type(actual) is str and not actual.strip())):
+              or actual == ""):
             raise ValueError(f"invalid observation for {item.field}")
         elif actual != item.expected:
             contradicted.append(item.field)

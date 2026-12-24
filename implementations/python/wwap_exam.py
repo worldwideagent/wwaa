@@ -7,6 +7,7 @@ This file translates names. Every decision comes from wwaa_core. Test keys only.
 import inspect
 import json
 import platform
+import re
 import sys
 
 from cryptography.exceptions import InvalidSignature
@@ -59,6 +60,12 @@ def parsed(raw):
         return services.parse_json(raw)
     except (TypeError, ValueError, UnicodeError) as e:
         raise Refused("MALFORMED", e) from None
+
+
+def amount(text):
+    if type(text) is not str or not re.fullmatch(r"0|[1-9][0-9]*", text):
+        raise Refused("MALFORMED", "net is not decimal text")
+    return int(text)
 
 
 def kind_of(body):
@@ -119,7 +126,7 @@ def played(now, trust, steps):
         if "now" in step:
             now = step["now"]
         elif "restart" in step:
-            saved, directory = directory.snapshot(), services.Directory(trust)
+            saved, directory = directory.snapshot(), services.Directory(trust, incomplete=directory.incomplete)
             for raw in saved:
                 keep(directory, raw)
         else:
@@ -170,7 +177,7 @@ def linked(rows):
         return Use(Subject(s["issuer"], s["role"], s["capability"], s["release"], s["basis"]),
                    r["observer"], r["scope"], r["authority"], r["operation"], r["unit"], r["series"],
                    r["observed"], r["mature"], r["expires"], outcome=r["outcome"], independent=r["independent"],
-                   revision=number, funding=r["funding"], group=r["funder"], net_micro=int(r["net"]),
+                   revision=number, funding=r["funding"], group=r["funder"], net_micro=amount(r["net"]),
                    final=r["final"], disputed=r["disputed"], payment_disputed=r["payment_disputed"], prior=prior)
 
     def key(r, revision):
@@ -226,7 +233,7 @@ def capabilities():
         "interface": "WWAA-IMPL-EXAM/0.1", "profiles": [services.PROFILE],
         "auth_profiles": ["EXAM-ED25519/0.1"], "operations": sorted(OPERATIONS),
         "roles": list(services.ROLES),
-        "query_requirements": ["role", "capability", "audience", *supported, *(["paid"] if "accept" in SEARCH else [])],
+        "query_requirements": ["role", "capability", "audience", *supported],
         "limits": ["Test adapter around the library. It opens no network connection and holds only public test keys."],
     }
 

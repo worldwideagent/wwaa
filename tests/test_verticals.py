@@ -68,7 +68,7 @@ def test_all_facts_required_and_individually_falsifiable(slug):
 @pytest.mark.parametrize("facts", [
     None, [], {"other": True}, {"postings_at_commit": False},
     {"postings_at_commit": -1}, {"postings_at_commit": 2**53},
-    {"postings_at_commit": 0.0}, {"grant_live": 1}, {"enforcement": " "},
+    {"postings_at_commit": 0.0}, {"grant_live": 1}, {"enforcement": ""},
 ])
 def test_reject_malformed_facts(facts):
     with pytest.raises(ValueError):
@@ -144,3 +144,10 @@ def test_vertical_integration_maps_native_fields_and_runs_controls(tmp_path, slu
     assert result["native_controls"]["contradicting"]["status"] == "CONTRADICTION"
     assert result["native_controls"]["incomplete"]["status"] == "INCONCLUSIVE"
 
+
+def test_text_that_holds_only_a_space_differs_and_empty_text_is_malformed():
+    facts = {r["field"]: r["expected"] for r in verticals.checklist("standing")["required"]}
+    assert verticals.evaluate("standing", facts)["status"] == "MATCH"
+    assert verticals.evaluate("standing", facts | {"reason": " "})["status"] == "CONTRADICTION"
+    with pytest.raises(ValueError):
+        verticals.evaluate("standing", facts | {"reason": ""})

@@ -378,6 +378,65 @@ def test_multiple_witnesses_survive_key_rotation():
     assert MAX_WITNESSES >= 2
 
 
+def test_a_signature_that_did_not_fit_is_reported_and_can_come_back():
+    from wwaa_core.services import MAX_WITNESSES
+    accepted = {f"k{n}" for n in range(MAX_WITNESSES + 1)}
+    s, t = offers()
+    for body, need in ((s | {"rails": []}, []), (t, [s])):
+        d = Directory(lambda issuer, msg, sig: sig == "pin" or sig in accepted)
+        for other in need:
+            d.ingest(publish(other, lambda _: "pin"))
+        records = [publish(body, lambda _, k=k: k) for k in sorted(accepted)]
+        for record in records:
+            d.ingest(record)
+        assert d.search(CAP, trials=True, **ARGS).complete
+        last = sorted(accepted)[-1]
+        before, accepted = accepted, {last}
+        page = d.search(CAP, trials=True, **ARGS)
+        assert not page.matches and not page.complete and page.reasons == ("witness_overflow",)
+        d.ingest(records[-1])
+        page = d.search(CAP, trials=True, **ARGS)
+        assert len(page.matches) == 1 and page.complete
+        accepted = before
+
+
+def test_a_refused_key_stays_visible_after_a_restart():
+    from wwaa_core.services import MAX_KEYS
+    s = offers()[0] | {"rails": []}
+    verify = lambda *_: True
+    d = Directory(verify)
+    for n in range(MAX_KEYS):
+        d.ingest(publish(s | {"issuer": f"demo:{n}"}, lambda _: "ok"))
+    assert not d.incomplete and d.search(CAP, trials=True, **ARGS).complete
+    with pytest.raises(ValueError, match="full"):
+        d.ingest(publish(s | {"issuer": "demo:one-more"}, lambda _: "ok"))
+    assert d.incomplete
+    after = Directory(verify, incomplete=d.incomplete)
+    for record in d.snapshot():
+        after.ingest(record)
+    page = after.search(CAP, trials=True, **ARGS)
+    assert not page.complete and page.reasons == ("catalog_full",)
+    with pytest.raises(ValueError):
+        Directory(verify, incomplete=1)
+
+
+def test_a_record_above_the_size_limit_still_replaces_the_old_offer():
+    s = offers()[0] | {"rails": []}
+    d = Directory(lambda *_: True)
+    d.ingest(canonical_bytes(dict(s, signature="ok")))
+    assert d.search(CAP, trials=True, **ARGS).matches
+    with pytest.raises(ValueError, match="too large"):
+        d.ingest(canonical_bytes(dict(s, sequence=2, signature="z" * 131072)))
+    page = d.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete and page.reasons == ("unsupported_head",)
+    # Without a valid signature the size changes nothing.
+    d = Directory(lambda issuer, msg, sig: sig == "ok")
+    d.ingest(canonical_bytes(dict(s, signature="ok")))
+    with pytest.raises(ValueError, match="rejected"):
+        d.ingest(canonical_bytes(dict(s, sequence=2, signature="z" * 131072)))
+    assert d.search(CAP, trials=True, **ARGS).complete and d.find(CAP, trials=True, **ARGS)
+
+
 def test_expired_evidence_gets_expired_state_even_without_trials():
     d, issue = directory()
     s1 = offers()[0] | {"issuer": "demo:old", "rails": []}
@@ -531,14 +590,12 @@ def test_wire_limits_and_rail_validation_gaps():
         assert not dm.search(CAP, trials=True, **ARGS).complete
     with pytest.raises(ValueError):
         d3.refresh(["https://a.example/path"], lambda _: b"{}")
-    # Witness overflow marks search incomplete until a higher sequence arrives.
+    # A signature beyond the limit hides nothing while a kept one is accepted.
     dw = Directory(verify2)
     for _ in range(MAX_WITNESSES + 1):
         dw.ingest(publish(f, lambda m: sign2(f["issuer"], m)))
     w_page = dw.search(CAP, trials=True, **ARGS)
-    assert len(w_page.matches) == 1 and not w_page.complete and "witness_overflow" in w_page.reasons
-    dw.ingest(publish(f | {"sequence": 2}, lambda m: sign2(f["issuer"], m)))
-    assert dw.search(CAP, trials=True, **ARGS).complete
+    assert len(w_page.matches) == 1 and w_page.complete
     # Catalog key cap (256) rejects key 257 and marks search incomplete.
     dc = Directory(lambda *_: True)
     for i in range(MAX_KEYS):
