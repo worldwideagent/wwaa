@@ -1269,7 +1269,7 @@ def test_a_record_of_two_parties_needs_the_authority_of_both(store, anna):
     with pytest.raises(ValueError, match="verify_all"):
         store.evidence.verify(sign(record, anna.worker), "wwap.allowance")
     store.declare_loss()
-    refused("NOT_CURRENT", verify, sign(record, anna.worker, bank.worker), "wwap.allowance", both)
+    refused("BUSY", verify, sign(record, anna.worker, bank.worker), "wwap.allowance", both)
 
 
 def test_a_reader_uses_the_evidence_of_the_message(store, anna):
@@ -1278,7 +1278,7 @@ def test_a_reader_uses_the_evidence_of_the_message(store, anna):
         assert reader.evidence.verify(acceptance_of(anna), "wwap.acceptance", evidence=anna.evidence())
     store.declare_loss()
     with Store.look(store.folder, clock=store.clock) as reader:
-        refused("NOT_CURRENT", reader.evidence.verify, acceptance_of(anna), "wwap.acceptance",
+        refused("BUSY", reader.evidence.verify, acceptance_of(anna), "wwap.acceptance",
                 evidence=anna.evidence())
 
 
@@ -1383,12 +1383,27 @@ def published(group):
 
 
 def test_every_published_case_with_an_earlier_state_is_tried():
-    assert [case["id"] for case in published("identities")["cases"] if case.get("confirmed")] == HISTORIES
+    """The store has no setting for a retired digest, so tests/standard tries the case that needs one."""
+    found = [case for case in published("identities")["cases"] if case.get("confirmed")]
+    assert [case["id"] for case in found if not case.get("retired")] == HISTORIES
+    assert [case["id"] for case in found if case.get("retired")] == ["retired-digest-and-the-identity-was-confirmed-before"]
+
+
+def test_an_identity_without_room_is_refused_before_one_that_has_to_wait(store, anna, tmp_path, monkeypatch):
+    """Waiting does not help here, so `BUSY` would send the caller round in circles (WIR-021)."""
+    monkeypatch.setattr(EvidenceStore, "MAX_REVOCATIONS", 1)
+    lost = [anna.revoke(anna.delegate(f"many-{number}")) for number in range(2)]
+    with lose(store, tmp_path) as again:
+        again.evidence.learn(anna.evidence())
+        refused("BUSY", again.evidence.verify, acceptance_of(anna), "wwap.acceptance")
+        again.evidence.learn(identity.Evidence((), (), tuple(lost)))
+        refused("NOT_AUTHORIZED", again.evidence.verify, acceptance_of(anna), "wwap.acceptance")
 
 
 HISTORIES = [
     "fork", "other-signers-are-no-fork", "older-than-confirmed", "same-as-confirmed", "only-the-new-record",
-    "nothing-new"]
+    "nothing-new", "starts-with-a-confirmed-record",
+    "starts-two-above-the-confirmed"]
 
 
 @pytest.mark.parametrize("name", HISTORIES)
@@ -1424,7 +1439,7 @@ def test_after_a_loss_working_keys_cannot_spend_until_they_are_checked(store, an
     store.evidence.learn(anna.evidence())
     with lose(store, tmp_path) as again:
         evidence = again.evidence
-        refused("NOT_CURRENT", evidence.verify, acceptance_of(anna), "wwap.acceptance", evidence=anna.evidence())
+        refused("BUSY", evidence.verify, acceptance_of(anna), "wwap.acceptance", evidence=anna.evidence())
         by_identity = acceptance_of(anna, by="anna-first")
         assert evidence.verify(by_identity, "wwap.acceptance").delegation is None
         # Asking for a price does not spend.
@@ -1433,11 +1448,11 @@ def test_after_a_loss_working_keys_cannot_spend_until_they_are_checked(store, an
         assert evidence.verify(lookup, "wwap.lookup").delegation is not None
         # Somebody whom the lost records could have known is not better off.
         bruno = Party("bruno", [limit()])
-        refused("NOT_CURRENT", evidence.verify, acceptance_of(bruno), "wwap.acceptance", evidence=bruno.evidence())
+        refused("BUSY", evidence.verify, acceptance_of(bruno), "wwap.acceptance", evidence=bruno.evidence())
         evidence.confirm(anna.id)
         assert evidence.verify(acceptance_of(anna), "wwap.acceptance").delegation is not None
         again.finish_rebuild(BUYING), again.finish_rebuild(SELLING)
-        refused("NOT_CURRENT", evidence.verify, acceptance_of(bruno), "wwap.acceptance")
+        refused("BUSY", evidence.verify, acceptance_of(bruno), "wwap.acceptance")
         with pytest.raises(StoreError, match="not known"):
             evidence.confirm(raw_digest(b"nobody"))
 
@@ -1448,7 +1463,7 @@ def test_no_date_in_a_record_shows_that_an_identity_was_never_forgotten(store, t
     with lose(store, tmp_path) as again:
         clock.tick(days=20)
         carla = Party("carla", [limit()])
-        refused("NOT_CURRENT", again.evidence.verify, acceptance_of(carla), "wwap.acceptance",
+        refused("BUSY", again.evidence.verify, acceptance_of(carla), "wwap.acceptance",
                 evidence=carla.evidence())
         again.evidence.confirm(carla.id, asked_at=clock.now())
         assert again.evidence.verify(acceptance_of(carla), "wwap.acceptance")
@@ -1465,7 +1480,7 @@ def test_an_identity_whose_clock_was_ahead_is_checked_again_after_a_loss(store, 
     restore(store, tmp_path / "copy.db")
     with Store.open(store.folder, clock=clock, flush_disk=False) as again:
         clock.tick(days=10, hours=1)
-        refused("NOT_CURRENT", again.evidence.verify, acceptance_of(carla, by="stolen"), "wwap.acceptance",
+        refused("BUSY", again.evidence.verify, acceptance_of(carla, by="stolen"), "wwap.acceptance",
                 evidence=identity.Evidence((carla.first,), (stolen,)))
 
 
@@ -1476,7 +1491,7 @@ def test_a_question_from_before_the_loss_confirms_nothing(store, anna, clock):
     store.declare_loss()
     with pytest.raises(StoreError, match="Ask the identity again"):
         store.evidence.confirm(anna.id, asked_at=asked)
-    refused("NOT_CURRENT", store.evidence.verify, acceptance_of(anna), "wwap.acceptance")
+    refused("BUSY", store.evidence.verify, acceptance_of(anna), "wwap.acceptance")
     store.evidence.confirm(anna.id, asked_at=clock.now())
     assert store.evidence.verify(acceptance_of(anna), "wwap.acceptance")
 
@@ -1570,7 +1585,7 @@ def test_without_room_for_a_revocation_no_working_key_counts(store, anna, monkey
         with reopened(store) as again, Store.look(store.folder, clock=store.clock) as reader:
             for evidence in (again.evidence, reader.evidence):
                 for evidence_sent in (None, anna.evidence()):
-                    refused("NOT_CURRENT", evidence.verify, acceptance_of(anna), "wwap.acceptance",
+                    refused("NOT_AUTHORIZED", evidence.verify, acceptance_of(anna), "wwap.acceptance",
                             evidence=evidence_sent)
                 refused("NOT_CURRENT", evidence.verify, lookup, "wwap.lookup")
                 assert evidence.verify(acceptance_of(anna, by="anna-first"), "wwap.acceptance").delegation is None
@@ -1609,7 +1624,7 @@ def test_strangers_do_not_push_out_an_identity_without_room(store, anna, clock, 
     assert store.evidence.known([anna.id]).revocations == ()
     monkeypatch.setattr(EvidenceStore, "MAX_IDENTITIES", 1)
     refused("BUSY", store.evidence.learn, Party("bruno").evidence())
-    refused("NOT_CURRENT", store.evidence.verify, acceptance_of(anna, by="stolen"), "wwap.acceptance",
+    refused("NOT_AUTHORIZED", store.evidence.verify, acceptance_of(anna, by="stolen"), "wwap.acceptance",
             evidence=identity.Evidence((anna.first,), (stolen,)))
 
 
@@ -1625,7 +1640,7 @@ def test_a_revocation_stays_while_one_of_its_keys_can_count(store, anna, clock, 
     assert store.evidence.known([anna.id]).revocations == (first,)
     refused("NOT_AUTHORIZED", store.evidence.verify, acceptance_of(anna, by="other"), "wwap.acceptance",
             evidence=identity.Evidence((), (other,)))
-    refused("NOT_CURRENT", store.evidence.verify, acceptance_of(anna), "wwap.acceptance")
+    refused("NOT_AUTHORIZED", store.evidence.verify, acceptance_of(anna), "wwap.acceptance")
 
 
 def test_a_change_of_keys_makes_room_for_revocations(store, anna, monkeypatch):
@@ -1789,7 +1804,7 @@ def test_a_pause_moves_the_dates_that_had_not_passed(store, clock, silence, move
     keeper = dated(store, passed=-1, now=0, soon=1, later=5000)
     clock.tick(silence)
     pause = keeper.note()
-    assert dates_of(store) == {"passed": at(-1), "now": at(0), "soon": at(1 + moved), "later": at(5000 + moved)}
+    assert dates_of(store) == {"passed": at(-1), "now": at(0 + moved), "soon": at(1 + moved), "later": at(5000 + moved)}
     assert pause == (Pause(1, parse_time(at()), parse_time(at(silence))) if moved else None)
     assert keeper.pauses_after(parse_time(at(silence - 1))) == ([pause] if moved else [])
     assert keeper.pauses_after(parse_time(at(silence))) == []

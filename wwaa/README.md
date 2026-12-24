@@ -19,5 +19,8 @@ This package follows the [draft of the WWAP documents](https://github.com/worldw
 - It follows older states of the draft documents. Core is from 24 December 2026 with 752 cases, and the draft has 848 now. Trade and Mesh are older, and so are their cases in `tests/vectors`.
 - A review of the mesh part on 24 December 2026 confirmed 109 findings, and 20 of them are serious. None is repaired in here. Examples: a node can report a complete copy that it never finished, one address group can fill the whole store, a node that is alone stops renewing its own record, and nodes in one private network lose each other after 24 hours.
 - 22 of 79 newer rules of the mesh part can be switched off without any test that notices.
+- Two tests fail, and both are left as they are. `test_allowances[pause-that-began-after-the-end]` is a Trade case of an older draft that contradicts the newer rule for a pause in Core. `test_an_old_receipt_is_shown_until_the_buyer_sends_a_later_one` shows a gap in the draft itself: after a refund, the buyer holds a newer receipt than the one that the operation names, and a seller that lost its records does not take them back.
+- The store has no setting for a retired digest algorithm.
+- Some lookups of the wallet and the service read a whole table. With many thousand purchases they get slow.
 - There is no part for Market, Liquidity and Ledger.
 - Nobody outside the project has reviewed the package or its use of cryptography.

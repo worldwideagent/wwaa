@@ -1713,12 +1713,13 @@ class EvidenceStore:
             checked, full_at = 0 if self._store.read_only else -1, None
         else:
             checked, full_at = row["checked_losses"], row["full_at"]
+        if full_at is not None and all(int(item["identity_sequence"]) <= full_at for item in delegation.records):
+            raise Refused("NOT_AUTHORIZED" if purpose == "spend" else "NOT_CURRENT",
+                          "There is no room for another revocation of this identity. Its working keys count again "
+                          "after a change of its identity keys")
         if purpose == "spend" and checked < self._store.losses:
             raise Refused("BUSY", "Records were lost here. The working keys of this identity have to be "
                                   "checked again with the identity before they can spend", retry_after_seconds=60)
-        if full_at is not None and all(int(item["identity_sequence"]) <= full_at for item in delegation.records):
-            raise Refused("NOT_AUTHORIZED", "There is no room for another revocation of this identity. Its working keys "
-                                            "count again after a change of its identity keys")
 
     def confirm(self, name: str, *, asked_at: datetime | None = None) -> None:
         """Say that the identity itself has answered a question about its present keys and revocations.
