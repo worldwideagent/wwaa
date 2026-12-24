@@ -39,7 +39,7 @@ class Trust:
     """The authentication profile EXAM-ED25519/0.1 of the suite."""
 
     def __init__(self, entries):
-        self.entries, self.refused = entries, False
+        self.entries = entries
 
     def __call__(self, issuer, message, signature):
         body = json.loads(message.split(b"\0", 1)[1])
@@ -53,7 +53,6 @@ class Trust:
                         return True
                 except (InvalidSignature, ValueError):
                     pass
-        self.refused = True
         return False
 
 
@@ -82,7 +81,7 @@ def named(value):
     return True
 
 
-def refusal(data, error, unauthentic=False, signed=False):
+def refusal(data, error, signed=False):
     """The first class that fits, in the order of the profile, section 3."""
     try:
         head = {k: data[k] for k in services.BASE}
@@ -95,7 +94,7 @@ def refusal(data, error, unauthentic=False, signed=False):
         return Refused("MALFORMED", error)
     if not services._PROFILE_RE.fullmatch(head["profile"]):
         return Refused("UNSUPPORTED", error)
-    if unauthentic:
+    if isinstance(error, services.Unauthentic):
         return Refused("UNAUTHENTIC", error)
     return Refused("MALFORMED" if head["profile"] == services.PROFILE else "UNSUPPORTED", error)
 
@@ -123,11 +122,10 @@ def offer_sign(raw, secret_key):
 
 
 def offer_verify(record, trust):
-    trust = Trust(trust)
     try:
-        services.Directory(trust).ingest(record.encode())
+        services.Directory(Trust(trust)).ingest(record.encode())
     except (KeyError, TypeError, ValueError, UnicodeError) as e:
-        raise refusal(parsed(record), e, trust.refused, signed=True) from None
+        raise refusal(parsed(record), e, signed=True) from None
     body = {k: v for k, v in parsed(record).items() if k != "signature"}
     return {"kind": kind_of(body), "body": body}
 

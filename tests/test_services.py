@@ -8,7 +8,7 @@ from wwaa_core import crypto
 from wwaa_core.canonical import b64, unb64, canonical_bytes, strict_loads
 from wwaa_core.service_evidence import Use
 from wwaa_core.service_starter import demo_callbacks, template
-from wwaa_core.services import Directory, publish, withdraw, validate
+from wwaa_core.services import Directory, Unauthentic, publish, withdraw, validate
 
 CAP = "any.vendor.skill"
 ARGS = dict(scope="demo:proof-v1", observer="local", audience="demo", now=10)
@@ -454,6 +454,13 @@ def test_a_key_that_was_changed_in_time_is_no_loss():
     after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
     page = after.search(CAP, trials=True, **ARGS)
     assert len(page.matches) == 1 and page.complete and not after.dropped
+
+
+@pytest.mark.parametrize("signature", [" ", "xyz", "SYNTHETIC-PLACEHOLDER"])
+def test_any_text_is_a_signature_and_none_of_these_is_accepted(signature):
+    record = publish(offers()[0], lambda _: "a").replace(b'"signature":"a"', b'"signature":"%s"' % signature.encode())
+    with pytest.raises(Unauthentic):
+        Directory(lambda issuer, message, text: text != "xyz").ingest(record)  # Too trusting on purpose.
 
 
 @pytest.mark.parametrize("order", [1, -1])

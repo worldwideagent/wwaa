@@ -37,6 +37,10 @@ _PROFILE_RE = re.compile(r"WWAP-SERVICE/[0-9]+(?:\.[0-9]+)*")
 _STATE_ORDER = {"OBSERVED": 0, "EXPIRED": 1, "TRIAL": 2}
 
 
+class Unauthentic(ValueError):
+    """The record has a signature, and none that the authentication profile accepts."""
+
+
 def _check(condition, message):
     if not condition:
         raise ValueError(message)
@@ -346,13 +350,13 @@ class Directory:
         _check(type(packet) is dict, "expected JSON object")
         canon = canonical_bytes(packet)
         sig = packet.get("signature")
-        _check(type(sig) is str and bool(sig.strip())
-               and not sig.startswith("SYNTHETIC-PLACEHOLDER"), "missing signature")
+        _check(type(sig) is str and bool(sig), "missing signature")
         body = {k: v for k, v in packet.items() if k != "signature"}
         _recognizable_header(body)
         domain = body["profile"].encode("ascii") + b"\0"
-        _check(self._verify(body["issuer"], domain + canonical_bytes(body), sig) is True,
-               "signature or role rejected")
+        if (not sig.strip() or sig.startswith("SYNTHETIC-PLACEHOLDER")
+                or self._verify(body["issuer"], domain + canonical_bytes(body), sig) is not True):
+            raise Unauthentic("signature or role rejected")
         return body, sig, canon
 
     def ingest(self, raw: bytes):
