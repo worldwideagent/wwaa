@@ -26,10 +26,14 @@ from .vouch import ENDOWMENT, GENESIS_ACCOUNTS
 
 # Accounts of the start: no customer earned this money (WWAP-SERVICE/0.1, section 4).
 _EXCLUDED = {*GENESIS_ACCOUNTS, ENDOWMENT}
+_ROLES = {"service", "adapter", "settlement"}
+_FUNDING = {"independent_knc", "sponsored", "related", "free", "other"}
 
 
 def _name(value: str) -> None:
-    if type(value) is not str or not 0 < len(value) <= 256 or value.strip() != value:
+    if (type(value) is not str or not 0 < len(value) <= 256
+            or not value.isascii() or not value.isprintable()
+            or any(c.isspace() for c in value)):
         raise ValueError("invalid scoped name")
 
 
@@ -49,6 +53,8 @@ class Subject:
     def __post_init__(self):
         for value in (self.issuer, self.role, self.capability, self.release, self.binding):
             _name(value)
+        if self.role not in _ROLES:
+            raise ValueError("invalid evidence role")
 
 
 @dataclass(frozen=True)
@@ -102,6 +108,8 @@ class Use:
             _uint(n)
         if not self.revision or self.outcome not in ("useful", "adverse", "unknown", "censored"):
             raise ValueError("invalid revision or outcome")
+        if self.funding not in _FUNDING:
+            raise ValueError("invalid evidence funding")
         flags = self.independent, self.final, self.disputed, self.payment_disputed
         if any(type(v) is not bool for v in flags):
             raise ValueError("invalid evidence flag")

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import hashlib
+import ipaddress
 import json
 import re
 from types import MappingProxyType
-from urllib.parse import urlsplit
 
 from .canonical import canonical_bytes, digest
 from .commerce import signed
@@ -27,6 +27,7 @@ FIELDS = BASE | {"release", "endpoint", "transport", "effect", "proof", "terms",
 RAIL = ("rail_id", "asset_id", "exponent", "proof_policy", "finality")
 ROLES = ("adapter", "service", "settlement")
 LIMIT = 128 * 1024
+RECORD_LIMIT = 1024 * 1024
 MANIFEST_LIMIT = 1024 * 1024
 MAX_KEYS = 256
 MAX_WITNESSES = 8
@@ -104,13 +105,37 @@ def _freeze(value):
     return value
 
 
+_ENDPOINT_RE = re.compile(
+    r"https://(?:\[(?P<ipv6>[^\]]+)\]|(?P<host>[A-Za-z0-9._-]+))"
+    r"(?::(?P<port>[0-9]+))?(?P<path>/.*)?"
+)
+
+
 def _url(url, origin=False):
     _name(url)
-    parts = urlsplit(url)
-    _check(url.startswith("https://") and parts.hostname and parts.port != 0
-           and not parts.netloc.endswith(":")
-           and not any(c in url for c in "\\?#@") and "%" not in parts.netloc
-           and (not origin or not parts.path), "expected bare HTTPS origin or endpoint without credentials")
+    match = _ENDPOINT_RE.fullmatch(url)
+    _check(match is not None, "expected bare HTTPS origin or endpoint without credentials")
+    if match.group("ipv6") is not None:
+        _check("%" not in match.group("ipv6"), "IPv6 zones are not allowed")
+        try:
+            ipaddress.IPv6Address(match.group("ipv6"))
+        except ipaddress.AddressValueError as exc:
+            raise ValueError("invalid IPv6 endpoint") from exc
+    port = match.group("port")
+    if port is not None:
+        _check(port == "0" or not port.startswith("0"), "port has a leading zero")
+        _check(1 <= int(port) <= 65535, "port is outside 1 to 65535")
+    path = match.group("path")
+    _check(not origin or path is None, "an origin has no path")
+    if path is not None:
+        _check(not any(c in path for c in "\\?#@"), "invalid endpoint path")
+        _check(re.search(r"%(?![0-9A-Fa-f]{2})", path) is None, "invalid percent escape")
+
+
+def _record_bytes(raw):
+    _check(type(raw) is bytes, "bounded signed bytes required")
+    _check(len(raw) <= RECORD_LIMIT, "record text too long")
+    return raw
 
 
 def _key(body):
@@ -302,36 +327,33 @@ class Directory:
     def restore(cls, records, verify, eligible=None, *, incomplete=False, dropped=()):
         """Continue from snapshot(), incomplete and dropped of a predecessor.
 
-        A record whose signature is no longer accepted offers nothing. Its key stays
-        marked, so that no answer calls itself complete while this could hide a candidate.
-        A conflict stays one, also when only one of its records is still accepted.
+        Records remain held when their signatures are no longer accepted. Their
+        sequences and bodies still govern stale records, repairs and conflicts.
         """
         directory = cls(verify, eligible, incomplete=incomplete)
-        missing = [(tuple(key), sequence) for key, sequence in dropped]
-        refused = []
         for raw in records:
             try:
-                directory.ingest(raw)
+                packet = parse_json(_record_bytes(raw))
+                canon = canonical_bytes(packet)
+                _check(type(packet) is dict, "expected JSON object")
+                signature = packet.get("signature")
+                body = {k: v for k, v in packet.items() if k != "signature"}
+                _recognizable_header(body)
+                _check(type(signature) is str and bool(signature), "missing signature")
+                directory._hold(body, signature, canon)
             except (KeyError, TypeError, ValueError, UnicodeError):
-                try:
-                    packet = parse_json(raw)
-                    canon, signature = canonical_bytes(packet), packet.pop("signature")
-                    _recognizable_header(packet)
-                    _check(type(signature) is str and bool(signature), "missing signature")
-                    refused.append((_key(packet), packet["sequence"], digest(PROFILE + "/offer", packet), signature, canon))
-                except (KeyError, TypeError, ValueError, UnicodeError):
-                    directory._inherited = True  # Nobody can say which key this was.
-        for key, sequence, ref, signature, canon in refused:
-            held, heads = directory._heads.get(key, (0, {}))
-            if held < sequence:
-                missing.append((key, sequence))
-            elif held == sequence and len(heads) < 2 and ref not in heads:
-                heads[ref] = {signature: canon}  # The predecessor held a conflict, and it stays one.
-        for key, sequence in missing:
+                directory._inherited = True  # Nobody can say which key this was.
+        for key, (sequence, heads) in directory._heads.items():
+            if not any(directory._accepted(raw) for witnesses in heads.values()
+                       for raw in witnesses.values()):
+                directory._dropped[key] = max(sequence, directory._dropped.get(key, 0))
+        for key, sequence in dropped:
+            key = tuple(key)
             _check(len(key) == 4, "a dropped entry names issuer, role, capability and audience")
             for name in key:
                 _name(name)
             _nat(sequence)
+            _check(sequence > 0, "a dropped sequence is at least one")
             if key not in directory._heads or directory._heads[key][0] <= sequence:
                 directory._dropped[key] = max(sequence, directory._dropped.get(key, 0))
         return directory
@@ -359,20 +381,18 @@ class Directory:
             raise Unauthentic("signature or role rejected")
         return body, sig, canon
 
-    def ingest(self, raw: bytes):
-        _check(type(raw) is bytes and len(raw) <= MANIFEST_LIMIT, "bounded signed bytes required")
-        packet = parse_json(raw)
-        body, sig, canon = self._authenticate(packet)
+    def _hold(self, body, sig, canon):
         key, seq = _key(body), body["sequence"]
+        prior, heads = self._heads.get(key, (0, {}))
+        floor = self._dropped.get(key, 0)
+        if seq < prior or seq < floor:
+            return "STALE"
         if key not in self._heads and len(self._heads) >= MAX_KEYS:
             self._overflow = True
             raise ValueError("catalog scope full")
-        prior, heads = self._heads.get(key, (0, {}))
-        if seq < prior:
-            return "STALE"
         if seq > prior:
             heads = {}
-            if seq > self._dropped.get(key, 0):
+            if seq >= floor:
                 self._dropped.pop(key, None)
         ref = digest(PROFILE + "/offer", body)
         if ref in heads:
@@ -391,8 +411,15 @@ class Directory:
         else:
             self._dropped[key] = seq
         self._heads[key] = seq, heads
-        if len(heads) > 1:
-            return "CONFLICT"
+        return "CONFLICT" if len(heads) > 1 else "HELD"
+
+    def ingest(self, raw: bytes):
+        _record_bytes(raw)
+        packet = parse_json(raw)
+        body, sig, canon = self._authenticate(packet)
+        held = self._hold(body, sig, canon)
+        if held != "HELD":
+            return held
         # An authentic higher sequence always suppresses its predecessor first,
         # also when a rule of the profile, such as the size, refuses the new record.
         _check(len(canon) <= LIMIT, "advertisement too large")
@@ -431,7 +458,9 @@ class Directory:
         _check(type(all_sources) is bool and (origins or not all_sources), "name every source")
         before = self._overflow, self._inherited, dict(self._dropped)
         if all_sources:
-            self._overflow, self._inherited, self._dropped = False, False, {}
+            self._overflow, self._inherited = False, False
+            # A sequence without its record stays the floor of its key.
+            self._dropped = {key: seq for key, seq in self._dropped.items() if seq > self._heads.get(key, (0,))[0]}
         outcomes = []
         errors = []
         for origin in dict.fromkeys(origins):
@@ -482,11 +511,11 @@ class Directory:
             return False
 
     def _inspect_key(self, key, now):
-        _, heads = self._heads[key]
+        sequence, heads = self._heads[key]
+        if self._dropped.get(key, 0) > sequence:
+            return "DROPPED", None, None
         if len(heads) > 1:
-            if any(self._accepted(raw) for witnesses in heads.values() for raw in witnesses.values()):
-                return "CONFLICT", None, None
-            return "DROPPED" if key in self._dropped else "UNAUTHENTIC", None, None
+            return "CONFLICT", None, None
         ref, witnesses = next(iter(heads.items()))
         raw = next((raw for raw in witnesses.values() if self._accepted(raw)), None)
         if raw is None:
@@ -538,6 +567,7 @@ class Directory:
                "invalid search policy")
         _check(operation_state == "NEW", "reconcile the original operation first")
         _check(role in ROLES, "unknown role")
+        _check(effect in (None, "observe", "execute", "settle"), "unknown effect")
         _names(required)
         for value in (effect, proof, terms, release, asset_id, rail_id,
                       proof_policy, finality, settlement_capability):

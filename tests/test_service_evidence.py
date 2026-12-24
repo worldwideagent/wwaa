@@ -42,8 +42,8 @@ def test_observer_scope_time_and_revision_separate():
 
 
 @pytest.mark.parametrize("change", [
-    {"funding": "sponsored"}, {"funding": "related"}, {"funding": "unknown"},
-    {"funding": "circular"}, {"funding": "invoice"}, {"group": None},
+    {"funding": "sponsored"}, {"funding": "related"}, {"funding": "free"},
+    {"funding": "other"}, {"group": None},
     {"group": SERVICE.issuer}, {"group": ENDOWMENT}, {"net_micro": 0},
     {"final": False}, {"series": "PRIVATE"}, {"kind": "principal"}, {"kind": "turnover"},
 ])
@@ -105,7 +105,8 @@ def test_disputes_conflicts_and_missing_links_never_restore_an_older_positive():
 
 @pytest.mark.parametrize("change", [
     {"net_micro": True}, {"net_micro": -1}, {"net_micro": 1.2}, {"revision": 0},
-    {"group": ""}, {"root": "x "}, {"independent": 1}, {"expires": 2**53},
+    {"group": ""}, {"root": "x "}, {"root": "two words"}, {"series": "é"},
+    {"funding": "invoice"}, {"net_micro": 2**53}, {"independent": 1}, {"expires": 2**53},
 ])
 def test_no_implicit_coercions(change):
     with pytest.raises(ValueError):
@@ -234,3 +235,9 @@ def test_a_wrong_link_between_histories_leaves_each_its_own_expiry():
                       revision=2, prior=old.fingerprint())
     assert view(old, current, now=12) == {
         SERVICE: Track(expired=1), current.subject: Track(unknown=1)}
+
+
+def test_subject_roles_and_identifiers_are_checked_by_the_library():
+    for change in ({"role": "owner"}, {"issuer": "bad space"}, {"capability": "é"}):
+        with pytest.raises(ValueError):
+            replace(SERVICE, **change)

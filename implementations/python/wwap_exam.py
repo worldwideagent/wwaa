@@ -23,6 +23,12 @@ RENAMED = {"operations": "required"}
 OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "exponent",
            "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations", "paid")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+SUBJECT_FIELDS = {"issuer", "role", "capability", "release", "basis"}
+ROW_FIELDS = {
+    "subject", "observer", "scope", "authority", "operation", "unit", "series",
+    "revision", "corrects", "observed", "mature", "expires", "outcome", "independent",
+    "disputed", "payment_disputed", "funding", "funder", "net", "final",
+}
 
 
 class Refused(Exception):
@@ -39,19 +45,40 @@ class Trust:
     """The authentication profile EXAM-ED25519/0.1 of the suite."""
 
     def __init__(self, entries):
+        if type(entries) is not list:
+            raise ValueError("trust must be a list")
         self.entries = entries
+        for entry in entries:
+            if (type(entry) is not dict
+                    or not {"issuer", "public_key", "roles", "audiences"} <= entry.keys()
+                    or not entry.keys() <= {"issuer", "public_key", "roles", "audiences", "capabilities"}):
+                raise ValueError("invalid trust entry")
+            services._name(entry["issuer"])
+            if type(entry["public_key"]) is not str or not re.fullmatch(r"[0-9A-Fa-f]{64}", entry["public_key"]):
+                raise ValueError("invalid trust public key")
+            for field in ("roles", "audiences", "capabilities"):
+                if field not in entry:
+                    continue
+                values = entry[field]
+                if type(values) is not list:
+                    raise ValueError("trust scopes must be lists")
+                for value in values:
+                    services._name(value)
+            if any(role not in services.ROLES for role in entry["roles"]):
+                raise ValueError("invalid trust role")
 
     def __call__(self, issuer, message, signature):
         body = json.loads(message.split(b"\0", 1)[1])
         for e in self.entries:
             if (e["issuer"] == issuer and body.get("role") in e["roles"]
-                    and body.get("audience") in e["audiences"]):
+                    and body.get("audience") in e["audiences"]
+                    and ("capabilities" not in e or body.get("capability") in e["capabilities"])):
                 try:
-                    raw = bytes.fromhex(signature)
-                    if len(signature) == 128 and signature == signature.lower():
+                    if re.fullmatch(r"[0-9a-f]{128}", signature):
+                        raw = bytes.fromhex(signature)
                         Ed25519PublicKey.from_public_bytes(bytes.fromhex(e["public_key"])).verify(raw, message)
                         return True
-                except (InvalidSignature, ValueError):
+                except (InvalidSignature, ValueError, TypeError):
                     pass
         return False
 
@@ -100,7 +127,7 @@ def refusal(data, error, signed=False):
 
 
 def checked(raw):
-    data = parsed(raw)
+    data = parsed(bounded(raw))
     try:
         return services.validate(data)
     except (KeyError, TypeError, ValueError) as e:
@@ -115,23 +142,32 @@ def offer_check(raw):
 def offer_sign(raw, secret_key):
     try:
         key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(secret_key))
-    except ValueError as e:
+    except (TypeError, ValueError) as e:
         raise Refused("MALFORMED", e) from None
     body = checked(raw)
-    return {"record": services.publish(body, lambda message: key.sign(message).hex()).decode()}
+    try:
+        record = services.publish(body, lambda message: key.sign(message).hex())
+    except (KeyError, TypeError, ValueError, UnicodeError) as e:
+        raise Refused("MALFORMED", e) from None
+    return {"record": record.decode()}
 
 
 def bounded(record):
-    """The library reads no longer text, so it has no class for one."""
-    raw = record.encode()
-    if len(raw) > services.MANIFEST_LIMIT:
-        raise Unsupported("longer than this program reads")
+    if type(record) is not str:
+        raise Refused("MALFORMED", "record must be JSON text")
+    try:
+        raw = record.encode("utf-8")
+    except UnicodeError as e:
+        raise Refused("MALFORMED", e) from None
+    if len(raw) > services.RECORD_LIMIT:
+        raise Refused("MALFORMED", "record text too long")
     return raw
 
 
 def offer_verify(record, trust):
+    raw = bounded(record)
     try:
-        services.Directory(Trust(trust)).ingest(bounded(record))
+        services.Directory(Trust(trust)).ingest(raw)
     except (KeyError, TypeError, ValueError, UnicodeError) as e:
         raise refusal(parsed(record), e, signed=True) from None
     body = {k: v for k, v in parsed(record).items() if k != "signature"}
@@ -139,16 +175,29 @@ def offer_verify(record, trust):
 
 
 def played(now, trust, steps):
-    trust = Trust(trust)
-    directory = services.Directory(trust)
+    services._nat(now)
+    authenticator = Trust(trust)
+    directory = services.Directory(authenticator)
+    if type(steps) is not list:
+        raise ValueError("steps must be a list")
     for step in steps:
-        if "now" in step:
+        if type(step) is not dict:
+            raise ValueError("each step must be an object")
+        if set(step) == {"now"}:
+            services._nat(step["now"])
             now = step["now"]
-        elif "restart" in step:
-            directory = services.Directory.restore(directory.snapshot(), trust, incomplete=directory.incomplete,
+        elif set(step) == {"restart"} and step["restart"] is True:
+            directory = services.Directory.restore(directory.snapshot(), authenticator, incomplete=directory.incomplete,
                                                    dropped=directory.dropped)
+        elif set(step) == {"trust"}:
+            authenticator.entries = Trust(step["trust"]).entries
+        elif set(step) == {"ingest", "source"}:
+            services._name(step["source"])
+            if type(step["ingest"]) is not str:
+                raise ValueError("a record is JSON text")
+            keep(directory, step["ingest"].encode())
         else:
-            keep(directory, bounded(step["ingest"]))
+            raise ValueError("unknown or malformed directory step")
     return directory, now
 
 
@@ -160,15 +209,21 @@ def keep(directory, raw):
 
 
 def directory_run(now, trust, steps, query):
-    directory, now = played(now, trust, steps)
-    query = dict(query)
-    options = {RENAMED.get(k, k): query.pop(k) for k in OPTIONS if k in query}
-    role, capability, audience = (query.pop(k) for k in ("role", "capability", "audience"))
-    missing = sorted(query) + [k for k in options if k not in SEARCH]
-    if missing:
+    try:
+        directory, now = played(now, trust, steps)
+        if type(query) is not dict or not {"role", "capability", "audience"} <= query.keys():
+            raise ValueError("query needs role, capability and audience")
+        query = dict(query)
+        options = {RENAMED.get(k, k): query.pop(k) for k in OPTIONS if k in query}
+        role, capability, audience = (query.pop(k) for k in ("role", "capability", "audience"))
+        missing = sorted(query) + [k for k in options if k not in SEARCH]
+        result = directory.search(capability, audience=audience, now=now, scope="exam", observer="exam",
+                                  role=role, trials=True, limit=256,
+                                  **{k: v for k, v in options.items() if k in SEARCH})
+    except (KeyError, TypeError, ValueError) as e:
+        raise Refused("MALFORMED", e) from None
+    if missing:  # A malformed need is refused first.
         raise Unsupported("search has no option for " + ", ".join(missing))
-    result = directory.search(capability, audience=audience, now=now, scope="exam", observer="exam",
-                              role=role, trials=True, limit=256, **options)
     found = []
     for m in result.matches:
         offer = directory.offer(m.offer_id, audience=audience, now=now)
@@ -182,8 +237,38 @@ def directory_run(now, trust, steps, query):
 
 
 def directory_export(now, trust, steps):
-    directory, _ = played(now, trust, steps)
+    try:
+        directory, _ = played(now, trust, steps)
+    except (KeyError, TypeError, ValueError) as e:
+        raise Refused("MALFORMED", e) from None
     return {"records": [raw.decode() for raw in directory.snapshot()]}
+
+
+def validate_row(r):
+    if type(r) is not dict or set(r) != ROW_FIELDS:
+        raise ValueError("evidence row has missing or unknown members")
+    subject = r["subject"]
+    if type(subject) is not dict or set(subject) != SUBJECT_FIELDS:
+        raise ValueError("evidence subject has missing or unknown members")
+    for field in SUBJECT_FIELDS:
+        services._name(subject[field])
+    if subject["role"] not in services.ROLES:
+        raise ValueError("invalid evidence role")
+    for field in ("observer", "scope", "authority", "operation", "unit", "series", "revision"):
+        services._name(r[field])
+    for field in ("corrects", "funder"):
+        if r[field] is not None:
+            services._name(r[field])
+    for field in ("observed", "mature", "expires"):
+        services._nat(r[field])
+    for field in ("independent", "disputed", "payment_disputed", "final"):
+        if type(r[field]) is not bool:
+            raise ValueError("evidence flags must be booleans")
+    if r["outcome"] not in ("useful", "adverse", "unknown", "censored"):
+        raise ValueError("invalid evidence outcome")
+    if r["funding"] not in ("independent_knc", "sponsored", "related", "free", "other"):
+        raise ValueError("invalid evidence funding")
+    amount(r["net"])
 
 
 def linked(rows):
@@ -229,13 +314,26 @@ def linked(rows):
     return numbered
 
 
-def evidence_assess(observer, scope, now, rows):
+def evidence_assess(observer, scope, now, rows=None, raw=None):
+    if (rows is None) == (raw is None):
+        raise Refused("MALFORMED", "supply exactly one of rows and raw")
+    if raw is not None:
+        rows = parsed(raw)
     try:
+        services._name(observer)
+        services._name(scope)
+        services._nat(now)
+        if type(rows) is not list:
+            raise ValueError("rows must be a list")
+        for r in rows:
+            validate_row(r)
         # A row from a later time is not used. Its name must not catch a correction that means another row.
         later = [r for r in rows if r["observed"] > now]
         linked_rows = linked([r for r in rows if not r["observed"] > now]) + linked(later)
         tracks = assess(linked_rows, observer=observer, scope=scope, now=now)
-    except (KeyError, TypeError, ValueError) as e:
+    except Refused:
+        raise
+    except (KeyError, TypeError, ValueError, UnicodeError) as e:
         raise Refused("MALFORMED", e) from None
     return [{"subject": {"issuer": s.issuer, "role": s.role, "capability": s.capability, "release": s.release,
                          "basis": s.binding},
@@ -243,12 +341,18 @@ def evidence_assess(observer, scope, now, rows):
              "funders": t.knc_backers, "net": str(t.knc_micro)} for s, t in tracks.items()]
 
 
-def case_evaluate(slug, facts):
+def case_evaluate(slug, facts=None, raw=None):
+    if type(slug) is not str:
+        raise Refused("MALFORMED", "case slug must be text")
     if slug not in verticals.PROFILES:
         raise Refused("UNSUPPORTED", f"unknown case {slug}")
+    if (facts is None) == (raw is None):
+        raise Refused("MALFORMED", "supply exactly one of facts and raw")
+    if raw is not None:
+        facts = parsed(raw)
     try:
         return {"result": verticals.evaluate(slug, facts)["status"]}
-    except (KeyError, TypeError, ValueError) as e:
+    except (KeyError, TypeError, ValueError, UnicodeError) as e:
         raise Refused("MALFORMED", e) from None
 
 
@@ -285,9 +389,30 @@ OPERATIONS = {
 
 def answer(request):
     try:
-        if request["op"] not in OPERATIONS:
+        if type(request) is not dict:
+            raise Refused("MALFORMED", "request must be an object")
+        operation = request.get("op")
+        if type(operation) is not str:
+            raise Refused("MALFORMED", "operation name must be text")
+        if operation not in OPERATIONS:
             raise Unsupported("unknown operation")
-        return {"status": "ok", "value": OPERATIONS[request["op"]](**request.get("input") or {})}
+        inputs = request.get("input")
+        if inputs is None:
+            inputs = {}
+        if type(inputs) is not dict or any(type(k) is not str for k in inputs):
+            raise Refused("MALFORMED", "input must be an object")
+        parameters = inspect.signature(OPERATIONS[operation]).parameters
+        unknown = sorted(set(inputs) - set(parameters))
+        missing = sorted(name for name, parameter in parameters.items()
+                         if parameter.default is inspect.Parameter.empty and name not in inputs)
+        if unknown or missing:
+            detail = []
+            if unknown:
+                detail.append("unknown input members: " + ", ".join(unknown))
+            if missing:
+                detail.append("missing input members: " + ", ".join(missing))
+            raise Refused("MALFORMED", "; ".join(detail))
+        return {"status": "ok", "value": OPERATIONS[operation](**inputs)}
     except Unsupported as e:
         return {"status": "unsupported", "reason": str(e)}
     except Refused as e:
@@ -296,8 +421,16 @@ def answer(request):
 
 def main():
     for line in sys.stdin:
-        request = json.loads(line)
-        print(json.dumps({"id": request["id"], **answer(request)}), flush=True)
+        request = None
+        try:
+            request = json.loads(line, object_pairs_hook=services._pairs,
+                                 parse_int=lambda text: -0.0 if text == "-0" else int(text))
+        except (TypeError, ValueError, UnicodeError, RecursionError) as e:
+            response = Refused("MALFORMED", e).answer
+        else:
+            response = answer(request)
+        identifier = request.get("id") if type(request) is dict else None
+        print(json.dumps({"id": identifier, **response}), flush=True)
 
 
 if __name__ == "__main__":

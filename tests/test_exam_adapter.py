@@ -1,6 +1,9 @@
 """The adapter of the examination may translate, but must not change what the library decides."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
@@ -46,7 +49,7 @@ def test_a_name_belongs_to_one_row_of_a_history():
     assert assessed(row(), second, dict(reversed(second.items()))) == {"useful": 1, "unknown": 0, "funders": 1, "net": "20"}
 
 
-@pytest.mark.parametrize("net", ["030", "+30", " 30", "3e1", "", 30, None, True])
+@pytest.mark.parametrize("net", ["030", "+30", "-0", " 30", "3e1", "", "9007199254740992", 30, None, True])
 def test_an_amount_is_exact_decimal_text(net):
     with pytest.raises(exam.Refused):
         assessed(row(net=net))
@@ -106,8 +109,173 @@ def test_the_first_class_that_fits_decides(change, signature, wanted):
     assert refused.value.answer["class"] == wanted
 
 
-def test_a_text_that_is_too_long_to_read_has_no_class():
-    record = '{"signature":"' + "a" * exam.services.MANIFEST_LIMIT + '"}'
-    for op, given in (("offer.verify", {"record": record, "trust": []}),
-                      ("directory.run", {"now": NOW, "trust": [], "steps": [{"ingest": record}], "query": {}})):
-        assert exam.answer({"op": op, "input": given})["status"] == "unsupported"
+def test_a_text_that_is_too_long_to_read_is_malformed():
+    record = '{"signature":"' + "a" * exam.services.RECORD_LIMIT + '"}'
+    for op, given in (("offer.verify", {"record": record, "trust": []}), ("offer.check", {"raw": record}),
+                      ("offer.signing_input", {"raw": record})):
+        response = exam.answer({"op": op, "input": given})
+        assert response["status"] == "refused" and response["class"] == "MALFORMED"
+    # In a directory it is one refused record. It does not end the run.
+    response = exam.answer({"op": "directory.run", "input": {
+        "now": NOW, "trust": [], "steps": [{"ingest": record, "source": "mirror"}],
+        "query": {"role": "service", "capability": "c", "audience": "demo"}}})
+    assert response["value"] == {"candidates": [], "complete": True}
+
+
+def offer(**changes):
+    body = {
+        "profile": "WWAP-SERVICE/0.1", "issuer": "demo:a", "role": "service",
+        "capability": "demo.examine", "release": "v1", "audience": "demo", "sequence": 1,
+        "expires": NOW + 1000, "transport": "HTTPS", "endpoint": "https://service.example/api",
+        "terms": "terms-v1", "proof": "proof-v1", "effect": "observe", "sponsored": False, "rails": [],
+    }
+    return body | changes
+
+
+def trust_entry(seed, **changes):
+    private = exam.Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed))
+    public = private.public_key().public_bytes_raw().hex()
+    return {"issuer": "demo:a", "public_key": public, "roles": ["service"],
+            "audiences": ["demo"], **changes}
+
+
+def signed(body, seed):
+    return exam.offer_sign(exam.json.dumps(body), seed)["record"]
+
+
+def test_trust_capabilities_restrict_authentication():
+    seed1, seed2 = "01" * 32, "02" * 32
+    allowed = trust_entry(seed1, capabilities=["demo.examine"])
+    record = signed(offer(), seed1)
+    assert exam.offer_verify(record, [allowed])["kind"] == "offer"
+    other = signed(offer(capability="demo.other"), seed1)
+    with pytest.raises(exam.Refused) as refused:
+        exam.offer_verify(other, [allowed])
+    assert refused.value.answer["class"] == "UNAUTHENTIC"
+    assert exam.offer_verify(other, [trust_entry(seed1)])["kind"] == "offer"
+
+
+def test_trust_step_retires_a_key_without_erasing_its_sequence():
+    seed1, seed2 = "01" * 32, "02" * 32
+    first, second = signed(offer(), seed1), signed(offer(sequence=2), seed2)
+    both = [trust_entry(seed1), trust_entry(seed2)]
+    steps = [{"ingest": first, "source": "a"}, {"ingest": second, "source": "a"},
+             {"trust": [trust_entry(seed1)]}, {"restart": True},
+             {"ingest": first, "source": "a"}]
+    query = {"role": "service", "capability": "demo.examine", "audience": "demo"}
+    result = exam.directory_run(NOW, both, steps, query)
+    assert result == {"candidates": [], "complete": False}
+    steps.append({"ingest": signed(offer(sequence=3), seed1), "source": "a"})
+    result = exam.directory_run(NOW, both, steps, query)
+    assert [c["sequence"] for c in result["candidates"]] == [3] and result["complete"]
+
+
+@pytest.mark.parametrize("change", [
+    {"extra": True}, {"subject": {"issuer": "demo:a"}},
+    {"subject": row()["subject"] | {"extra": True}},
+    {"subject": row()["subject"] | {"issuer": "has space"}},
+    {"subject": row()["subject"] | {"role": "owner"}},
+    {"observer": "has space"}, {"scope": "two words"}, {"authority": "bad space"},
+    {"operation": "bad\nname"}, {"unit": "é"}, {"series": ""}, {"revision": "x" * 257},
+    {"corrects": "bad space"}, {"funder": "bad space"}, {"outcome": "missed"},
+    {"funding": "circular"}, {"observed": True}, {"mature": -1}, {"expires": 2**53},
+    {"independent": 1}, {"disputed": 0}, {"payment_disputed": None}, {"final": "true"},
+])
+def test_evidence_rows_have_exact_members_types_and_identifiers(change):
+    with pytest.raises(exam.Refused) as refused:
+        assessed(row(**change))
+    assert refused.value.answer["class"] == "MALFORMED"
+
+
+def test_censored_rows_and_raw_rows_follow_the_reading_rules():
+    assert assessed(row(outcome="censored")) == {"useful": 0, "unknown": 1, "funders": 0, "net": "0"}
+    raw = exam.json.dumps([row()], separators=(",", ":"))
+    assert exam.evidence_assess("demo:observer", "demo", NOW, raw=raw)[0]["useful"] == 1
+    duplicate = raw.replace('"unit":"unit-1"', '"unit":"unit-1","unit":"unit-1"')
+    negative_zero = raw.replace(f'"observed":{NOW - 100}', '"observed":-0')
+    for bad in (duplicate, negative_zero, "[" * 65 + "]" * 65):
+        with pytest.raises(exam.Refused) as refused:
+            exam.evidence_assess("demo:observer", "demo", NOW, raw=bad)
+        assert refused.value.answer["class"] == "MALFORMED"
+
+
+def test_raw_facts_follow_the_reading_rules():
+    facts = exam.verticals.checklist("standing")["examples"]["MATCH"]
+    assert exam.case_evaluate("standing", raw=exam.json.dumps(facts)) == {"result": "MATCH"}
+    for bad in ('{"grant_live":true,"grant_live":false}', "[" * 65 + "]" * 65):
+        with pytest.raises(exam.Refused) as refused:
+            exam.case_evaluate("standing", raw=bad)
+        assert refused.value.answer["class"] == "MALFORMED"
+
+
+def test_malformed_queries_and_unknown_input_members_get_answers():
+    base = {"now": NOW, "trust": [], "steps": []}
+    for query in ({"role": "service", "capability": "c", "audience": "demo", "effect": "other"},
+                  {"role": "service", "capability": "c", "audience": "demo", "operations": ["a", "a"]},
+                  {"role": "service", "capability": "c", "audience": "demo", "exponent": 19},
+                  {"role": "service", "capability": "c"}):
+        response = exam.answer({"op": "directory.run", "input": base | {"query": query}})
+        assert response["status"] == "refused" and response["class"] == "MALFORMED"
+    unknown = exam.answer({"op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "extra": 1}})
+    assert unknown["status"] == "refused" and unknown["class"] == "MALFORMED"
+    both = exam.answer({"op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "raw": "{}"}})
+    assert both["status"] == "refused" and both["class"] == "MALFORMED"
+    unsupported = exam.answer({"op": "directory.run", "input": base | {"query": {
+        "role": "service", "capability": "c", "audience": "demo", "scope": "private"}}})
+    assert unsupported["status"] == "unsupported"
+    # The form of the need comes first, and an unknown case name comes before its facts.
+    malformed = exam.answer({"op": "directory.run", "input": base | {"query": {
+        "role": "service", "capability": "c", "audience": "demo", "scope": "private", "effect": "other"}}})
+    assert malformed["status"] == "refused" and malformed["class"] == "MALFORMED"
+    nameless = exam.answer({"op": "case.evaluate", "input": {"slug": "no-such-case", "raw": "{} {}"}})
+    assert nameless["status"] == "refused" and nameless["class"] == "UNSUPPORTED"
+
+
+def test_malformed_trust_and_steps_are_refused_without_a_traceback():
+    query = {"role": "service", "capability": "c", "audience": "demo"}
+    for trust, steps in (([{}], []), ([], [{}]), ([], [{"restart": 1}]),
+                         ([], [{"now": True}]), ([], [{"trust": [], "extra": True}])):
+        response = exam.answer({"op": "directory.run", "input": {
+            "now": NOW, "trust": trust, "steps": steps, "query": query}})
+        assert response["status"] == "refused" and response["class"] == "MALFORMED"
+
+
+def test_process_answers_malformed_lines_and_input_without_ending():
+    requests = [
+        exam.json.dumps({"id": "unknown-member", "op": "case.evaluate",
+                         "input": {"slug": "standing", "facts": {}, "extra": 1}}),
+        exam.json.dumps({"id": "bad-query", "op": "directory.run", "input": {
+            "now": NOW, "trust": [], "steps": [], "query": {
+                "role": "service", "capability": "c", "audience": "demo", "effect": "other"}}}),
+        exam.json.dumps({"id": "negative-fact", "op": "case.evaluate",
+                         "input": {"slug": "standing", "facts": {"ceiling_at_commit": -1}}}),
+        '{"id":"negative-zero","op":"case.evaluate","input":{"slug":"standing","facts":{"ceiling_at_commit":-0}}}',
+        "{not json",
+    ]
+    env = dict(os.environ, PYTHONPATH=str(PATH.parents[2]))
+    process = subprocess.run([sys.executable, "-B", str(PATH)], input="\n".join(requests) + "\n",
+                             text=True, capture_output=True, env=env, timeout=15)
+    assert process.returncode == 0 and process.stderr == ""
+    answers = [exam.json.loads(line) for line in process.stdout.splitlines()]
+    assert [a["status"] for a in answers] == ["refused"] * 5
+    assert [a["class"] for a in answers] == ["MALFORMED"] * 5
+    assert [a["id"] for a in answers] == ["unknown-member", "bad-query", "negative-fact", "negative-zero", None]
+
+
+def test_program_faults_are_not_disguised_as_refusals(monkeypatch):
+    def broken():
+        raise RuntimeError("program fault")
+
+    monkeypatch.setitem(exam.OPERATIONS, "broken", broken)
+    with pytest.raises(RuntimeError, match="program fault"):
+        exam.answer({"op": "broken"})
+
+
+def test_oversized_verification_is_refused_before_json_reading(monkeypatch):
+    def must_not_read(_):
+        raise AssertionError("oversized record was parsed")
+
+    monkeypatch.setattr(exam, "parsed", must_not_read)
+    with pytest.raises(exam.Refused) as refused:
+        exam.offer_verify('{"signature":"' + "a" * exam.services.RECORD_LIMIT + '"}', [])
+    assert refused.value.answer["class"] == "MALFORMED"

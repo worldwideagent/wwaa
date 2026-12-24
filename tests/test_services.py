@@ -491,7 +491,7 @@ def test_a_third_body_of_a_conflict_is_not_forgotten():
         d.ingest(publish(body | {"release": signature}, lambda _: signature))
     accepted = {"c"}
     page = d.search(CAP, trials=True, **ARGS)
-    assert not page.matches and not page.complete and page.reasons == ("witness_overflow",)
+    assert not page.matches and not page.complete and page.reasons == ("conflict",)
 
 
 def test_a_dropped_signature_concerns_its_own_key_only():
@@ -524,11 +524,12 @@ def test_reading_every_source_again_settles_what_was_missing():
     fetch = lambda url: json.dumps({"service_catalog": [record] if "good" in url else [{}]}).encode()
 
     def successor():
-        return Directory.restore((), lambda *_: True, incomplete=True, dropped=((key, 9),))
+        return Directory.restore((), lambda *_: True, incomplete=True, dropped=((key, record["sequence"]),))
 
     d = successor()
     d.refresh(["https://good.example"], fetch)  # Nobody said that this is every source.
-    assert d.incomplete and d.dropped and not d.search(CAP, trials=True, **ARGS).complete
+    assert d.incomplete and not d.search(CAP, trials=True, **ARGS).complete
+    assert not d.dropped  # The record that arrived is the one that was missing.
     d.refresh(["https://good.example"], fetch, all_sources=True)
     assert not d.incomplete and not d.dropped and d.search(CAP, trials=True, **ARGS).complete
     d = successor()
@@ -818,3 +819,220 @@ def test_matching_ranking_sponsorship_and_candidate_cap_gaps():
         dp.find(CAP, trials=True, **ARGS)
 
 
+
+
+@pytest.mark.parametrize("raw", [
+    b"\xef\xbb\xbf{}",
+    b'{"x":"\xed\xa0\x80"}',
+    b'{"x":"\\ud800"}',
+    b'{"x":{"y":1,"y":2}}',
+    b'{"x":9007199254740992}',
+    b'{"x":-0}',
+    b'{"x":-1}',
+    b'{"x":1.0}',
+    b'{"x":1e0}',
+    b'{"x":01}',
+    b'{} {}',
+])
+def test_every_profile_reading_rule_is_enforced(raw):
+    from wwaa_core.services import parse_json
+    with pytest.raises((TypeError, ValueError, UnicodeError)):
+        parse_json(raw)
+
+
+def test_reading_depth_counts_containers_and_not_the_scalar_inside_one():
+    from wwaa_core.services import parse_json
+    at_limit = "[" * 64 + "0" + "]" * 64
+    too_deep = "[" * 65 + "]" * 65
+    assert parse_json(at_limit) == strict_loads(at_limit)
+    for read in (parse_json, strict_loads):
+        with pytest.raises(ValueError, match="nesting"):
+            read(too_deep)
+    assert parse_json('{"x":"\\ud83d\\ude00"}') == {"x": "😀"}
+
+
+@pytest.mark.parametrize("endpoint", [
+    "https://example.com",
+    "https://letters-123_under.example:65535/path",
+    "https://999.999.999.999",
+    "https://[2001:db8::1]",
+    "https://[::ffff:192.0.2.1]:443/a/%2f%20%FF",
+])
+def test_endpoint_form_accepts_the_new_valid_boundaries(endpoint):
+    assert validate(offers()[0] | {"endpoint": endpoint})["endpoint"] == endpoint
+
+
+@pytest.mark.parametrize("endpoint", [
+    "http://example.com", "HTTPS://example.com", "https://", "https://host%25.example",
+    "https://host:", "https://host:0", "https://host:65536", "https://host:01",
+    "https://host:+1", "https://2001:db8::1", "https://[not-ipv6]",
+    "https://[fe80::1%25eth0]", "https://user@host", "https://host/path?x=1",
+    "https://host/path#x", "https://host/path\\x", "https://host/%",
+    "https://host/%0", "https://host/%GG", "https://host:443x",
+])
+def test_endpoint_form_rejects_each_new_invalid_boundary(endpoint):
+    with pytest.raises(ValueError):
+        validate(offers()[0] | {"endpoint": endpoint})
+
+
+def test_origins_use_endpoint_host_port_and_percent_rules_without_a_path():
+    from wwaa_core.services import _url
+    for origin in ("https://host_name:1", "https://[2001:db8::1]:65535"):
+        _url(origin, origin=True)
+    for origin in ("https://host/", "https://host/path", "https://host:01", "https://[::1%25x]"):
+        with pytest.raises(ValueError):
+            _url(origin, origin=True)
+
+
+def test_received_record_limit_is_separate_and_changes_nothing(monkeypatch):
+    from wwaa_core import services
+    s = offers()[0] | {"rails": []}
+    d = Directory(lambda *_: True)
+    d.ingest(canonical_bytes(dict(s, signature="ok")))
+    before = d.snapshot()
+    too_long = b" " * (services.RECORD_LIMIT + 1)
+
+    def must_not_read(_):
+        raise AssertionError("oversized record was parsed")
+
+    monkeypatch.setattr(services, "parse_json", must_not_read)
+    with pytest.raises(ValueError, match="record text too long"):
+        d.ingest(too_long)
+    assert Directory.restore([too_long], lambda *_: True).incomplete
+    assert d.snapshot() == before
+    assert services.RECORD_LIMIT == services.MANIFEST_LIMIT
+    assert services.RECORD_LIMIT != services.LIMIT
+
+
+def test_a_retired_withdrawal_remains_the_floor_after_two_restarts():
+    body = offers()[0] | {"rails": []}
+    accepted = {"k1", "k2"}
+    verify = lambda issuer, message, signature: signature in accepted
+    old = publish(body, lambda _: "k1")
+    withdrawal = withdraw(body, 2, lambda _: "k2")
+    d = Directory(verify)
+    assert d.ingest(old) == "CURRENT"
+    assert d.ingest(withdrawal) == "WITHDRAWN"
+    accepted.remove("k2")
+    assert d.search(CAP, trials=True, **ARGS).complete
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
+    for _ in range(2):
+        assert after.ingest(old) == "STALE"
+        page = after.search(CAP, trials=True, **ARGS)
+        assert not page.matches and not page.complete and page.reasons == ("witness_overflow",)
+        after = Directory.restore(after.snapshot(), verify, incomplete=after.incomplete, dropped=after.dropped)
+
+
+def test_an_unaccepted_head_keeps_its_body_for_repair_conflict_and_replacement():
+    body = offers()[0] | {"rails": []}
+    accepted = {"old", "new"}
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    d.ingest(publish(body, lambda _: "old"))
+    accepted.remove("old")
+    repaired = Directory.restore(d.snapshot(), verify)
+    assert repaired.ingest(publish(body, lambda _: "new")) == "CURRENT"
+    assert len(repaired.find(CAP, trials=True, **ARGS)) == 1
+    assert repaired.search(CAP, trials=True, **ARGS).complete
+
+    conflicted = Directory.restore(d.snapshot(), verify)
+    assert conflicted.ingest(publish(body | {"terms": "other"}, lambda _: "new")) == "CONFLICT"
+    assert not conflicted.find(CAP, trials=True, **ARGS)
+    assert conflicted.search(CAP, trials=True, **ARGS).reasons == ("conflict",)
+    assert conflicted.ingest(publish(body | {"sequence": 2}, lambda _: "new")) == "CURRENT"
+    assert conflicted.search(CAP, trials=True, **ARGS).complete
+
+
+def test_a_conflict_survives_when_none_of_its_keys_is_accepted_after_restore():
+    body = offers()[0] | {"rails": []}
+    verify = lambda issuer, message, signature: False
+    records = [publish(body | {"release": release}, lambda _: signature)
+               for release, signature in (("v1", "a"), ("v2", "b"))]
+    after = Directory.restore(records, verify)
+    for _ in range(2):
+        page = after.search(CAP, trials=True, **ARGS)
+        assert not page.matches and not page.complete and page.reasons == ("conflict",)
+        assert len(after.snapshot()) == 2
+        after = Directory.restore(after.snapshot(), verify, dropped=after.dropped)
+
+
+def test_a_dropped_sequence_above_a_held_record_is_a_floor():
+    body = offers()[0] | {"rails": []}
+    key = tuple(body[k] for k in ("issuer", "role", "capability", "audience"))
+    records = [publish(body | {"sequence": 2}, lambda _: "ok")]
+    d = Directory.restore(records, lambda *_: True, dropped=((key, 4),))
+    page = d.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete
+    assert d.ingest(publish(body | {"sequence": 3}, lambda _: "ok")) == "STALE"
+    assert d.ingest(publish(body | {"sequence": 4}, lambda _: "ok")) == "CURRENT"
+    assert len(d.find(CAP, trials=True, **ARGS)) == 1
+    again = Directory.restore(d.snapshot(), lambda *_: True, dropped=d.dropped)
+    assert again.ingest(publish(body | {"sequence": 3}, lambda _: "ok")) == "STALE"
+    assert len(again.find(CAP, trials=True, **ARGS)) == 1
+
+
+@pytest.mark.parametrize("role,effect", [
+    ("service", "observe"), ("service", "execute"), ("adapter", "observe"),
+    ("adapter", "execute"), ("settlement", "settle"),
+])
+def test_a_need_accepts_only_the_three_effects(role, effect):
+    d = Directory(lambda *_: True)
+    assert d.search(CAP, role=role, effect=effect, trials=True, **ARGS).complete
+    with pytest.raises(ValueError):
+        d.search(CAP, role=role, effect="other", trials=True, **ARGS)
+
+
+def test_a_need_that_no_offer_fits_is_no_malformed_need():
+    d = Directory(lambda *_: True)
+    for release in ("v1", "v2"):
+        d.ingest(publish(offers()[0] | {"release": release}, lambda _: "ok"))
+    for need in ({"effect": "settle"}, {"asset_id": "KNC-GENESIS", "exponent": 2}):
+        page = d.search(CAP, trials=True, **ARGS, **need)
+        assert not page.matches and not page.complete
+
+
+def test_reading_every_source_again_keeps_a_floor_without_its_record():
+    body = offers()[0] | {"rails": []}
+    old = publish(body | {"sequence": 1}, lambda _: "ok")
+    key = tuple(body[f] for f in ("issuer", "role", "capability", "audience"))
+    d = Directory.restore([], lambda *_: True, dropped=[(key, 2)])
+    manifest = b'{"service_catalog":[' + old + b"]}"
+    d.refresh(["https://a.example"], lambda _: manifest, all_sources=True)
+    page = d.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete
+    assert d.ingest(publish(body | {"sequence": 3}, lambda _: "ok")) == "CURRENT"
+    assert d.search(CAP, trials=True, **ARGS).complete
+
+
+@pytest.mark.parametrize("option", ["required", "issuers", "settlers"])
+def test_need_lists_are_distinct_bounded_identifiers(option):
+    d = Directory(lambda *_: True)
+    for value in (["a", "a"], [str(n) for n in range(33)], ["has space"], "a"):
+        with pytest.raises(ValueError):
+            d.search(CAP, trials=True, **ARGS, **{option: value})
+
+
+def test_empty_operations_ask_for_nothing_and_all_rail_members_close_free_needs():
+    s, t = offers()
+    d = Directory(lambda *_: True)
+    for body in (s, t):
+        for release in ("v1", "v2"):
+            d.ingest(publish(body | {"release": release}, lambda _: "ok"))
+    clean = Directory(lambda *_: True)
+    clean.ingest(publish(s, lambda _: "ok"))
+    clean.ingest(publish(t, lambda _: "ok"))
+    assert clean.search(CAP, required=[], trials=True, **ARGS).eligible == 1
+    for option in ({"asset_id": "KNC-GENESIS"}, {"rail_id": "clearing"}, {"exponent": 6},
+                   {"proof_policy": "book-v1"}, {"finality": "booked"}):
+        need = {"paid": "free", **option}
+        assert d.search(CAP, trials=True, **need, **ARGS).complete, need
+    assert not d.search(CAP, paid="free", trials=True, **ARGS).complete
+
+
+def test_profile_version_names_are_exact():
+    for profile in ("WWAP-SERVICE/00.1", "WWAP-SERVICE/0.2", "WWAP-SERVICE/1", "WWAP-SERVICE/1.0"):
+        with pytest.raises(ValueError):
+            validate(offers()[0] | {"profile": profile})
+    for profile in ("WWAP-SERVICE/1.", "WWAP-SERVICE/.1", "WWAP-SERVICE/1..0", "WWAP-SERVICE/"):
+        with pytest.raises(ValueError):
+            validate(offers()[0] | {"profile": profile})
