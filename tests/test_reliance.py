@@ -399,7 +399,7 @@ def test_one_source_is_one_seat():
     found = appraise(QUESTION, (early, late), rule, 100)
     assert found.conclusion == "GAP"
     assert found.fresh_until == 180
-    assert [item.control for item in found.used] == [frozenset({"auditor"})]
+    assert set(found.used) == {early, late}  # both, because their united control decided
 
 
 def test_closed_room_refutes_without_allocation():
@@ -895,3 +895,51 @@ def test_an_appraisal_counts_only_under_its_own_policy():
     assert may_rely(found, QUESTION, weak, "guest-a", "status", 8, 100).rely is True
     refused = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 100)
     assert (refused.rely, refused.reason) == (False, "appraised under another policy")
+
+
+def test_an_assumption_ends_with_the_report_behind_it():
+    said = obs("inn", "issuer_said", True, frozenset({"inn"}), until=110)
+    longer = obs("monitor", "allocated", True, frozenset({"inspector"}), until=200)
+    for seen in ((said,), (said, longer)):
+        found = appraise(QUESTION, seen, policy(), 100)
+        assert (found.conclusion, found.assumptions, found.fresh_until) == ("GAP", (TRUST,), 110)
+        assert may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 109).rely is True
+        late = may_rely(found, QUESTION, policy(), "guest-a", "status", 8, 110)
+        assert (late.rely, late.reason) == (False, "expired before use")
+
+
+def test_the_used_reports_alone_give_the_same_conclusion():
+    rule = policy(needed=("open",), answers=(("calendar", "open"), ("audit", "open")), sources_each=2,
+                  assumption=None)
+    second = obs("audit", "open", True, frozenset({"registrar"}), until=180)
+    for control in (frozenset({"registrar"}), None):
+        seen = (obs("calendar", "open", True, control, until=120),
+                obs("calendar", "open", True, frozenset({"other"}), until=180), second)
+        found = appraise(QUESTION, seen, rule, 100)
+        again = appraise(QUESTION, found.used, rule, 100)
+        assert set(found.used) == set(seen)
+        assert (found.conclusion, again.conclusion, again.reasons) == ("GAP", "GAP", found.reasons)
+
+
+def test_a_source_lasts_as_long_as_its_last_usable_report():
+    rule = policy(needed=("open",), assumption=None)
+    seen = tuple(obs("calendar", "open", True, frozenset({"registrar"}), until=until) for until in (120, 180))
+    assert appraise(QUESTION, seen, rule, 100).fresh_until == 180
+
+
+def test_a_reversed_effect_is_neither_yes_nor_no():
+    package, purchase, owner, verify = _signed("EFFECT_REVERSED")
+    with pytest.raises(ValueError, match="reversed"):
+        observation_from_receipt(package, purchase, owner, verify, QUESTION.scope, 110)
+
+
+def test_a_question_and_a_scope_are_not_interchangeable():
+    class Loose:
+        def __eq__(self, other):
+            return True
+    good = obs("calendar", "open", True, frozenset({"registrar"}))
+    for question in (QUESTION.scope, replace(QUESTION, scope=Loose()), replace(QUESTION, scope=QUESTION)):
+        with pytest.raises(ValueError):
+            appraise(question, (good,), policy(), 100)
+    with pytest.raises(ValueError):
+        appraise(QUESTION, (replace(good, scope=QUESTION),), policy(), 100)

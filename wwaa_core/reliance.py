@@ -67,15 +67,17 @@ def _text(value):
 def _whole(value):
     if type(value) is not int or value < 0:
         raise ValueError("invalid number")
-def _binding(value):
-    if type(value) not in (Question, Scope):
-        raise ValueError("invalid question or scope")
-    scope = value.scope if type(value) is Question else value
+def _check_scope(scope):
+    if type(scope) is not Scope:
+        raise ValueError("invalid scope")
     for name in ("operation", "unit", "terms", "audience", "purpose"):
         _text(getattr(scope, name))
     _whole(scope.time)
-    if type(value) is Question:
-        _text(value.proposition)
+def _check_question(question):
+    if type(question) is not Question:
+        raise ValueError("invalid question")
+    _text(question.proposition)
+    _check_scope(question.scope)
 def _named(values):
     return type(values) is tuple and all(type(item) is str and item.strip() for item in values)
 def _check_observation(item):
@@ -83,7 +85,7 @@ def _check_observation(item):
         raise ValueError("invalid observation")
     _text(item.source)
     _text(item.predicate)
-    _binding(item.scope)
+    _check_scope(item.scope)
     if type(item.value) is not bool or type(item.complete) is not bool:
         raise ValueError("invalid observation")
     _whole(item.usable_until)
@@ -142,9 +144,8 @@ def _keep(observations, question, allowed, tick):
             item = max(rows, key=lambda row: row.usable_until)
             notes.append("incomplete" if not item.complete else "expired")
             continue
-        item = max(usable, key=lambda row: (row.usable_until, row.control is not None, tuple(sorted(row.control or ()))))
         control = None if any(row.control is None for row in usable) else frozenset().union(*(row.control for row in usable))
-        chosen.append((item, control))
+        chosen.append((tuple(dict.fromkeys(usable)), control))  # the same report twice is one report
     return chosen, notes
 def _fact(name, votes, groups, need):
     values = votes.get(name, set())
@@ -187,7 +188,7 @@ def _wording(conclusion, gaps, notes):
     reasons.extend(note for note in ("copy", "incomplete", "expired", "unknown independence") if note in notes and note not in reasons)
     return tuple(reasons), tuple(settles)
 def appraise(question, observations, policy, tick):
-    _binding(question)
+    _check_question(question)
     _check_policy(policy)
     _whole(tick)
     paths = (policy.needed,) + tuple(policy.alternatives)
@@ -198,7 +199,8 @@ def appraise(question, observations, policy, tick):
     allowed = {(source, name) for source, name in policy.answers if name in names}
     chosen, notes = _keep(observations, question, allowed, tick)
     votes, groups = {}, {}
-    for item, control in chosen:
+    for rows, control in chosen:
+        item = rows[0]
         votes.setdefault(item.predicate, set()).add(item.value)
         if item.value is True:
             groups.setdefault(item.predicate, []).append(control)
@@ -219,15 +221,17 @@ def appraise(question, observations, policy, tick):
         basis = set(names)
     else:
         basis = {name for path, kind in zip(paths, ways) if kind == "GAP" for name in path}
-    used = tuple(item for item, _control in chosen if item.predicate in visible | basis)
-    fresh = [item.usable_until for item in used if item.predicate in basis]
+    used = tuple(item for rows, _control in chosen for item in rows if item.predicate in visible | basis)
+    # An assumption ends with the report that supports its premise. A source lasts as long as its last usable report.
+    lasting = basis | {held.premise for held in assumptions}
+    fresh = [max(item.usable_until for item in rows) for rows, _control in chosen if rows[0].predicate in lasting]
     reasons, settles = _wording(conclusion, gaps, notes)
     return Appraisal(conclusion, reasons, used, assumptions, settles, min(fresh) if fresh else None, question.scope.purpose, policy, question, tick, conflicts, refuted)
 def may_rely(appraisal, question, policy, party, use, amount, tick):
     """Return whether this appraisal covers the proposed use, not permission."""
     if type(appraisal) is not Appraisal:
         raise ValueError("invalid appraisal")
-    _binding(question)
+    _check_question(question)
     _check_policy(policy)
     _text(party)
     _text(use)
@@ -253,8 +257,11 @@ def may_rely(appraisal, question, policy, party, use, amount, tick):
 def observation_from_receipt(package, purchase, owner, verify, scope, usable_until):
     """Turn a checked receipt into a statement by its issuer, nothing more."""
     body = validate(package, purchase, owner, verify)
-    _binding(scope)
+    _check_scope(scope)
     _whole(usable_until)
     if scope.operation != purchase.intent.operation_id or scope.terms != purchase.intent.terms_cid:
         raise ValueError("receipt scope differs from purchase")
+    if body["disposition"] == "EFFECT_REVERSED":
+        # It happened and was taken back, perhaps in part. Neither True nor False says that.
+        raise ValueError("a reversed effect needs a statement of its own")
     return Observation(source=owner.issuer, control=frozenset({owner.issuer}), scope=scope, predicate="issuer_said", value=body["disposition"] == "EFFECT_FINAL", complete=body["disposition"] != "PENDING", usable_until=usable_until)

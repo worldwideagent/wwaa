@@ -56,8 +56,8 @@ print(decision.rely, decision.reason, decision.assumption.premise)
 | Question, policy, party, use, amount and appraisal time at reliance | Current standing or later corrections |
 | A named, bounded assumption on a GAP | Whether the assumption is justified |
 
-`observation_from_receipt` converts a validated receipt into an `issuer_said` observation only after checking its operation and terms against the purchase. Pending receipts remain incomplete.
+`observation_from_receipt` converts a validated receipt into an `issuer_said` observation only after checking its operation and terms against the purchase. It says True for a final effect and False for a slice that the issuer closed unused. A pending receipt remains incomplete. A reversed effect is refused, because it happened and was taken back, perhaps in part, and one yes or no cannot say that.
 
 Callers must inspect `Appraisal.conclusion`, `conflicts`, `refuted`, `reasons`, `used`, `assumptions`, `settles` and `fresh_until`. `conflicts` and `refuted` remain populated even when another way is YES. `Reliance.rely` is the decision; also read `reason` and `assumption`. `bool(Reliance)` returns `rely`.
 
-A question's `scope.audience` says who may see it, not who may rely. Reusing an appraisal requires the same `Question`; `may_rely` refuses a different question or policy, an earlier time, expired evidence, or an amount above the applicable limit.
+A question's `scope.audience` says who may see it, not who may rely. Reusing an appraisal requires the same `Question`; `may_rely` refuses a different question or policy, an earlier time, expired evidence, an assumption whose supporting report has expired, or an amount above the applicable limit.
