@@ -149,12 +149,67 @@ func capabilities() any {
 		"limits":             []string{}}
 }
 
+var publishedCases = func() map[string]bool {
+	var cases map[string]conformance.Case
+	if json.Unmarshal(conformance.Published(), &cases) != nil {
+		return nil
+	}
+	names := make(map[string]bool, len(cases))
+	for slug := range cases {
+		names[slug] = true
+	}
+	return names
+}()
+
+func knownOp(op string) bool {
+	switch op {
+	case "capabilities", "canonical", "offer.check", "offer.signing_input", "offer.sign", "offer.verify",
+		"directory.run", "directory.export", "evidence.assess", "case.evaluate":
+		return true
+	}
+	return false
+}
+
+func knownCase(slug string) bool {
+	return publishedCases[slug]
+}
+
+func decodeJSONString(raw wire.Raw) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
 func isJSONObject(raw wire.Raw) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
+func caseSlug(raw wire.Raw) (string, bool) {
+	if !isJSONObject(raw) {
+		return "", false
+	}
+	var top map[string]wire.Raw
+	if json.Unmarshal(raw, &top) != nil || top == nil {
+		return "", false
+	}
+	slugRaw, ok := top["slug"]
+	if !ok {
+		return "", false
+	}
+	return decodeJSONString(slugRaw)
+}
+
 func do(op string, raw wire.Raw) (any, error) {
+	if !knownOp(op) {
+		return nil, unsupported("unknown operation")
+	}
 	if op == "capabilities" {
 		return capabilities(), nil
 	}
@@ -191,21 +246,24 @@ func do(op string, raw wire.Raw) (any, error) {
 	}
 	if op == "case.evaluate" {
 		var top map[string]wire.Raw
-		if json.Unmarshal(raw, &top) != nil {
+		if json.Unmarshal(raw, &top) != nil || top == nil {
 			return nil, wire.Err("SCHEMA")
+		}
+		slugRaw, okSlug := top["slug"]
+		if !okSlug {
+			return nil, wire.Err("SCHEMA")
+		}
+		slug, okSlug := decodeJSONString(slugRaw)
+		if !okSlug {
+			return nil, wire.Err("SCHEMA")
+		}
+		if !knownCase(slug) {
+			return nil, wire.Err("UNSUPPORTED_CASE")
 		}
 		for name := range top {
 			if name != "slug" && name != "facts" && name != "raw" {
 				return nil, wire.Err("SCHEMA")
 			}
-		}
-		slugRaw, okSlug := top["slug"]
-		if !okSlug || bytes.Equal(bytes.TrimSpace(slugRaw), []byte("null")) {
-			return nil, wire.Err("SCHEMA")
-		}
-		var slug string
-		if json.Unmarshal(slugRaw, &slug) != nil {
-			return nil, wire.Err("SCHEMA")
 		}
 		factsRawField, hasFacts := top["facts"]
 		rawTextField, hasRaw := top["raw"]
@@ -214,11 +272,8 @@ func do(op string, raw wire.Raw) (any, error) {
 		}
 		var factsBytes []byte
 		if hasRaw {
-			if bytes.Equal(bytes.TrimSpace(rawTextField), []byte("null")) {
-				return nil, wire.Err("SCHEMA")
-			}
-			var rawText string
-			if json.Unmarshal(rawTextField, &rawText) != nil {
+			rawText, ok := decodeJSONString(rawTextField)
+			if !ok {
 				return nil, wire.Err("SCHEMA")
 			}
 			factsBytes = []byte(rawText)
@@ -230,11 +285,6 @@ func do(op string, raw wire.Raw) (any, error) {
 			return nil, err
 		}
 		return map[string]any{"result": comparison.Result}, nil
-	}
-	switch op {
-	case "canonical", "offer.check", "offer.signing_input", "offer.sign", "offer.verify":
-	default:
-		return nil, unsupported("unknown operation")
 	}
 	var in struct {
 		Raw       *string `json:"raw"`
@@ -293,27 +343,52 @@ func do(op string, raw wire.Raw) (any, error) {
 	return nil, unsupported("unknown operation")
 }
 
+func handle(line []byte) answer {
+	var top map[string]wire.Raw
+	if json.Unmarshal(line, &top) != nil || top == nil {
+		return answer{Status: "refused", Class: "MALFORMED", Reason: "request"}
+	}
+	var id string
+	badID := false
+	if idRaw, ok := top["id"]; ok {
+		if s, ok := decodeJSONString(idRaw); ok {
+			id = s
+		} else {
+			badID = true
+		}
+	}
+	opRaw, ok := top["op"]
+	if !ok {
+		return answer{ID: id, Status: "refused", Class: "MALFORMED", Reason: "request"}
+	}
+	op, ok := decodeJSONString(opRaw)
+	if !ok {
+		return answer{ID: id, Status: "refused", Class: "MALFORMED", Reason: "request"}
+	}
+	if !knownOp(op) {
+		return answer{ID: id, Status: "unsupported", Reason: "unknown operation"}
+	}
+	if badID {
+		if op == "case.evaluate" {
+			if slug, ok := caseSlug(top["input"]); ok && !knownCase(slug) {
+				return answer{ID: id, Status: "refused", Class: "UNSUPPORTED", Reason: "UNSUPPORTED_CASE"}
+			}
+		}
+		return answer{ID: id, Status: "refused", Class: "MALFORMED", Reason: "request"}
+	}
+	value, failure := do(op, top["input"])
+	if p, bad := classed(failure).(problem); bad {
+		return answer{ID: id, Status: p.status, Class: p.class, Reason: p.reason}
+	}
+	return answer{ID: id, Status: "ok", Value: value}
+}
+
 func main() {
 	in := bufio.NewReader(os.Stdin)
 	for {
 		line, err := in.ReadBytes('\n')
 		if len(line) > 0 {
-			var q struct {
-				ID    string   `json:"id"`
-				Op    string   `json:"op"`
-				Input wire.Raw `json:"input"`
-			}
-			out := answer{Status: "refused", Class: "MALFORMED", Reason: "request"}
-			if json.Unmarshal(line, &q) == nil {
-				if len(q.Input) == 0 {
-					q.Input = wire.Raw("{}")
-				}
-				value, failure := do(q.Op, q.Input)
-				out = answer{ID: q.ID, Status: "ok", Value: value}
-				if p, bad := classed(failure).(problem); bad {
-					out = answer{ID: q.ID, Status: p.status, Class: p.class, Reason: p.reason}
-				}
-			}
+			out := handle(line)
 			b, _ := json.Marshal(out, json.Deterministic(true))
 			fmt.Println(string(b))
 		}

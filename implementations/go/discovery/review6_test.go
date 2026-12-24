@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1015,4 +1016,409 @@ func TestMalformedQueryWithUnsupportedRequirementIsMalformed(t *testing.T) {
 	if _, err := ParseQuery(validWithScope); err == nil || err.Error() != "UNSUPPORTED_REQUIREMENT" {
 		t.Fatalf("valid query with scope: got %v, want UNSUPPORTED_REQUIREMENT", err)
 	}
+}
+
+func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
+	s1 := reviewSeed(250)
+	s2 := reviewSeed(251)
+	sBad := reviewSeed(252)
+	k1Ring := keyRing{publicKey(s1)}
+	k2Ring := keyRing{publicKey(s2)}
+	bothRing := keyRing{publicKey(s1), publicKey(s2)}
+	noneRing := keyRing{}
+
+	oFloor := sample()
+	oFloor.Capability = "cap-floor"
+	oFloor.Sequence = 5
+	oFloor4 := oFloor
+	oFloor4.Sequence = 4
+	oFloor6 := oFloor
+	oFloor6.Sequence = 6
+	wFloor5 := wire.Withdrawal{Header: oFloor.Header, Withdrawn: true}
+
+	oOther := sample()
+	oOther.Capability = "cap-other"
+	oOther.Sequence = 1
+
+	qFloor := rawQuery(t, map[string]any{"role": "service", "capability": "cap-floor", "audience": "a"})
+	qOther := rawQuery(t, map[string]any{"role": "service", "capability": "cap-other", "audience": "a"})
+	qImpossible := rawQuery(t, map[string]any{"role": "service", "capability": "cap-floor", "audience": "a", "issuers": []string{}})
+
+	rOther := mustReviewSign(t, oOther, s2)
+	rFloor4 := mustReviewSign(t, oFloor4, s2)
+	rFloor5 := mustReviewSign(t, oFloor, s2)
+	rFloor5Unauth := mustReviewSign(t, oFloor, sBad)
+	rFloor6 := mustReviewSign(t, oFloor6, s2)
+	rFloorW5, err := wire.Sign(wFloor5, s2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertFloorGap := func(t *testing.T, label string, j *Journal) {
+		t.Helper()
+		if !j.Statement().Incomplete() || len(j.Statement().Floors) != 1 || j.Statement().Floors[0] != (KeySequence{Key: oFloor.Key, Sequence: 5}) {
+			t.Fatalf("%s: Statement()=%#v, want incomplete with floor 5", label, j.Statement())
+		}
+		exp := j.Export(k2Ring)
+		if !exp.Statement.Incomplete() || len(exp.Statement.Floors) != 1 || exp.Statement.Floors[0] != (KeySequence{Key: oFloor.Key, Sequence: 5}) {
+			t.Fatalf("%s: Export().Statement=%#v, want incomplete with floor 5", label, exp.Statement)
+		}
+		rawKey, _ := wire.Canon(oFloor.Key)
+		wantIssue := Issue{Ref: wire.Ref(rawKey), Reason: "INCOMPLETE"}
+		view := j.View(k2Ring, 2)
+		if !slices.Contains(view.Issues, wantIssue) {
+			t.Fatalf("%s: View issues=%#v, missing %#v", label, view.Issues, wantIssue)
+		}
+		gotFloor, err := ResolveJournal(j, 2, qFloor, k2Ring)
+		if err != nil || gotFloor.Complete || len(gotFloor.Candidates) != 0 {
+			t.Fatalf("%s: floor key query got %#v err=%v, want empty incomplete", label, gotFloor, err)
+		}
+		gotOther, err := ResolveJournal(j, 2, qOther, k2Ring)
+		if err != nil || !gotOther.Complete || len(gotOther.Candidates) != 1 {
+			t.Fatalf("%s: unrelated key query got %#v err=%v, want 1 candidate complete", label, gotOther, err)
+		}
+		gotImp, err := ResolveJournal(j, 2, qImpossible, k2Ring)
+		if err != nil || !gotImp.Complete || len(gotImp.Candidates) != 0 {
+			t.Fatalf("%s: impossible need got %#v err=%v, want empty complete", label, gotImp, err)
+		}
+	}
+
+	for name, build := range map[string]func(t *testing.T) *Journal{
+		"statement_floors_import": func(t *testing.T) *Journal {
+			t.Helper()
+			j, err := ImportState(PortableState{
+				Records:   []string{string(rOther)},
+				Statement: Statement{Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+			}, k2Ring, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return j
+		},
+		"statement_floors_note_predecessor": func(t *testing.T) *Journal {
+			t.Helper()
+			j := new(Journal)
+			if err := j.Add(k2Ring, "origin", 1, rOther); err != nil {
+				t.Fatal(err)
+			}
+			j.NotePredecessor(Statement{Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}})
+			return j
+		},
+		"statement_floors_superseding_lower_record": func(t *testing.T) *Journal {
+			t.Helper()
+			j, err := ImportState(PortableState{
+				Records:   []string{string(rOther), string(rFloor4)},
+				Statement: Statement{Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+			}, k2Ring, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return j
+		},
+		"statement_dropped_missing_record": func(t *testing.T) *Journal {
+			t.Helper()
+			j, err := ImportState(PortableState{
+				Records:   []string{string(rOther)},
+				Statement: Statement{DroppedSignature: true, Dropped: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+			}, k2Ring, 2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return j
+		},
+	} {
+		t.Run(name+"/persists_across_sources_read_export_import_restart", func(t *testing.T) {
+			j := build(t)
+			assertFloorGap(t, "initial", j)
+
+			// SourcesRead does not end a floor whose record is missing.
+			j.SourcesRead()
+			assertFloorGap(t, "after SourcesRead", j)
+
+			// Export and ImportState preserve the floor gap across SourcesRead.
+			exp := roundTripPortable(t, j.Export(k2Ring))
+			imp, err := ImportState(exp, k2Ring, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFloorGap(t, "after export+import", imp)
+			imp.SourcesRead()
+			assertFloorGap(t, "after export+import+SourcesRead", imp)
+
+			// Save and Restore (restart) preserve the floor gap across SourcesRead.
+			saved, err := imp.Save()
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := Restore(saved, k2Ring)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertFloorGap(t, "after restart", restored)
+			restored.SourcesRead()
+			assertFloorGap(t, "after restart+SourcesRead", restored)
+
+			// Lower sequence is stale and does not end the gap.
+			if err := restored.Add(k2Ring, "origin", 4, rFloor4); err == nil || err.Error() != "STALE_SEQUENCE" {
+				t.Fatalf("seq 4 below floor 5: got %v, want STALE_SEQUENCE", err)
+			}
+			assertFloorGap(t, "after stale seq 4", restored)
+
+			// Unauthentic record at floor sequence changes nothing.
+			if err := restored.Add(k2Ring, "origin", 4, rFloor5Unauth); err == nil {
+				t.Fatal("unauthentic seq 5 was accepted")
+			}
+			assertFloorGap(t, "after unauthentic seq 5", restored)
+		})
+
+		for _, endCase := range []struct {
+			label     string
+			rec       wire.Raw
+			wantCand  int
+			wantSeq   uint64
+			readFirst bool
+		}{
+			{"ends_at_floor_sequence", rFloor5, 1, 5, true},
+			{"ends_at_floor_sequence_without_sources_read", rFloor5, 1, 5, false},
+			{"ends_at_higher_sequence", rFloor6, 1, 6, true},
+			{"ends_at_higher_sequence_without_sources_read", rFloor6, 1, 6, false},
+			{"ends_with_withdrawal_at_floor_sequence", rFloorW5, 0, 0, true},
+		} {
+			t.Run(name+"/"+endCase.label, func(t *testing.T) {
+				j := build(t)
+				if endCase.readFirst {
+					j.SourcesRead()
+				}
+				if err := j.Add(k2Ring, "origin", 4, endCase.rec); err != nil {
+					t.Fatalf("Add failed: %v", err)
+				}
+				got, err := ResolveJournal(j, 4, qFloor, k2Ring)
+				if err != nil || !got.Complete || len(got.Candidates) != endCase.wantCand {
+					t.Fatalf("after %s: got %#v err=%v, want complete with %d candidates", endCase.label, got, err, endCase.wantCand)
+				}
+				if endCase.wantCand == 1 && got.Candidates[0].Sequence != endCase.wantSeq {
+					t.Fatalf("after %s: seq=%d want=%d", endCase.label, got.Candidates[0].Sequence, endCase.wantSeq)
+				}
+				exp := j.Export(k2Ring)
+				if len(exp.Statement.Floors) != 0 {
+					t.Fatalf("after %s: Export().Statement.Floors=%#v, want empty", endCase.label, exp.Statement.Floors)
+				}
+				if (endCase.readFirst || name != "statement_dropped_missing_record" || endCase.wantSeq > 5) && exp.Statement.Incomplete() {
+					t.Fatalf("after %s: Export().Statement=%#v, want complete", endCase.label, exp.Statement)
+				}
+				saved, err := j.Save()
+				if err != nil {
+					t.Fatal(err)
+				}
+				restored, err := Restore(saved, k2Ring)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotAfter, err := ResolveJournal(restored, 4, qFloor, k2Ring)
+				if err != nil || !gotAfter.Complete || len(gotAfter.Candidates) != endCase.wantCand {
+					t.Fatalf("after %s+restart: got %#v err=%v, want complete", endCase.label, gotAfter, err)
+				}
+			})
+		}
+	}
+
+	t.Run("sources_read_ends_refused_dropped_held_and_unaccepted_held_but_keeps_floor_gap", func(t *testing.T) {
+		oRefused := sample()
+		oRefused.Capability = "cap-refused"
+		oDropHeld := sample()
+		oDropHeld.Capability = "cap-drop-held"
+		oUnaccHeld := sample()
+		oUnaccHeld.Capability = "cap-unacc-held"
+
+		qRefused := rawQuery(t, map[string]any{"role": "service", "capability": "cap-refused", "audience": "a"})
+		qDropHeld := rawQuery(t, map[string]any{"role": "service", "capability": "cap-drop-held", "audience": "a"})
+		qUnaccHeld := rawQuery(t, map[string]any{"role": "service", "capability": "cap-unacc-held", "audience": "a"})
+
+		// Build predecessor with:
+		// 1) dropped signature over held record oDropHeld (9 distinct keys)
+		// 2) held record oUnaccHeld signed by retired s1
+		// 3) named refused key oRefused.Key
+		// 4) missing-record floor for oFloor.Key at seq 5
+		// 5) active record oOther signed by s2
+		var pred Journal
+		dropRing := keyRing{}
+		for i := range 9 {
+			sd := reviewSeed(byte(130 + i))
+			dropRing = append(dropRing, publicKey(sd))
+			if err := pred.Add(dropRing, "origin", 1, mustReviewSign(t, oDropHeld, sd)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := pred.Add(k1Ring, "origin", 1, mustReviewSign(t, oUnaccHeld, s1)); err != nil {
+			t.Fatal(err)
+		}
+		if err := pred.Add(k2Ring, "origin", 1, rOther); err != nil {
+			t.Fatal(err)
+		}
+		pred.NotePredecessor(Statement{
+			RefusedKey:  true,
+			RefusedKeys: []wire.Key{oRefused.Key},
+			Floors:      []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+		})
+
+		// Hand over to successor where only s2 is accepted (dropRing and s1 are retired).
+		exp := roundTripPortable(t, pred.Export(k2Ring))
+		succ, err := ImportState(exp, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Before SourcesRead: all four gaps are incomplete; unrelated oOther is complete.
+		for label, q := range map[string][]byte{
+			"refused":       qRefused,
+			"dropped_held":  qDropHeld,
+			"unacc_held":    qUnaccHeld,
+			"missing_floor": qFloor,
+		} {
+			got, err := ResolveJournal(succ, 2, q, k2Ring)
+			if err != nil || got.Complete {
+				t.Fatalf("before SourcesRead %s: got %#v err=%v, want incomplete", label, got, err)
+			}
+		}
+		if got, err := ResolveJournal(succ, 2, qOther, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("before SourcesRead unrelated: got %#v err=%v, want complete", got, err)
+		}
+
+		// After SourcesRead: refused, dropped-over-held, and unaccepted-held end; missing-record floor stays a gap.
+		succ.SourcesRead()
+		for label, q := range map[string][]byte{
+			"refused":      qRefused,
+			"dropped_held": qDropHeld,
+			"unacc_held":   qUnaccHeld,
+			"unrelated":    qOther,
+		} {
+			got, err := ResolveJournal(succ, 3, q, k2Ring)
+			if err != nil || !got.Complete {
+				t.Fatalf("after SourcesRead %s: got %#v err=%v, want complete", label, got, err)
+			}
+		}
+		if got, err := ResolveJournal(succ, 3, qFloor, k2Ring); err != nil || got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("after SourcesRead missing_floor: got %#v err=%v, want incomplete", got, err)
+		}
+
+		// Also verify unscoped RefusedKey ends on SourcesRead while missing-record floor stays incomplete.
+		jUnscoped, err := ImportState(PortableState{
+			Records:   []string{string(rOther)},
+			Statement: Statement{RefusedKey: true, Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+		}, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(jUnscoped, 2, qOther, k2Ring); err != nil || got.Complete {
+			t.Fatalf("unscoped RefusedKey before SourcesRead: got %#v err=%v, want incomplete", got, err)
+		}
+		jUnscoped.SourcesRead()
+		if got, err := ResolveJournal(jUnscoped, 3, qOther, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("unscoped RefusedKey after SourcesRead: got %#v err=%v, want complete", got, err)
+		}
+		if got, err := ResolveJournal(jUnscoped, 3, qFloor, k2Ring); err != nil || got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("floor after unscoped RefusedKey+SourcesRead: got %#v err=%v, want incomplete", got, err)
+		}
+	})
+
+	t.Run("settlement_floor_without_record_scopes_completeness_and_survives_sources_read", func(t *testing.T) {
+		svc := serviceOffer("bank")
+		bank := settlementOffer("bank")
+		bank.Sequence = 5
+		rSvc := mustReviewSign(t, svc, s2)
+		rBank5 := mustReviewSign(t, bank, s2)
+
+		j, err := ImportState(PortableState{
+			Records:   []string{string(rSvc)},
+			Statement: Statement{Floors: []KeySequence{{Key: bank.Key, Sequence: 5}}},
+		}, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.SourcesRead()
+
+		qPaid := rawQuery(t, fittingQuery("service"))
+		qBank := rawQuery(t, basicQuery("settlement"))
+		qFree := rawQuery(t, map[string]any{"role": "service", "capability": "c", "audience": "a", "paid": "free"})
+		qOtherSettler := rawQuery(t, map[string]any{"role": "service", "capability": "c", "audience": "a", "paid": "paid", "settlers": []string{"other-bank"}})
+
+		if got, err := ResolveJournal(j, 3, qPaid, k2Ring); err != nil || got.Complete {
+			t.Fatalf("paid service with missing settlement floor: got %#v err=%v, want incomplete", got, err)
+		}
+		if got, err := ResolveJournal(j, 3, qBank, k2Ring); err != nil || got.Complete {
+			t.Fatalf("settlement query with missing settlement floor: got %#v err=%v, want incomplete", got, err)
+		}
+		if got, err := ResolveJournal(j, 3, qFree, k2Ring); err != nil || !got.Complete {
+			t.Fatalf("free query affected by settlement floor: got %#v err=%v, want complete", got, err)
+		}
+		if got, err := ResolveJournal(j, 3, qOtherSettler, k2Ring); err != nil || !got.Complete {
+			t.Fatalf("other-settler query affected by settlement floor: got %#v err=%v, want complete", got, err)
+		}
+
+		// Arrival of settlement record at seq 5 ends the gap.
+		if err := j.Add(k2Ring, "origin", 4, rBank5); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(j, 4, qPaid, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("paid service after bank seq 5: got %#v err=%v, want 1 candidate complete", got, err)
+		}
+		if got, err := ResolveJournal(j, 4, qBank, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("settlement query after bank seq 5: got %#v err=%v, want 1 candidate complete", got, err)
+		}
+	})
+
+	t.Run("floor_and_dropped_with_held_record_at_or_above_sequence", func(t *testing.T) {
+		// Floor at 5 with accepted record at 5 is not a missing-record floor.
+		jAt, err := ImportState(PortableState{
+			Records:   []string{string(rFloor5)},
+			Statement: Statement{Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+		}, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(jAt, 2, qFloor, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("floor with matching accepted record became incomplete: %#v %v", got, err)
+		}
+		if exp := jAt.Export(k2Ring); exp.Statement.Incomplete() {
+			t.Fatalf("floor with matching accepted record exported incomplete statement: %#v", exp.Statement)
+		}
+
+		// Exported DroppedKeys+Dropped at seq 5 is superseded by imported seq 6 (also if seq 6 key retires later).
+		jSup, err := ImportState(PortableState{
+			Records: []string{string(rFloor6)},
+			Statement: Statement{
+				DroppedSignature: true,
+				DroppedKeys:      []wire.Key{oFloor.Key},
+				Dropped:          []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+			},
+		}, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(jSup, 2, qFloor, noneRing); err != nil || !got.Complete {
+			t.Fatalf("superseded DroppedKeys+Dropped kept seq 6 incomplete: %#v %v", got, err)
+		}
+
+		// Dropped over held record at seq 5 stays scoped (does not become unscoped drop for unrelated key).
+		jScopedDrop, err := ImportState(PortableState{
+			Records: []string{string(rFloor5), string(rOther)},
+			Statement: Statement{
+				DroppedSignature: true,
+				Dropped:          []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+			},
+		}, bothRing, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(jScopedDrop, 2, qOther, k1Ring); err != nil || !got.Complete {
+			t.Fatalf("scoped dropped signature over held record leaked to unrelated key: %#v %v", got, err)
+		}
+		if got, err := ResolveJournal(jScopedDrop, 2, qFloor, noneRing); err != nil || got.Complete {
+			t.Fatalf("scoped dropped signature over held record failed to hold own key: %#v %v", got, err)
+		}
+		jScopedDrop.SourcesRead()
+		if got, err := ResolveJournal(jScopedDrop, 3, qFloor, noneRing); err != nil || !got.Complete {
+			t.Fatalf("SourcesRead did not end dropped signature over held record: %#v %v", got, err)
+		}
+	})
 }

@@ -328,6 +328,16 @@ func completeness(j *Journal, snapshot Snapshot, q Query, a wire.Auth) bool {
 			return false
 		}
 	}
+	for k := range j.floors {
+		if j.heads[k] != nil {
+			continue
+		}
+		raw, _ := wire.Canon(k)
+		keys[wire.Ref(raw)] = k
+		if keyCanHide(q, k, snapshot) {
+			return false
+		}
+	}
 	for _, issue := range snapshot.Issues {
 		if issue.Reason == "EXPIRED" || issue.Reason == "WITHDRAWN" || issue.Reason == "ENDPOINT_POLICY" || issue.Reason == "UNAUTHENTIC" {
 			continue

@@ -36,7 +36,7 @@ type Statement struct {
 }
 
 func (s Statement) Incomplete() bool {
-	return s.RefusedKey || s.DroppedSignature || len(s.RefusedKeys) > 0 || len(s.DroppedKeys) > 0 || len(s.Dropped) > 0 || s.MissingRetiredFloor || s.UnrecognizedRecord
+	return s.RefusedKey || s.DroppedSignature || len(s.RefusedKeys) > 0 || len(s.DroppedKeys) > 0 || len(s.Dropped) > 0 || len(s.Floors) > 0 || s.MissingRetiredFloor || s.UnrecognizedRecord
 }
 
 func validKeySeqs(ks []KeySequence) bool {
@@ -204,14 +204,48 @@ func (j *Journal) replaceLogRecord(k wire.Key, old wire.Record, ev Event, first 
 	}
 }
 
+func cleanStatement(s Statement) Statement {
+	if len(s.RefusedKeys) == 0 {
+		s.RefusedKeys = nil
+	} else {
+		s.RefusedKeys = slices.Clone(s.RefusedKeys)
+		slices.SortFunc(s.RefusedKeys, compareKey)
+	}
+	if len(s.DroppedKeys) == 0 {
+		s.DroppedKeys = nil
+	} else {
+		s.DroppedKeys = slices.Clone(s.DroppedKeys)
+		slices.SortFunc(s.DroppedKeys, compareKey)
+	}
+	if len(s.Dropped) == 0 {
+		s.Dropped = nil
+	} else {
+		s.Dropped = slices.Clone(s.Dropped)
+		slices.SortFunc(s.Dropped, compareKeySeq)
+	}
+	if len(s.Floors) == 0 {
+		s.Floors = nil
+	} else {
+		s.Floors = slices.Clone(s.Floors)
+		slices.SortFunc(s.Floors, compareKeySeq)
+	}
+	return s
+}
+
 func (j *Journal) clearDroppedForKey(k wire.Key, seq uint64, hadHead bool) {
 	hadNamed := len(j.statement.DroppedKeys) > 0 || len(j.statement.Dropped) > 0
 	j.statement.Dropped = slices.DeleteFunc(j.statement.Dropped, func(ds KeySequence) bool {
 		return ds.Key == k && seq > ds.Sequence
 	})
+	if len(j.statement.Dropped) == 0 {
+		j.statement.Dropped = nil
+	}
 	stillDropped := slices.ContainsFunc(j.statement.Dropped, func(ds KeySequence) bool { return ds.Key == k })
 	if hadHead || !stillDropped {
 		j.statement.DroppedKeys = slices.DeleteFunc(j.statement.DroppedKeys, func(existing wire.Key) bool { return existing == k })
+		if len(j.statement.DroppedKeys) == 0 {
+			j.statement.DroppedKeys = nil
+		}
 	}
 	if hadNamed && len(j.statement.DroppedKeys) == 0 && len(j.statement.Dropped) == 0 {
 		j.statement.DroppedSignature = false
@@ -219,15 +253,18 @@ func (j *Journal) clearDroppedForKey(k wire.Key, seq uint64, hadHead bool) {
 }
 
 func (j *Journal) setFloor(k wire.Key, seq uint64) {
+	if h := j.heads[k]; h != nil {
+		if h.records[0].Sequence >= seq {
+			return
+		}
+		delete(j.heads, k)
+		j.pruneKeyEvents(k)
+	}
 	if j.floors == nil {
 		j.floors = map[wire.Key]uint64{}
 	}
 	if seq > j.floors[k] {
 		j.floors[k] = seq
-	}
-	if h := j.heads[k]; h != nil && h.records[0].Sequence < seq {
-		delete(j.heads, k)
-		j.pruneKeyEvents(k)
 	}
 }
 
@@ -287,8 +324,14 @@ func (j *Journal) Add(a wire.Auth, source string, now uint64, b []byte) error {
 	if !h.conflict {
 		h.unacceptedHold = false
 		j.refusedKeys = slices.DeleteFunc(j.refusedKeys, func(k wire.Key) bool { return k == r.Key })
+		if len(j.refusedKeys) == 0 {
+			j.refusedKeys = nil
+		}
 		hadNamedRefused := len(j.statement.RefusedKeys) > 0
 		j.statement.RefusedKeys = slices.DeleteFunc(j.statement.RefusedKeys, func(k wire.Key) bool { return k == r.Key })
+		if len(j.statement.RefusedKeys) == 0 {
+			j.statement.RefusedKeys = nil
+		}
 		if hadNamedRefused && len(j.statement.RefusedKeys) == 0 {
 			j.statement.RefusedKey = false
 		}
@@ -336,6 +379,9 @@ func (j *Journal) NotePredecessor(s Statement) {
 		j.statement.Dropped = nil
 	} else {
 		for _, k := range s.DroppedKeys {
+			if slices.ContainsFunc(s.Dropped, func(ds KeySequence) bool { return ds.Key == k }) {
+				continue
+			}
 			if !slices.Contains(j.statement.DroppedKeys, k) {
 				j.statement.DroppedKeys = append(j.statement.DroppedKeys, k)
 			}
@@ -356,26 +402,16 @@ func (j *Journal) NotePredecessor(s Statement) {
 				j.statement.DroppedKeys = append(j.statement.DroppedKeys, ds.Key)
 			}
 		}
-	}
-	if !unscopedDrop && len(j.statement.DroppedKeys) == 0 && len(j.statement.Dropped) == 0 {
-		hasHeadDrop := false
-		for _, h := range j.heads {
-			if h.dropped {
-				hasHeadDrop = true
-				break
-			}
-		}
-		if !hasHeadDrop {
-			j.statement.DroppedSignature = false
-		}
+		j.statement.DroppedSignature = len(j.statement.DroppedKeys) > 0 || len(j.statement.Dropped) > 0
 	}
 	j.statement.MissingRetiredFloor = j.statement.MissingRetiredFloor || s.MissingRetiredFloor
 	j.statement.UnrecognizedRecord = j.statement.UnrecognizedRecord || s.UnrecognizedRecord
 }
 
 // SourcesRead clears refused-key, dropped-signature, and unaccepted-record holds
-// after sources are read again. Held records, floors, conflicts, a missing
-// retired-key floor, and an unrecognized handed-over record remain.
+// after sources are read again. Held records, floors whose records are missing
+// (which stay gaps until a record at or above the floor arrives), conflicts, a
+// missing retired-key floor, and an unrecognized handed-over record remain.
 func (j *Journal) SourcesRead() {
 	j.statement.RefusedKey = false
 	j.statement.DroppedSignature = false
@@ -431,11 +467,7 @@ func (j *Journal) Statement() Statement {
 			s.Floors = upsertKeySeq(s.Floors, KeySequence{Key: k, Sequence: seq})
 		}
 	}
-	slices.SortFunc(s.RefusedKeys, compareKey)
-	slices.SortFunc(s.DroppedKeys, compareKey)
-	slices.SortFunc(s.Dropped, compareKeySeq)
-	slices.SortFunc(s.Floors, compareKeySeq)
-	return s
+	return cleanStatement(s)
 }
 
 func (j *Journal) exportStatement(a wire.Auth) Statement {
@@ -491,11 +523,7 @@ func (j *Journal) exportStatement(a wire.Auth) Statement {
 			s.Floors = upsertKeySeq(s.Floors, KeySequence{Key: k, Sequence: seq})
 		}
 	}
-	slices.SortFunc(s.RefusedKeys, compareKey)
-	slices.SortFunc(s.DroppedKeys, compareKey)
-	slices.SortFunc(s.Dropped, compareKeySeq)
-	slices.SortFunc(s.Floors, compareKeySeq)
-	return s
+	return cleanStatement(s)
 }
 
 // Export returns held signed records together with any handover statement a
@@ -526,17 +554,12 @@ func (j *Journal) Save() ([]byte, error) {
 		}
 	}
 	slices.SortFunc(floors, compareKeySeq)
-	stmt := j.statement
-	stmt.RefusedKeys = slices.Clone(stmt.RefusedKeys)
-	stmt.DroppedKeys = slices.Clone(stmt.DroppedKeys)
-	stmt.Dropped = slices.Clone(stmt.Dropped)
-	stmt.Floors = slices.Clone(stmt.Floors)
-	slices.SortFunc(stmt.RefusedKeys, compareKey)
-	slices.SortFunc(stmt.DroppedKeys, compareKey)
-	slices.SortFunc(stmt.Dropped, compareKeySeq)
-	slices.SortFunc(stmt.Floors, compareKeySeq)
-	refused := slices.Clone(j.refusedKeys)
-	slices.SortFunc(refused, compareKey)
+	stmt := cleanStatement(j.statement)
+	var refused []wire.Key
+	if len(j.refusedKeys) > 0 {
+		refused = slices.Clone(j.refusedKeys)
+		slices.SortFunc(refused, compareKey)
+	}
 	return json.Marshal(state{
 		Version:     StateVersion,
 		Events:      log,
@@ -815,6 +838,12 @@ func (j *Journal) View(a wire.Auth, now uint64) Snapshot {
 	for _, ds := range j.statement.Dropped {
 		if h := j.heads[ds.Key]; h == nil || len(acceptedSignatures(a, h)) == 0 {
 			raw, _ := wire.Canon(ds.Key)
+			addIssue(Issue{Ref: wire.Ref(raw), Reason: "INCOMPLETE"})
+		}
+	}
+	for k := range j.floors {
+		if j.heads[k] == nil {
+			raw, _ := wire.Canon(k)
 			addIssue(Issue{Ref: wire.Ref(raw), Reason: "INCOMPLETE"})
 		}
 	}

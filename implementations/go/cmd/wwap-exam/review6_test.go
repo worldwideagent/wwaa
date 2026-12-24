@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json/v2"
+	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/worldwideagent/wwaa/implementations/go/discovery"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
 )
 
@@ -538,5 +540,288 @@ func TestIDReturnedUnchanged(t *testing.T) {
 		if out.ID != id {
 			t.Fatalf("got id %q, want %q", out.ID, id)
 		}
+	}
+}
+
+func TestOperationNameCheckedBeforeAnythingElse(t *testing.T) {
+	for name, req := range map[string]struct {
+		line   string
+		wantID string
+	}{
+		"absent input":    {`{"id":"u1","op":"no.such.op"}`, "u1"},
+		"null input":      {`{"id":"u2","op":"no.such.op","input":null}`, "u2"},
+		"number input":    {`{"id":"u3","op":"no.such.op","input":123}`, "u3"},
+		"bool input":      {`{"id":"u4","op":"no.such.op","input":true}`, "u4"},
+		"string input":    {`{"id":"u5","op":"no.such.op","input":"raw"}`, "u5"},
+		"array input":     {`{"id":"u6","op":"no.such.op","input":[]}`, "u6"},
+		"extra member":    {`{"id":"u7","op":"no.such.op","extra":1,"input":null}`, "u7"},
+		"empty string op": {`{"id":"u8","op":"","input":null}`, "u8"},
+		"non-text id":     {`{"id":123,"op":"no.such.op","input":null}`, ""},
+		"valid obj input": {`{"id":"u9","op":"no.such.op","input":{}}`, "u9"},
+	} {
+		out := handle([]byte(req.line))
+		if out.Status != "unsupported" || out.ID != req.wantID {
+			t.Errorf("handle %s: got %#v, want status unsupported id %q", name, out, req.wantID)
+		}
+	}
+
+	for name, raw := range map[string]wire.Raw{
+		"nil":    nil,
+		"null":   wire.Raw("null"),
+		"number": wire.Raw("123"),
+		"array":  wire.Raw("[]"),
+		"string": wire.Raw(`"x"`),
+	} {
+		_, err := do("no.such.op", raw)
+		if p, ok := classed(err).(problem); !ok || p.status != "unsupported" {
+			t.Errorf("do unknown op with %s input: got %#v, want status unsupported", name, p)
+		}
+	}
+
+	for name, line := range map[string]string{
+		"absent op":     `{"id":"m1","input":{}}`,
+		"null op":       `{"id":"m2","op":null,"input":{}}`,
+		"number op":     `{"id":"m3","op":123,"input":{}}`,
+		"bool op":       `{"id":"m4","op":true,"input":{}}`,
+		"array op":      `{"id":"m5","op":[],"input":{}}`,
+		"object op":     `{"id":"m6","op":{},"input":{}}`,
+		"known no in":   `{"id":"m7","op":"offer.check"}`,
+		"known null in": `{"id":"m8","op":"offer.check","input":null}`,
+		"known arr in":  `{"id":"m9","op":"canonical","input":[]}`,
+		"known bad id":  `{"id":123,"op":"canonical","input":{"raw":"{}"}}`,
+	} {
+		out := handle([]byte(line))
+		if out.Status != "refused" || out.Class != "MALFORMED" {
+			t.Errorf("malformed %s: got %#v, want refused MALFORMED", name, out)
+		}
+	}
+
+	for name, line := range map[string]string{
+		"capabilities absent input": `{"id":"c1","op":"capabilities"}`,
+		"capabilities null input":   `{"id":"c2","op":"capabilities","input":null}`,
+		"capabilities empty object": `{"id":"c3","op":"capabilities","input":{}}`,
+	} {
+		out := handle([]byte(line))
+		if out.Status != "ok" {
+			t.Errorf("%s: got %#v, want ok", name, out)
+		}
+	}
+}
+
+func TestCaseEvaluateNameCheckedBeforeAnythingElse(t *testing.T) {
+	for name, req := range map[string]struct {
+		line   string
+		wantID string
+	}{
+		"both absent":     {`{"id":"k1","op":"case.evaluate","input":{"slug":"no-such-case"}}`, "k1"},
+		"both present":    {`{"id":"k2","op":"case.evaluate","input":{"slug":"no-such-case","facts":{},"raw":"{}"}}`, "k2"},
+		"facts null":      {`{"id":"k3","op":"case.evaluate","input":{"slug":"no-such-case","facts":null}}`, "k3"},
+		"facts number":    {`{"id":"k4","op":"case.evaluate","input":{"slug":"no-such-case","facts":123}}`, "k4"},
+		"facts bool":      {`{"id":"k5","op":"case.evaluate","input":{"slug":"no-such-case","facts":true}}`, "k5"},
+		"facts string":    {`{"id":"k6","op":"case.evaluate","input":{"slug":"no-such-case","facts":"{}"}}`, "k6"},
+		"facts array":     {`{"id":"k7","op":"case.evaluate","input":{"slug":"no-such-case","facts":[]}}`, "k7"},
+		"raw null":        {`{"id":"k8","op":"case.evaluate","input":{"slug":"no-such-case","raw":null}}`, "k8"},
+		"raw number":      {`{"id":"k9","op":"case.evaluate","input":{"slug":"no-such-case","raw":123}}`, "k9"},
+		"raw bool":        {`{"id":"k10","op":"case.evaluate","input":{"slug":"no-such-case","raw":false}}`, "k10"},
+		"raw object":      {`{"id":"k11","op":"case.evaluate","input":{"slug":"no-such-case","raw":{}}}`, "k11"},
+		"raw array":       {`{"id":"k12","op":"case.evaluate","input":{"slug":"no-such-case","raw":[]}}`, "k12"},
+		"extra field":     {`{"id":"k13","op":"case.evaluate","input":{"slug":"no-such-case","extra":1}}`, "k13"},
+		"empty text slug": {`{"id":"k14","op":"case.evaluate","input":{"slug":""}}`, "k14"},
+		"non-text id":     {`{"id":123,"op":"case.evaluate","input":{"slug":"no-such-case"}}`, ""},
+	} {
+		out := handle([]byte(req.line))
+		if out.Status != "refused" || out.Class != "UNSUPPORTED" || out.ID != req.wantID {
+			t.Errorf("unknown case %s: got %#v, want refused UNSUPPORTED id %q", name, out, req.wantID)
+		}
+	}
+
+	for name, line := range map[string]string{
+		"absent input":       `{"id":"e1","op":"case.evaluate"}`,
+		"null input":         `{"id":"e2","op":"case.evaluate","input":null}`,
+		"array input":        `{"id":"e3","op":"case.evaluate","input":[]}`,
+		"absent slug":        `{"id":"e4","op":"case.evaluate","input":{"facts":{}}}`,
+		"null slug":          `{"id":"e5","op":"case.evaluate","input":{"slug":null,"facts":{}}}`,
+		"number slug":        `{"id":"e6","op":"case.evaluate","input":{"slug":123,"facts":{}}}`,
+		"bool slug":          `{"id":"e7","op":"case.evaluate","input":{"slug":true,"facts":{}}}`,
+		"array slug":         `{"id":"e8","op":"case.evaluate","input":{"slug":[],"facts":{}}}`,
+		"object slug":        `{"id":"e9","op":"case.evaluate","input":{"slug":{},"facts":{}}}`,
+		"known both absent":  `{"id":"e10","op":"case.evaluate","input":{"slug":"standing"}}`,
+		"known both present": `{"id":"e11","op":"case.evaluate","input":{"slug":"standing","facts":{},"raw":"{}"}}`,
+		"known raw null":     `{"id":"e12","op":"case.evaluate","input":{"slug":"standing","raw":null}}`,
+		"known raw number":   `{"id":"e13","op":"case.evaluate","input":{"slug":"standing","raw":123}}`,
+		"known raw object":   `{"id":"e14","op":"case.evaluate","input":{"slug":"standing","raw":{}}}`,
+		"known facts null":   `{"id":"e15","op":"case.evaluate","input":{"slug":"standing","facts":null}}`,
+		"known facts number": `{"id":"e16","op":"case.evaluate","input":{"slug":"standing","facts":123}}`,
+		"known extra field":  `{"id":"e17","op":"case.evaluate","input":{"slug":"standing","facts":{},"extra":1}}`,
+		"known non-text id":  `{"id":123,"op":"case.evaluate","input":{"slug":"standing","facts":{}}}`,
+	} {
+		out := handle([]byte(line))
+		if out.Status != "refused" || out.Class != "MALFORMED" {
+			t.Errorf("malformed case.evaluate %s: got %#v, want refused MALFORMED", name, out)
+		}
+	}
+
+	out := handle([]byte(`{"id":"ok1","op":"case.evaluate","input":{"slug":"standing","facts":{}}}`))
+	if out.Status != "ok" || out.ID != "ok1" {
+		t.Fatalf("known case valid request: got %#v, want ok", out)
+	}
+}
+
+func TestDirectoryRunNeverCutsCandidates(t *testing.T) {
+	const settlers = 17
+	const railsPerOffer = 16
+	const wantCandidates = settlers * railsPerOffer
+
+	var tr []map[string]any
+	var steps []map[string]any
+	allowed := make([]string, 0, settlers)
+	serviceRails := make([]wire.Rail, 0, railsPerOffer)
+
+	for i := range settlers {
+		issuer := fmt.Sprintf("demo:settler-%02d", i+1)
+		allowed = append(allowed, issuer)
+		seed := examSeed(byte(50 + i))
+		pub := hex.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:])
+		tr = append(tr, map[string]any{
+			"issuer":     issuer,
+			"public_key": pub,
+			"roles":      []string{"settlement"},
+			"audiences":  []string{"demo"},
+		})
+		rails := make([]wire.Rail, 0, railsPerOffer)
+		for j := range railsPerOffer {
+			rails = append(rails, wire.Rail{
+				Tuple: wire.Tuple{
+					RailID:      fmt.Sprintf("rail-%02d", j+1),
+					Asset:       "KNC-GENESIS",
+					Exponent:    6,
+					ProofPolicy: "proof-v1",
+					Finality:    "final",
+				},
+				Operations: []string{"status", "reconcile"},
+				Allowed:    []string{},
+			})
+		}
+		offer := wire.Offer{
+			Header: wire.Header{
+				Key:      wire.Key{Issuer: issuer, Role: "settlement", Capability: "settle", Audience: "demo"},
+				Profile:  wire.Profile,
+				Sequence: 1,
+			},
+			Release:   "v1",
+			Expires:   2000000000,
+			Transport: "HTTPS",
+			Endpoint:  fmt.Sprintf("https://settler-%02d.example/api", i+1),
+			Terms:     "terms-v1",
+			Proof:     "proof-v1",
+			Effect:    "settle",
+			Rails:     rails,
+		}
+		rec, err := wire.Sign(offer, hexSeed(seed))
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, map[string]any{"ingest": string(rec), "source": "mirror-a"})
+	}
+
+	// 17 settlement offers with 16 rails each -> 272 settlement candidates, never cut.
+	reqLine, err := json.Marshal(map[string]any{
+		"id": "many-settlement",
+		"op": "directory.run",
+		"input": map[string]any{
+			"now":   1999999000,
+			"trust": tr,
+			"steps": steps,
+			"query": map[string]any{"role": "settlement", "capability": "settle", "audience": "demo"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := handle(reqLine)
+	if out.Status != "ok" || out.ID != "many-settlement" {
+		t.Fatalf("directory.run settlement failed: %#v", out)
+	}
+	matches, ok := out.Value.(discovery.Matches)
+	if !ok {
+		t.Fatalf("unexpected value type: %T", out.Value)
+	}
+	if !matches.Complete || len(matches.Candidates) != wantCandidates {
+		t.Fatalf("got %d candidates complete=%v, want %d complete=true", len(matches.Candidates), matches.Complete, wantCandidates)
+	}
+	seen := make(map[string]bool, wantCandidates)
+	for _, c := range matches.Candidates {
+		if c.Rail == nil {
+			t.Fatalf("nil rail on settlement candidate: %#v", c)
+		}
+		seen[c.Issuer+"|"+c.Rail.RailID] = true
+	}
+	if len(seen) != wantCandidates {
+		t.Fatalf("got %d distinct settlement candidates, want %d", len(seen), wantCandidates)
+	}
+
+	// Paid service with 16 rails allowing all 17 settlers -> 272 joined candidates, never cut.
+	for j := range railsPerOffer {
+		serviceRails = append(serviceRails, wire.Rail{
+			Tuple: wire.Tuple{
+				RailID:      fmt.Sprintf("rail-%02d", j+1),
+				Asset:       "KNC-GENESIS",
+				Exponent:    6,
+				ProofPolicy: "proof-v1",
+				Finality:    "final",
+			},
+			Operations: []string{"status", "reconcile"},
+			Allowed:    allowed,
+		})
+	}
+	svcSeed := examSeed(99)
+	svcPub := hex.EncodeToString(ed25519.NewKeyFromSeed(svcSeed)[32:])
+	svcOffer := examOffer()
+	svcOffer.Rails = serviceRails
+	svcRec, err := wire.Sign(svcOffer, hexSeed(svcSeed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr = append(tr, map[string]any{
+		"issuer":     svcOffer.Issuer,
+		"public_key": svcPub,
+		"roles":      []string{svcOffer.Role},
+		"audiences":  []string{svcOffer.Audience},
+	})
+	steps = append(steps, map[string]any{"ingest": string(svcRec), "source": "mirror-a"})
+
+	reqJoin, err := json.Marshal(map[string]any{
+		"id": "many-joined",
+		"op": "directory.run",
+		"input": map[string]any{
+			"now":   1999999000,
+			"trust": tr,
+			"steps": steps,
+			"query": map[string]any{"role": "service", "capability": "cap-a", "audience": "demo"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outJoin := handle(reqJoin)
+	if outJoin.Status != "ok" || outJoin.ID != "many-joined" {
+		t.Fatalf("directory.run joined failed: %#v", outJoin)
+	}
+	joinMatches, ok := outJoin.Value.(discovery.Matches)
+	if !ok {
+		t.Fatalf("unexpected value type: %T", outJoin.Value)
+	}
+	if !joinMatches.Complete || len(joinMatches.Candidates) != wantCandidates {
+		t.Fatalf("got %d joined candidates complete=%v, want %d complete=true", len(joinMatches.Candidates), joinMatches.Complete, wantCandidates)
+	}
+	seenJoin := make(map[string]bool, wantCandidates)
+	for _, c := range joinMatches.Candidates {
+		if c.Settler == nil || c.Rail == nil {
+			t.Fatalf("missing settler or rail on joined candidate: %#v", c)
+		}
+		seenJoin[*c.Settler+"|"+c.Rail.RailID] = true
+	}
+	if len(seenJoin) != wantCandidates {
+		t.Fatalf("got %d distinct joined candidates, want %d", len(seenJoin), wantCandidates)
 	}
 }
