@@ -427,7 +427,8 @@ func TestDirectoryRestartAndExportKeepUnacceptedSignatures(t *testing.T) {
 		return out
 	}
 
-	// Single record with 2 signatures, both retired across restart, then 2nd key re-accepted -> usable & complete.
+	// Single record with 2 signatures, both retired across restart, then 2nd key
+	// re-accepted -> usable, and incomplete (row 1 gap) until all_sources.
 	inRun, _ := json.Marshal(map[string]any{
 		"now":   1999999000,
 		"trust": mkTrust(pub1, pub2),
@@ -445,8 +446,29 @@ func TestDirectoryRestartAndExportKeepUnacceptedSignatures(t *testing.T) {
 		t.Fatalf("directory.run re-accepted after restart failed: %v", err)
 	}
 	raw, _ := json.Marshal(val)
-	if !bytes.Contains(raw, []byte(`"sequence":1`)) || !bytes.Contains(raw, []byte(`"complete":true`)) {
-		t.Fatalf("re-accepted 2nd signature after restart not usable: %s", raw)
+	if !bytes.Contains(raw, []byte(`"sequence":1`)) || !bytes.Contains(raw, []byte(`"complete":false`)) {
+		t.Fatalf("re-accepted 2nd signature after restart: got %s, want sequence 1 and complete=false", raw)
+	}
+	inRunRead, _ := json.Marshal(map[string]any{
+		"now":   1999999000,
+		"trust": mkTrust(pub1, pub2),
+		"steps": []map[string]any{
+			{"ingest": string(r1s1), "source": "a"},
+			{"ingest": string(r1s2), "source": "b"},
+			{"trust": []any{}},
+			{"restart": true},
+			{"trust": mkTrust(pub2)},
+			{"all_sources": []any{}},
+		},
+		"query": map[string]any{"role": "service", "capability": "cap-a", "audience": "demo"},
+	})
+	valRead, err := do("directory.run", wire.Raw(inRunRead))
+	if err != nil {
+		t.Fatalf("directory.run re-accepted then all_sources failed: %v", err)
+	}
+	rawRead, _ := json.Marshal(valRead)
+	if !bytes.Contains(rawRead, []byte(`"sequence":1`)) || !bytes.Contains(rawRead, []byte(`"complete":true`)) {
+		t.Fatalf("re-accepted 2nd signature after all_sources: got %s, want sequence 1 and complete=true", rawRead)
 	}
 
 	// directory.export with all signatures retired exports all kept signatures (both single and conflict).

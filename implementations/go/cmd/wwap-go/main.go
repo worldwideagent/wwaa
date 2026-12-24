@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
 	capabilities "github.com/worldwideagent/wwaa/implementations/go"
@@ -10,6 +12,7 @@ import (
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -166,6 +169,120 @@ func save(path string, j *discovery.Journal, init bool) error {
 	return nil
 }
 
+func pinsPath(path string) string {
+	return filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".pins")
+}
+
+func loadPins(path string) (wire.Pins, bool, error) {
+	p := pinsPath(path)
+	if _, err := os.Lstat(p); os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	b, err := file(p, stateLimit)
+	if err != nil {
+		return nil, false, wire.Err("STATE_PINS")
+	}
+	var pins wire.Pins
+	if err := wire.Exact(b, &pins); err != nil {
+		return nil, false, wire.Err("STATE_PINS")
+	}
+	return pins, true, nil
+}
+
+func removePins(path string) error {
+	p := pinsPath(path)
+	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+		return wire.Err("STATE_INSTALL")
+	}
+	if syncDirectory(filepath.Dir(p)) != nil {
+		return wire.Err("STATE_SYNC")
+	}
+	return nil
+}
+
+func savePins(path string, pins wire.Pins) error {
+	b, e := wire.Canon(pins)
+	if e != nil || len(b) > stateLimit {
+		return wire.Err("STATE_CAPACITY")
+	}
+	p := pinsPath(path)
+	dir := filepath.Dir(p)
+	f, e := os.CreateTemp(dir, ".pins-*")
+	if e != nil {
+		return wire.Err("STATE_CREATE")
+	}
+	tmpName := f.Name()
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	_, e = f.Write(b)
+	if e == nil {
+		e = f.Sync()
+	}
+	closeErr := f.Close()
+	if e != nil || closeErr != nil {
+		return wire.Err("STATE_WRITE")
+	}
+	if e = os.Rename(tmpName, p); e != nil {
+		return wire.Err("STATE_INSTALL")
+	}
+	removeTmp = false
+	if syncDirectory(dir) != nil {
+		return wire.Err("STATE_SYNC")
+	}
+	return nil
+}
+
+var pinPublicEncoding = base64.RawURLEncoding.Strict()
+
+func validPinPublic(pub string) bool {
+	pk, err := pinPublicEncoding.DecodeString(pub)
+	return err == nil && len(pk) == ed25519.PublicKeySize && pinPublicEncoding.EncodeToString(pk) == pub
+}
+
+// pinsAcceptMore reports whether newPins.Verify accepts any (key, sequence, public key)
+// that oldPins.Verify did not accept.
+func pinsAcceptMore(oldPins, newPins wire.Pins) bool {
+	seenKeys := make(map[wire.Key]bool, len(newPins))
+	for _, np := range newPins {
+		if !np.Key.Valid() || seenKeys[np.Key] {
+			continue
+		}
+		seenKeys[np.Key] = true
+		points := make([]uint64, 0, 2*(len(oldPins)+len(newPins)))
+		addPoints := func(ps wire.Pins) {
+			for _, v := range ps {
+				if v.Key != np.Key || v.First == 0 || v.First > v.Last || v.First > wire.Max {
+					continue
+				}
+				hi := min(v.Last, wire.Max)
+				points = append(points, v.First)
+				if hi < wire.Max {
+					points = append(points, hi+1)
+				}
+			}
+		}
+		addPoints(oldPins)
+		addPoints(newPins)
+		slices.Sort(points)
+		points = slices.Compact(points)
+		for _, seq := range points {
+			newPin, newErr := newPins.At(np.Key, seq)
+			if newErr != nil || !validPinPublic(newPin.Public) {
+				continue
+			}
+			oldPin, oldErr := oldPins.At(np.Key, seq)
+			if oldErr != nil || oldPin.Public != newPin.Public {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 type coverage struct {
 	Source string   `json:"source"`
 	Status string   `json:"status"`
@@ -187,11 +304,27 @@ type fetchedSource struct {
 }
 
 func discover(args []string) (any, error) {
-	init := args[0] == "--init"
-	if init {
-		args = args[1:]
+	var init, allSources bool
+	for len(args) > 0 {
+		switch args[0] {
+		case "--init":
+			if init {
+				return nil, wire.Err("USAGE")
+			}
+			init = true
+			args = args[1:]
+		case "--all-sources":
+			if allSources {
+				return nil, wire.Err("USAGE")
+			}
+			allSources = true
+			args = args[1:]
+		default:
+			goto parsed
+		}
 	}
-	if len(args) < 2 || len(args) > 10 {
+parsed:
+	if len(args) < 2 || len(args) > 10 || (allSources && len(args) < 3) {
 		return nil, wire.Err("USAGE")
 	}
 	var q discovery.Request
@@ -245,6 +378,8 @@ func discover(args []string) (any, error) {
 	}()
 
 	j := new(discovery.Journal)
+	widened := false
+	narrowed := false
 	if !init {
 		b, e := file(path, stateLimit)
 		if e != nil {
@@ -254,32 +389,91 @@ func discover(args []string) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		prevPins, hasPins, e := loadPins(path)
+		if e != nil {
+			return nil, e
+		}
+		if !hasPins || pinsAcceptMore(prevPins, q.Pins) {
+			j.NoteKeyAccepted()
+			widened = true
+		}
+		if hasPins && pinsAcceptMore(q.Pins, prevPins) {
+			narrowed = true
+		}
 	} else if _, e := os.Lstat(path); !os.IsNotExist(e) {
 		return nil, wire.Err("STATE_EXISTS")
 	}
 
-	for _, item := range fetched {
-		c := item.coverage
-		if item.ok {
-			m, e := wire.Extract(item.data)
-			if e != nil {
-				c.Status = "incomplete"
-				partial = true
-			}
-			for _, r := range m.Catalog {
-				if err := j.Add(q.Pins, item.source, now(), r); err != nil {
-					c.Issues = append(c.Issues, err.Error())
-					if err.Error() != "STALE_SEQUENCE" {
-						partial = true
+	ingest := func() bool {
+		allRead := len(fetched) > 0
+		for _, item := range fetched {
+			c := item.coverage
+			if !item.ok {
+				allRead = false
+			} else {
+				m, e := wire.Extract(item.data)
+				if e != nil {
+					c.Status = "incomplete"
+					partial = true
+					allRead = false
+				} else {
+					for _, r := range m.Catalog {
+						if err := j.Add(q.Pins, item.source, now(), r); err != nil {
+							c.Issues = append(c.Issues, err.Error())
+							if err.Error() != "STALE_SEQUENCE" {
+								partial = true
+							}
+						}
 					}
 				}
 			}
+			out.Coverage = append(out.Coverage, c)
 		}
-		out.Coverage = append(out.Coverage, c)
+		return allRead
+	}
+	if allSources {
+		j.SourcesRead(ingest)
+	} else {
+		ingest()
 	}
 
-	if e := save(path, j, init); e != nil {
-		return nil, e
+	// Write state before .pins on init or widening so a stop between them never
+	// pairs updated pins with an older state missing the gap or newly read
+	// records, and write .pins before state on narrowing so retired keys are on
+	// disk before any gap is cleared. When one run both widens and narrows
+	// while clearing the gap, remove .pins first so a stop before the final
+	// .pins write leaves no .pins and the next run fails closed.
+	if init {
+		if e := save(path, j, true); e != nil {
+			return nil, e
+		}
+		if e := savePins(path, q.Pins); e != nil {
+			return nil, e
+		}
+	} else if widened && narrowed && !j.Statement().RefusedKey {
+		if e := removePins(path); e != nil {
+			return nil, e
+		}
+		if e := save(path, j, false); e != nil {
+			return nil, e
+		}
+		if e := savePins(path, q.Pins); e != nil {
+			return nil, e
+		}
+	} else if widened {
+		if e := save(path, j, false); e != nil {
+			return nil, e
+		}
+		if e := savePins(path, q.Pins); e != nil {
+			return nil, e
+		}
+	} else {
+		if e := savePins(path, q.Pins); e != nil {
+			return nil, e
+		}
+		if e := save(path, j, false); e != nil {
+			return nil, e
+		}
 	}
 	unlocked = true
 	if unlock() != nil {

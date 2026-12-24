@@ -34,6 +34,8 @@ All of them were made by outside coding agents in a folder of their own, from th
 | Four more steps of the sixth | The same, and nine sentences that had become exact since, with what follows from them in words | The same |
 | Seventh | The changed sentences about what a successor can miss, the interface with the form for this state, what follows from them in words, the 584 older cases | The SDK, every newer case, every generated input |
 | Two more steps of the seventh | The same, and two sentences that had become exact since. The second step only added tests and documents | The same |
+| Eighth | The changed sentences about a signing key that is accepted later, the interface with them, what follows from them in words, 879 older cases | The SDK, the 37 newer cases, every generated input. Eight older cases that accept a key later were taken out, and the builder was told so |
+| One more step of the eighth | The same, and in words what was still missing: the command that keeps a state could not end the gap that it opens | The same |
 
 A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/main/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
 
