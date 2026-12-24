@@ -59,10 +59,6 @@ type assessmentInput struct {
 type economicUnit struct {
 	series, authority, operation, delivered string
 }
-type chainKey struct {
-	unit    economicUnit
-	subject FindingSubject
-}
 type total struct {
 	useful, adverse, unknown, expired int
 	funders                           map[string]bool
@@ -142,41 +138,69 @@ func validObservation(r Observation) bool {
 	return ok && n.Cmp(new(big.Int).SetUint64(wire.Max)) <= 0
 }
 
-func uniqueRows(rows []Observation) ([]Observation, bool) {
-	seen := map[string]Observation{}
+type histKey struct {
+	unit economicUnit
+	role string
+}
+
+type history struct {
+	unit   economicUnit
+	rows   []Observation
+	chain  []Observation
+	intact bool
+	real   bool
+}
+
+func (u economicUnit) real() bool {
+	return wire.IDs(u.series, u.authority, u.operation, u.delivered)
+}
+
+func dedupeRows(rows []Observation) ([]Observation, bool) {
+	seen := map[string]bool{}
+	byRev := map[string]string{}
+	out := []Observation{}
 	for _, r := range rows {
-		b, _ := wire.Canon(r)
-		key := r.Revision + "\x00" + string(b)
-		seen[key] = r
-	}
-	byRevision := map[string]Observation{}
-	for _, r := range seen {
-		b, _ := wire.Canon(r)
-		if old, ok := byRevision[r.Revision]; ok {
-			previous, _ := wire.Canon(old)
-			if !bytes.Equal(previous, b) {
-				return nil, false
-			}
+		b, err := wire.Canon(r)
+		if err != nil {
+			return nil, false
+		}
+		key := string(b)
+		if seen[key] {
 			continue
 		}
-		byRevision[r.Revision] = r
-	}
-	out := make([]Observation, 0, len(byRevision))
-	for _, r := range byRevision {
+		if prev, ok := byRev[r.Revision]; ok && prev != key {
+			return nil, false
+		}
+		seen[key] = true
+		byRev[r.Revision] = key
 		out = append(out, r)
 	}
 	return out, true
 }
 
-func latestRevision(rows []Observation) (Observation, bool) {
-	rows, ok := uniqueRows(rows)
-	if !ok || len(rows) == 0 {
-		return Observation{}, false
+func subjectsOf(rows []Observation) []FindingSubject {
+	seen := map[FindingSubject]bool{}
+	out := []FindingSubject{}
+	for _, r := range rows {
+		if !seen[r.Subject] {
+			seen[r.Subject] = true
+			out = append(out, r.Subject)
+		}
+	}
+	return out
+}
+
+func linkChain(rows []Observation) ([]Observation, bool) {
+	if len(rows) == 0 {
+		return nil, false
 	}
 	byName := map[string]Observation{}
 	children := map[string][]string{}
 	roots := []string{}
 	for _, r := range rows {
+		if _, ok := byName[r.Revision]; ok {
+			return nil, false
+		}
 		byName[r.Revision] = r
 	}
 	for _, r := range rows {
@@ -184,43 +208,232 @@ func latestRevision(rows []Observation) (Observation, bool) {
 			roots = append(roots, r.Revision)
 			continue
 		}
-		if _, ok := byName[*r.Corrects]; !ok || *r.Corrects == r.Revision {
-			return Observation{}, false
+		if *r.Corrects == r.Revision {
+			return nil, false
+		}
+		if _, ok := byName[*r.Corrects]; !ok {
+			return nil, false
 		}
 		children[*r.Corrects] = append(children[*r.Corrects], r.Revision)
 	}
 	if len(roots) != 1 {
-		return Observation{}, false
+		return nil, false
 	}
-	visited := map[string]bool{}
+	seen := map[string]bool{}
+	chain := []Observation{}
 	current := roots[0]
-	var latest Observation
 	for {
-		if visited[current] {
-			return Observation{}, false
+		if seen[current] {
+			return nil, false
 		}
-		visited[current] = true
-		latest = byName[current]
+		seen[current] = true
+		chain = append(chain, byName[current])
 		next := children[current]
 		if len(next) == 0 {
 			break
 		}
 		if len(next) != 1 {
-			return Observation{}, false
+			return nil, false
 		}
 		current = next[0]
 	}
-	return latest, len(visited) == len(rows)
+	return chain, len(seen) == len(rows)
+}
+
+func sameFunder(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func netCmp(a, b string) int {
+	x, _ := new(big.Int).SetString(a, 10)
+	y, _ := new(big.Int).SetString(b, 10)
+	if x == nil || y == nil {
+		return 0
+	}
+	return x.Cmp(y)
+}
+
+func correctionsAllowed(chain []Observation) bool {
+	for i := 1; i < len(chain); i++ {
+		prev, next := chain[i-1], chain[i]
+		if !sameFunder(prev.Funder, next.Funder) || prev.Funding != next.Funding {
+			return false
+		}
+		if netCmp(next.Net, prev.Net) > 0 || next.Observed < prev.Observed || next.Mature < prev.Mature || next.Expires > prev.Expires {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *history) prepare() {
+	deduped, ok := dedupeRows(h.rows)
+	if ok {
+		h.rows = deduped
+	}
+	if !ok || !h.real || len(subjectsOf(h.rows)) != 1 {
+		h.intact = false
+		return
+	}
+	chain, linked := linkChain(h.rows)
+	if !linked || !correctionsAllowed(chain) {
+		h.intact = false
+		return
+	}
+	h.chain = chain
+	h.intact = true
+}
+
+func rowExpired(r Observation, now uint64) bool { return now >= r.Expires }
+
+func allExpired(rows []Observation, now uint64) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	for _, r := range rows {
+		if !rowExpired(r, now) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFee(h *history) bool {
+	if h.intact {
+		return h.chain[len(h.chain)-1].Net != "0"
+	}
+	for _, r := range h.rows {
+		if r.Net != "0" {
+			return true
+		}
+	}
+	return false
 }
 
 func classifyObservation(r Observation, now uint64) string {
-	if now >= r.Expires {
+	if rowExpired(r, now) {
 		return "expired"
 	}
-	if now < r.Observed || r.Disputed || !r.Independent {
+	if r.Disputed || !r.Independent {
 		return "unknown"
 	}
 	return r.Outcome
+}
+
+type payGraph struct {
+	adj  map[string][]string
+	comp map[string]int
+	size map[int]int
+}
+
+func (g *payGraph) add(from, to string) {
+	if g.adj == nil {
+		g.adj = map[string][]string{}
+	}
+	g.adj[from] = append(g.adj[from], to)
+	if _, ok := g.adj[to]; !ok {
+		g.adj[to] = nil
+	}
+}
+
+func (g *payGraph) pay(r Observation) {
+	if r.Series != "KNC-GENESIS" || r.Funder == nil || r.Net == "0" {
+		return
+	}
+	g.add(*r.Funder, r.Subject.Issuer)
+}
+
+func (g *payGraph) solve() {
+	g.comp = map[string]int{}
+	g.size = map[int]int{}
+	if len(g.adj) == 0 {
+		return
+	}
+	seen := map[string]bool{}
+	order := []string{}
+	type frame struct {
+		name string
+		i    int
+	}
+	for start := range g.adj {
+		if seen[start] {
+			continue
+		}
+		stack := []frame{{start, 0}}
+		seen[start] = true
+		for len(stack) > 0 {
+			f := &stack[len(stack)-1]
+			edges := g.adj[f.name]
+			if f.i < len(edges) {
+				next := edges[f.i]
+				f.i++
+				if !seen[next] {
+					seen[next] = true
+					stack = append(stack, frame{next, 0})
+				}
+				continue
+			}
+			order = append(order, f.name)
+			stack = stack[:len(stack)-1]
+		}
+	}
+	rev := map[string][]string{}
+	for from, tos := range g.adj {
+		if _, ok := rev[from]; !ok {
+			rev[from] = nil
+		}
+		for _, to := range tos {
+			rev[to] = append(rev[to], from)
+		}
+	}
+	seen = map[string]bool{}
+	id := 0
+	for i := len(order) - 1; i >= 0; i-- {
+		start := order[i]
+		if seen[start] {
+			continue
+		}
+		stack := []string{start}
+		seen[start] = true
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			g.comp[n] = id
+			g.size[id]++
+			for _, m := range rev[n] {
+				if !seen[m] {
+					seen[m] = true
+					stack = append(stack, m)
+				}
+			}
+		}
+		id++
+	}
+}
+
+func (g *payGraph) circled(funder, issuer string) bool {
+	if funder == issuer {
+		return true
+	}
+	cf, okF := g.comp[funder]
+	ci, okI := g.comp[issuer]
+	return okF && okI && cf == ci && g.size[cf] > 1
+}
+
+func addCount(t *total, kind string) {
+	switch kind {
+	case "useful":
+		t.useful++
+	case "adverse":
+		t.adverse++
+	case "expired":
+		t.expired++
+	default:
+		t.unknown++
+	}
 }
 
 func Assess(raw []byte) ([]Assessment, error) {
@@ -234,98 +447,122 @@ func Assess(raw []byte) ([]Assessment, error) {
 	if json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)) != nil || !wire.IDs(in.Observer, in.Scope) || in.Now > wire.Max {
 		return nil, wire.Err("EVIDENCE_SCHEMA")
 	}
-	groups := map[chainKey][]Observation{}
+	groups := map[histKey]*history{}
+	order := []histKey{}
 	subjects := map[FindingSubject]bool{}
-	owners := map[string][]chainKey{}
+	heldBy := map[string][]histKey{}
 	for _, r := range in.Rows {
 		if !validObservation(r) {
 			return nil, wire.Err("EVIDENCE_SCHEMA")
 		}
-		if r.Observer != in.Observer || r.Scope != in.Scope {
+		if r.Observer != in.Observer || r.Scope != in.Scope || r.Observed > in.Now {
 			continue
 		}
-		k := chainKey{observationUnit(r), r.Subject}
-		groups[k] = append(groups[k], r)
+		k := histKey{observationUnit(r), r.Subject.Role}
+		h := groups[k]
+		if h == nil {
+			h = &history{unit: k.unit, real: k.unit.real()}
+			groups[k] = h
+			order = append(order, k)
+		}
+		h.rows = append(h.rows, r)
 		subjects[r.Subject] = true
-		owners[r.Revision] = append(owners[r.Revision], k)
 	}
-	broken := map[chainKey]bool{}
-	for k, rows := range groups {
-		_, ok := latestRevision(rows)
-		u := k.unit
-		broken[k] = !ok || !wire.IDs(u.series, u.authority, u.operation, u.delivered)
+	for k, h := range groups {
+		h.prepare()
+		for _, r := range h.rows {
+			heldBy[r.Revision] = append(heldBy[r.Revision], k)
+		}
 	}
-	for k, rows := range groups {
-		for _, r := range rows {
-			if r.Corrects == nil {
+	for k, h := range groups {
+		local := map[string]bool{}
+		for _, r := range h.rows {
+			local[r.Revision] = true
+		}
+		for _, r := range h.rows {
+			if r.Corrects == nil || local[*r.Corrects] {
 				continue
 			}
-			found := false
-			for _, own := range groups[k] {
-				if own.Revision == *r.Corrects {
-					found = true
-					break
-				}
-			}
-			if !found {
-				for _, other := range owners[*r.Corrects] {
-					if other != k {
-						broken[k], broken[other] = true, true
-					}
+			h.intact = false
+			h.chain = nil
+			for _, other := range heldBy[*r.Corrects] {
+				if other != k {
+					groups[other].intact = false
+					groups[other].chain = nil
 				}
 			}
 		}
 	}
-	latest := map[chainKey]Observation{}
-	multipleFees := map[economicUnit]bool{}
-	for k, rows := range groups {
-		if broken[k] {
+	fees := map[economicUnit]int{}
+	blocked := map[economicUnit]bool{}
+	parties := map[economicUnit]map[string]bool{}
+	var pays payGraph
+	for _, k := range order {
+		h := groups[k]
+		if !h.real {
 			continue
 		}
-		r, _ := latestRevision(rows)
-		latest[k] = r
-		if r.Net != "0" {
-			seen := 0
-			for other := range latest {
-				if other != k && other.unit == k.unit && latest[other].Net != "0" {
-					seen++
-				}
+		if parties[h.unit] == nil {
+			parties[h.unit] = map[string]bool{}
+		}
+		for _, r := range h.rows {
+			parties[h.unit][r.Subject.Issuer] = true
+		}
+		if hasFee(h) {
+			fees[h.unit]++
+		}
+		if !h.intact && !allExpired(h.rows, in.Now) {
+			blocked[h.unit] = true
+		}
+		if h.intact {
+			last := h.chain[len(h.chain)-1]
+			if !rowExpired(last, in.Now) {
+				pays.pay(last)
 			}
-			if seen > 0 {
-				multipleFees[k.unit] = true
+			continue
+		}
+		if allExpired(h.rows, in.Now) {
+			continue
+		}
+		for _, r := range h.rows {
+			if !rowExpired(r, in.Now) {
+				pays.pay(r)
 			}
 		}
 	}
+	pays.solve()
 	totals := map[FindingSubject]*total{}
 	for s := range subjects {
 		totals[s] = &total{funders: map[string]bool{}}
 	}
-	for k := range groups {
-		t := totals[k.subject]
-		if broken[k] {
-			t.unknown++
+	for _, k := range order {
+		h := groups[k]
+		if !h.intact {
+			kind := "unknown"
+			if allExpired(h.rows, in.Now) {
+				kind = "expired"
+			}
+			for _, s := range subjectsOf(h.rows) {
+				addCount(totals[s], kind)
+			}
 			continue
 		}
-		r := latest[k]
-		switch classifyObservation(r, in.Now) {
-		case "useful":
-			t.useful++
-		case "adverse":
-			t.adverse++
-			continue
-		case "expired":
-			t.expired++
-			continue
-		default:
-			t.unknown++
+		last := h.chain[len(h.chain)-1]
+		kind := classifyObservation(last, in.Now)
+		addCount(totals[last.Subject], kind)
+		if kind != "useful" || !h.real || blocked[h.unit] || fees[h.unit] > 1 {
 			continue
 		}
-		if k.unit.series != "KNC-GENESIS" || multipleFees[k.unit] || r.Funding != "independent_knc" || r.Funder == nil || !r.Final || r.PaymentDisputed || r.Mature > in.Now || r.Net == "0" {
+		if h.unit.series != "KNC-GENESIS" || last.Funding != "independent_knc" || last.Funder == nil || !last.Final || last.PaymentDisputed || last.Mature > in.Now || last.Net == "0" {
 			continue
 		}
-		n, _ := new(big.Int).SetString(r.Net, 10)
+		if parties[h.unit][*last.Funder] || pays.circled(*last.Funder, last.Subject.Issuer) {
+			continue
+		}
+		n, _ := new(big.Int).SetString(last.Net, 10)
+		t := totals[last.Subject]
 		t.net.Add(&t.net, n)
-		t.funders[*r.Funder] = true
+		t.funders[*last.Funder] = true
 	}
 	out := []Assessment{}
 	for s, t := range totals {

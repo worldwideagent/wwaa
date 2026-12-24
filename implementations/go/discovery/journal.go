@@ -145,8 +145,6 @@ func (j *Journal) View(a wire.Auth, now uint64) Snapshot {
 		switch {
 		case h.conflict:
 			code = "CONFLICT"
-		case now < h.first:
-			code = "CLOCK"
 		default:
 			authenticated := false
 			withdrawn := false
@@ -180,7 +178,11 @@ func (j *Journal) View(a wire.Auth, now uint64) Snapshot {
 					last = e
 					continue
 				}
-				v.Candidates = append(v.Candidates, Candidate{*r.Offer, ref, slices.Clone(h.sources), now - h.first})
+				age := uint64(0)
+				if now >= h.first {
+					age = now - h.first
+				}
+				v.Candidates = append(v.Candidates, Candidate{*r.Offer, ref, slices.Clone(h.sources), age})
 				found = true
 				break
 			}

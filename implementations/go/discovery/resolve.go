@@ -183,6 +183,32 @@ func relevant(q Query, k wire.Key) bool {
 	return k.Role == q.Role && k.Capability == q.Capability
 }
 
+func offerMeets(q Query, o wire.Offer) bool {
+	if !fields(q, o) || o.Role != q.Role {
+		return false
+	}
+	return q.IncludeSponsored || !o.Sponsored
+}
+
+// settlementCanHide reports whether this settlement issuer could still join a usable offer for a service or adapter need.
+func settlementCanHide(q Query, bank wire.Key, snapshot Snapshot) bool {
+	if q.Paid == "free" || bank.Audience != q.Audience || !accepted(q.Settlers, bank.Issuer) {
+		return false
+	}
+	for _, c := range snapshot.Candidates {
+		o := c.Offer
+		if !offerMeets(q, o) {
+			continue
+		}
+		for _, rail := range o.Rails {
+			if tupleNeed(q, rail.Tuple) && operations(q.Operations, rail.Operations) && slices.Contains(rail.Allowed, bank.Issuer) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func completeness(j *Journal, snapshot Snapshot, q Query) bool {
 	if j.missingCheckpoint {
 		return false
@@ -195,7 +221,14 @@ func completeness(j *Journal, snapshot Snapshot, q Query) bool {
 		if issue.Reason == "EXPIRED" || issue.Reason == "WITHDRAWN" || issue.Reason == "ENDPOINT_POLICY" {
 			continue
 		}
-		if relevant(q, keys[issue.Ref]) {
+		k := keys[issue.Ref]
+		if k.Role == "settlement" && q.Role != "settlement" {
+			if settlementCanHide(q, k, snapshot) {
+				return false
+			}
+			continue
+		}
+		if relevant(q, k) {
 			return false
 		}
 	}

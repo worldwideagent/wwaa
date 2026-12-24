@@ -123,12 +123,19 @@ func (r Rail) Validate(settler bool) error {
 	}
 	return nil
 }
+func profileClass(p string) error {
+	if p == Profile {
+		return nil
+	}
+	if IDs(p) {
+		return Err("UNSUPPORTED_PROFILE")
+	}
+	return Err("MALFORMED_PROFILE")
+}
+
 func (o Offer) Validate() error {
-	if o.Profile != Profile {
-		if profileVersion(o.Profile) || IDs(o.Profile) && !strings.HasPrefix(o.Profile, "WWAP-SERVICE/") {
-			return Err("UNSUPPORTED_PROFILE")
-		}
-		return Err("MALFORMED_PROFILE")
+	if e := profileClass(o.Profile); e != nil {
+		return e
 	}
 	if !o.Key.Valid() || !IDs(o.Release, o.Terms, o.Proof) {
 		return Err("IDENTIFIER")
@@ -205,7 +212,7 @@ func Envelope(b []byte) (Record, error) {
 		return r, Err("HEADER")
 	}
 	if !profileVersion(h.Profile) {
-		if IDs(h.Profile) && !strings.HasPrefix(h.Profile, "WWAP-SERVICE/") {
+		if IDs(h.Profile) {
 			return r, Err("UNSUPPORTED_PROFILE")
 		}
 		return r, Err("HEADER")
@@ -274,11 +281,8 @@ func ParseBody(b []byte) (Record, error) {
 	if json.Unmarshal(body, &h) != nil || !h.Key.Valid() || h.Sequence == 0 || h.Sequence > Max || h.Profile == "" {
 		return Record{}, Err("HEADER")
 	}
-	if h.Profile != Profile {
-		if profileVersion(h.Profile) || IDs(h.Profile) && !strings.HasPrefix(h.Profile, "WWAP-SERVICE/") {
-			return Record{}, Err("UNSUPPORTED_PROFILE")
-		}
-		return Record{}, Err("HEADER")
+	if e := profileClass(h.Profile); e != nil {
+		return Record{}, e
 	}
 	return parseRecordBody(Record{Header: h, Body: body, Original: body.Clone()})
 }

@@ -3,6 +3,7 @@ package discovery
 import (
 	"encoding/json/v2"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
+	"strings"
 	"testing"
 )
 
@@ -166,4 +167,246 @@ func TestPortableImport(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded.Records) != 1 {
 		t.Fatal(decoded, err)
 	}
+}
+
+func at(n uint64) *uint64 { return &n }
+
+func railTuple() wire.Tuple {
+	return wire.Tuple{RailID: "r", Asset: "USD", Exponent: 2, ProofPolicy: "book", Finality: "final"}
+}
+
+func serviceOffer(allowed ...string) wire.Offer {
+	o := sample()
+	o.Rails = []wire.Rail{{Tuple: railTuple(), Operations: []string{"status", "reconcile"}, Allowed: allowed}}
+	return o
+}
+
+func settlementOffer(issuer string) wire.Offer {
+	o := sample()
+	o.Issuer = issuer
+	o.Role = "settlement"
+	o.Effect = "settle"
+	o.Rails = []wire.Rail{{Tuple: railTuple(), Operations: []string{"status", "reconcile"}}}
+	return o
+}
+
+func fittingQuery(role string) map[string]any {
+	q := basicQuery(role)
+	q["paid"] = "paid"
+	q["asset_id"] = "USD"
+	q["rail_id"] = "r"
+	return q
+}
+
+func signedRecord(t *testing.T, body []byte) string {
+	t.Helper()
+	canon, err := wire.Canonical(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := seed.Sign(wire.Key{}, append([]byte(wire.Profile+"\x00"), canon...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sigJSON, err := wire.Canon(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object wire.Object
+	if json.Unmarshal(canon, &object) != nil {
+		t.Fatal("body")
+	}
+	object["signature"] = sigJSON
+	signed, err := wire.Canon(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(signed)
+}
+
+func quicSettlement(t *testing.T, issuer string) string {
+	t.Helper()
+	raw, err := wire.Canon(settlementOffer(issuer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(string(raw), `"transport":"HTTPS"`, `"transport":"QUIC"`, 1)
+	if changed == string(raw) {
+		t.Fatal("transport was not replaced")
+	}
+	text := signedRecord(t, []byte(changed))
+	if _, err := wire.Envelope([]byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wire.Parse([]byte(text)); err == nil {
+		t.Fatal("unusable settlement was accepted")
+	}
+	return text
+}
+
+func runSteps(t *testing.T, now uint64, query map[string]any, pins wire.Pins, steps ...Step) Matches {
+	t.Helper()
+	got, err := Resolve(now, steps, rawQuery(t, query), pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestSearchUsesTheGivenTime(t *testing.T) {
+	o := sample()
+	p := wire.Pins{pin(o)}
+	body, err := wire.Sign(o, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal Journal
+	if err := journal.Add(p, "origin", 40, body); err != nil {
+		t.Fatal(err)
+	}
+	view := journal.View(p, 10)
+	if len(view.Candidates) != 1 || view.Candidates[0].Age != 0 || len(view.Issues) != 0 {
+		t.Fatalf("earlier search time held the record: %#v", view)
+	}
+	got, err := ResolveJournal(&journal, 10, rawQuery(t, basicQuery("service")), p)
+	if err != nil || len(got.Candidates) != 1 || !got.Complete {
+		t.Fatalf("search: %#v %v", got, err)
+	}
+
+	o.Expires = 20
+	got = runSteps(t, 1, basicQuery("service"), p, Step{Now: at(5)}, ingest(t, o), Step{Now: at(20)})
+	if len(got.Candidates) != 0 || !got.Complete {
+		t.Fatalf("search time did not expire the record: %#v", got)
+	}
+}
+
+func TestSettlementConflictHidesOnlyAFittingOffer(t *testing.T) {
+	bank := settlementOffer("bank")
+	other := bank
+	other.Terms = "other-terms"
+	conflict := []Step{ingest(t, bank), ingest(t, other)}
+
+	t.Run("fitting service", func(t *testing.T) {
+		service := serviceOffer("bank")
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("fitting conflict stayed usable: %#v", got)
+		}
+	})
+	t.Run("fitting adapter", func(t *testing.T) {
+		adapter := serviceOffer("bank")
+		adapter.Role = "adapter"
+		got := runSteps(t, 2, fittingQuery("adapter"), wire.Pins{pin(adapter), pin(bank)}, append([]Step{ingest(t, adapter)}, conflict...)...)
+		if got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("adapter conflict stayed usable: %#v", got)
+		}
+	})
+	t.Run("rail allows another issuer", func(t *testing.T) {
+		service := serviceOffer("other-bank")
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("unrelated settlement hid the answer: %#v", got)
+		}
+	})
+	t.Run("no usable offer", func(t *testing.T) {
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(bank)}, conflict...)
+		if !got.Complete {
+			t.Fatalf("settlement alone hid the answer: %#v", got)
+		}
+	})
+	t.Run("free need", func(t *testing.T) {
+		service := serviceOffer("bank")
+		query := basicQuery("service")
+		query["paid"] = "free"
+		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("free need was hidden: %#v", got)
+		}
+	})
+	t.Run("payment not specified", func(t *testing.T) {
+		service := serviceOffer("bank")
+		got := runSteps(t, 2, basicQuery("service"), wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if got.Complete {
+			t.Fatalf("unspecified payment ignored a fitting conflict: %#v", got)
+		}
+	})
+	t.Run("asset does not fit", func(t *testing.T) {
+		service := serviceOffer("bank")
+		query := fittingQuery("service")
+		query["asset_id"] = "EUR"
+		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("unfitting asset hid the answer: %#v", got)
+		}
+	})
+	t.Run("operation does not fit", func(t *testing.T) {
+		service := serviceOffer("bank")
+		query := fittingQuery("service")
+		query["operations"] = []string{"refund"}
+		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("missing operation hid the answer: %#v", got)
+		}
+	})
+	t.Run("expired offer", func(t *testing.T) {
+		service := serviceOffer("bank")
+		service.Expires = 2
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("expired offer let the settlement hide the answer: %#v", got)
+		}
+	})
+	t.Run("sponsored offer excluded", func(t *testing.T) {
+		service := serviceOffer("bank")
+		service.Sponsored = true
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("excluded sponsored offer hid the answer: %#v", got)
+		}
+	})
+	t.Run("sponsored offer included", func(t *testing.T) {
+		service := serviceOffer("bank")
+		service.Sponsored = true
+		query := fittingQuery("service")
+		query["include_sponsored"] = true
+		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if got.Complete {
+			t.Fatalf("included sponsored offer ignored the conflict: %#v", got)
+		}
+	})
+	t.Run("issuer is outside the need", func(t *testing.T) {
+		service := serviceOffer("bank")
+		query := fittingQuery("service")
+		query["issuers"] = []string{"other-service"}
+		got := runSteps(t, 2, query, wire.Pins{pin(service), pin(bank)}, append([]Step{ingest(t, service)}, conflict...)...)
+		if !got.Complete {
+			t.Fatalf("unwanted service issuer hid the answer: %#v", got)
+		}
+	})
+	t.Run("settlement query stays incomplete", func(t *testing.T) {
+		got := runSteps(t, 2, basicQuery("settlement"), wire.Pins{pin(bank)}, conflict...)
+		if got.Complete {
+			t.Fatalf("settlement conflict became complete: %#v", got)
+		}
+	})
+}
+
+func TestUnusableSettlementHidesOnlyAFittingOffer(t *testing.T) {
+	t.Run("rail allows the issuer", func(t *testing.T) {
+		service := serviceOffer("bank")
+		text := quicSettlement(t, "bank")
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(settlementOffer("bank"))}, ingest(t, service), Step{Ingest: &text, Source: "origin"})
+		if got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("unusable settlement stayed complete: %#v", got)
+		}
+	})
+	t.Run("rail allows another issuer", func(t *testing.T) {
+		service := serviceOffer("good-bank")
+		good := settlementOffer("good-bank")
+		text := quicSettlement(t, "other-bank")
+		got := runSteps(t, 2, fittingQuery("service"), wire.Pins{pin(service), pin(good), pin(settlementOffer("other-bank"))}, ingest(t, service), ingest(t, good), Step{Ingest: &text, Source: "origin"})
+		if !got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Settler == nil || *got.Candidates[0].Settler != "good-bank" {
+			t.Fatalf("unrelated unusable settlement hid a join: %#v", got)
+		}
+	})
 }

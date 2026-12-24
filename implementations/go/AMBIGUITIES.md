@@ -51,6 +51,8 @@ Checked against the source after the register was saved.
 | AMB-037 | The process speaks manifest GET, not quote, consult, capture or refund. | None. |
 | AMB-038 | A higher revision replaces a unit for future counts. The old revision stays in the input. A changed offer hash does not reuse the old subject. | None. |
 | AMB-039 | The Python paths are not executed. | None. |
+| AMB-040 | A citation of a revision held by another unit or subject keeps both histories unresolved. No later amount releases them. | The text does not say which row would be the original owner's reversal. |
+| AMB-041 | An expired row still makes its issuer a party of the unit, so that funder gets no paid support. | The expiry sentence is explicit about old purchases. It does not say an expired issuer stops being a party. |
 
 ## AMB-001
 
@@ -753,6 +755,42 @@ Checked against the source after the register was saved.
 **Ask.** "The nine `vectors.json` examples are the conformance fixture for this profile. A Python path in this section is not an additional requirement."
 
 **Settled.** “The examples in `vectors.json` are portable across languages.” The comparison rule now defines malformed inputs, missing facts, contradiction precedence, and match results.
+
+## AMB-040
+
+**Sentence.** PROFILE.md, private accounting. “A correction that names another unit or subject holds both histories until the original owner reverses the first.”
+
+**Undefined.** The rows have no field for that reversal. The text does not say whether a later amount of 0, a new root, or a correction of the citing row is the reversal.
+
+**Readings.** (A) Both histories stay unresolved while any used row cites a revision held by the other history. Nothing in these rows releases them. (B) A later row from the cited history, or a zero amount, releases both.
+
+**Divergence.** One reader can pay the cited history again after a refund. Another reader keeps both unresolved.
+
+**Provisional choice.** Reading (A). A name that no history holds breaks only the citing history. A shared revision name with no citation breaks neither history. Counting then gives the numbers: unknown once for each subject, or expired when every row of that history has expired. Code: `evidence/assess.go`.
+
+**Earlier builder.** There was no separate release rule. This entry does not replace an older one.
+
+**Ask.** "Name the row that reverses a citation of another unit or subject. Until that record exists, both histories stay unresolved."
+
+**Settled.** Open.
+
+## AMB-041
+
+**Sentence.** PROFILE.md, Counting rule 6. “A funder is not independent when it is the issuer of a subject in the unit, or when the rows show a circle.” The next sentences define the payment graph and then say: “A history that has expired no longer counts here, so an old purchase in the other direction does not cancel a current fee for ever.”
+
+**Undefined.** Whether an expired row's issuer is still a party of the unit. The expiry sentence gives a reason about purchases. It does not say the issuer test expires.
+
+**Readings.** (A) Expiry removes the row from the payment graph only. The issuer of an expired subject in the same unit is still not an independent funder. (B) An expired history counts in neither test, so an old issuer does not withhold a current fee.
+
+**Divergence.** A current fee whose funder once issued another role of the same unit is paid under (B) and withheld under (A).
+
+**Provisional choice.** Reading (A). The payment graph drops expired, refunded, and other-series rows. The party test uses every used row of a real unit. Code: `evidence/assess.go`.
+
+**Earlier builder.** There was no separate party test. This entry does not replace an older one.
+
+**Ask.** "Does an expired subject still make its issuer a party of the unit, or does expiry remove that issuer from the independence test as well as from the payment graph?"
+
+**Settled.** Open.
 
 ## Differences that survived inspection
 

@@ -12,11 +12,11 @@
     },
     {
       "clause": "PROFILE 3 and examination directory.run",
-      "feature": "service, adapter, and settlement queries; all declared hard filters; paid joins; free offers; sponsorship; and query-scoped completeness"
+      "feature": "service, adapter, and settlement queries; all declared hard filters; paid joins; free offers; sponsorship; query-scoped completeness; and settlement conflicts that hide an answer only when a fitting rail allows that issuer"
     },
     {
       "clause": "PROFILE 4 and examination evidence.assess",
-      "feature": "textual correction chains, unit-local unknown history, separate utility and payment maturity, multi-fee withholding, and exact decimal totals"
+      "feature": "histories by unit and role, one subject, local revision names, correction limits, expired broken histories, multi-fee withholding, parties, KNC-GENESIS circles, rows up to the assessment time, and exact decimal totals"
     },
     {
       "clause": "PROFILE 4 evidence scope",

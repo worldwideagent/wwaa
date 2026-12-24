@@ -42,7 +42,7 @@ The consumer does not follow redirects or advertised endpoints. Loopback HTTP is
 - `wire.Parse`, `wire.ParseBody`, and `wire.Canonical` enforce JSON, schema, number, endpoint, and size rules. `wire.Auth` and `wire.Signer` keep authentication outside the record.
 - `discovery.Resolve` searches all three roles and applies every supported query requirement. `discovery.ResolveJournal` searches imported or existing state. Unknown requirements are not discarded.
 - `discovery.ExportState` and `discovery.ImportState` transfer held signed records. Imported answers stay incomplete without an authenticated checkpoint for retired keys.
-- `evidence.Assess` evaluates textual revision chains and qualified support. Row amounts are decimal text, each at most 9007199254740991. Totals use exact integer arithmetic and are decimal text.
+- `evidence.Assess` counts one observer, one scope, and one time. A history is one economic unit and one role. Intact histories count by the last row. Broken histories, several fees, parties, and `KNC-GENESIS` circles withhold paid support and keep the useful count. Row amounts are decimal text, each at most 9007199254740991. Totals use exact integer arithmetic and are decimal text.
 - `wire.BasisReference` computes the portable `sha256:` reference for a paid rail or a free offer. `evidence.Bind` uses the same reference.
 - `conformance.Run` checks the nine cases. `conformance.Published` returns their embedded copy.
 

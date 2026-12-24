@@ -33,12 +33,13 @@ func TestProfileClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other := []byte(strings.Replace(string(body), Profile, "WWAP-SERVICE/0.2", 1))
-	if _, err := ParseBody(other); err == nil || err.Error() != "UNSUPPORTED_PROFILE" {
-		t.Fatalf("later version: %v", err)
+	for _, profile := range []string{"WWAP-SERVICE/0.2", "WWAP-SERVICE/other", "WWAP-OTHER/0.1", "local-profile"} {
+		other := []byte(strings.Replace(string(body), Profile, profile, 1))
+		if _, err := ParseBody(other); err == nil || err.Error() != "UNSUPPORTED_PROFILE" {
+			t.Fatalf("%s: %v", profile, err)
+		}
 	}
 	for _, input := range []string{
-		strings.Replace(string(body), Profile, "WWAP-SERVICE/other", 1),
 		strings.Replace(string(body), Profile, " ", 1),
 		strings.Replace(string(body), `"profile":"`+Profile+`",`, "", 1),
 		strings.Replace(string(body), `"profile":"`+Profile+`"`, `"profile":null`, 1),
@@ -46,6 +47,27 @@ func TestProfileClassification(t *testing.T) {
 		if _, err := ParseBody([]byte(input)); err == nil || err.Error() == "UNSUPPORTED_PROFILE" {
 			t.Errorf("malformed profile classified as %v", err)
 		}
+	}
+	signed, err := Sign(sample(), Seed(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := []byte(strings.Replace(string(signed), Profile, "WWAP-SERVICE/0.2", 1))
+	if _, err := Envelope(later); err != nil {
+		t.Fatalf("later version was not admitted: %v", err)
+	}
+	if _, err := Parse(later); err == nil || err.Error() != "UNSUPPORTED_PROFILE" {
+		t.Fatalf("later version parse: %v", err)
+	}
+	for _, profile := range []string{"WWAP-OTHER/0.1", "WWAP-SERVICE/other", "local-profile"} {
+		record := []byte(strings.Replace(string(signed), Profile, profile, 1))
+		if _, err := Envelope(record); err == nil || err.Error() != "UNSUPPORTED_PROFILE" {
+			t.Fatalf("envelope %s: %v", profile, err)
+		}
+	}
+	space := []byte(strings.Replace(string(signed), Profile, " ", 1))
+	if _, err := Envelope(space); err == nil || err.Error() == "UNSUPPORTED_PROFILE" {
+		t.Fatalf("space profile: %v", err)
 	}
 }
 
