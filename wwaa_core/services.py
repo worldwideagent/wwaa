@@ -316,15 +316,14 @@ class Directory:
     """Local cache of origin statements, including tombstones and contested heads."""
 
     def __init__(self, verify, eligible=None, *, incomplete=False, unreadable=False):
-        """Pass incomplete=True when a predecessor had to refuse a key. See restore()."""
+        """Pass incomplete=True when a predecessor was incomplete. See restore() and key_accepted()."""
         _check(eligible is None or callable(eligible), "eligible must be callable")
         _check(type(incomplete) is bool and type(unreadable) is bool, "incomplete and unreadable are booleans")
         self._verify = verify
         self._eligible = eligible
         self._heads = {}
         self._sources = {}
-        self._overflow = False
-        self._inherited = incomplete
+        self._gaps = {"handover"} if incomplete else set()  # They concern every need until all sources were read again.
         self._unreadable = unreadable
         self._dropped = {}  # key: the sequence at which a signature or a record is missing
         self._unseen = set()  # keys whose held record this directory never accepted itself
@@ -376,8 +375,8 @@ class Directory:
 
     @property
     def incomplete(self):
-        """This directory or its predecessor refused a key. Store it with the snapshot."""
-        return self._overflow or self._inherited
+        """A key was refused or a signing key accepted later, here or by a predecessor. Store it with the snapshot."""
+        return bool(self._gaps)
 
     @property
     def dropped(self):
@@ -388,6 +387,17 @@ class Directory:
     def unreadable(self):
         """A record of a handover could not be read. Only a new handover settles that. Store it too."""
         return self._unreadable
+
+    def key_accepted(self):
+        """Call this whenever `verify` starts to accept a signature that it refused before.
+
+        That is a new key, a key accepted again, or one with a wider scope, also when it
+        happened between snapshot() and restore(). The directory has refused what this key
+        signed until now and cannot know what it missed, for example a withdrawal. Every
+        search is incomplete until refresh(..., all_sources=True) has read every source.
+        A retired key needs no call.
+        """
+        self._gaps.add("new_key")
 
     def _authenticate(self, packet):
         _check(type(packet) is dict, "expected JSON object")
@@ -409,7 +419,7 @@ class Directory:
         if seq < prior or seq < floor:
             return "STALE"
         if key not in self._heads and len(self._heads) >= MAX_KEYS:
-            self._overflow = True
+            self._gaps.add("catalog_full")
             raise ValueError("catalog scope full")
         if seq > prior:
             heads = {}
@@ -468,7 +478,7 @@ class Directory:
 
         all_sources=True says that these origins are every source there is, also those of
         a predecessor. When each one was searched, what was refused or dropped before is
-        settled. A sequence without its record and an unreadable record stay missing.
+        settled, also what a signing key signed before it was accepted. A sequence without its record and an unreadable record stay missing.
 
         The caller supplies approved origins and enforces DNS/redirect/egress,
         size, timeout, privacy and total budget rules through the transport.
@@ -480,12 +490,12 @@ class Directory:
         for origin in origins:
             _url(origin, origin=True)
         _check(type(all_sources) is bool and (origins or not all_sources), "name every source")
-        before = self._overflow, self._inherited, {}
+        before, dropped = self._gaps, {}
         if all_sources:
-            self._overflow, self._inherited = False, False
+            self._gaps = set()
             # A sequence without its record stays the floor of its key.
             floors = {key: seq for key, seq in self._dropped.items() if seq > self._heads.get(key, (0,))[0]}
-            before[2].update({key: seq for key, seq in self._dropped.items() if key not in floors})
+            dropped = {key: seq for key, seq in self._dropped.items() if key not in floors}
             self._dropped = floors
         outcomes = []
         errors = []
@@ -523,9 +533,8 @@ class Directory:
         if all_sources and all(self._sources[origin] == "searched" for origin in origins):
             self._unseen.clear()
         elif all_sources:
-            self._overflow |= before[0]
-            self._inherited |= before[1]
-            for key, sequence in before[2].items():
+            self._gaps |= before
+            for key, sequence in dropped.items():
                 self._floor(key, sequence)
         return Refresh(outcomes, errors, self._sources)
 
@@ -613,9 +622,8 @@ class Directory:
         reasons = set()
         if any(st != "searched" for st in self._sources.values()):
             reasons.add("failed_source")
-        if self._overflow:
-            reasons.add("catalog_full")
-        if self._inherited or self._unreadable:
+        reasons |= self._gaps
+        if self._unreadable:
             reasons.add("handover")
         expired_match = False
         broken_settlers = {}

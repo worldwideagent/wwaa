@@ -621,6 +621,48 @@ def test_reading_every_source_again_settles_what_was_missing():
         d.refresh([], fetch, all_sources=True)
 
 
+def test_a_signing_key_accepted_later_leaves_a_gap_until_all_sources_were_read():
+    accepted = {"old"}
+    verify = lambda issuer, message, signature: signature in accepted
+    body = offers()[0] | {"rails": []}
+    old = publish(body, lambda _: "old")
+    withdrawal = withdraw(body, 2, lambda _: "new")
+    manifest = json.dumps({"service_catalog": [json.loads(old), json.loads(withdrawal)]}).encode()
+    source = ["https://a.example"]
+
+    def ask(d):
+        page = d.search(CAP, trials=True, **ARGS)
+        return len(page.matches), page.complete, page.reasons
+
+    d = Directory(verify)
+    d.refresh(source, lambda _: manifest, all_sources=True)
+    assert ask(d) == (1, True, ()) and not d.incomplete  # The withdrawal was refused, its key is unknown.
+    accepted.add("new")
+    d.key_accepted()
+    assert ask(d) == (1, False, ("new_key",)) and d.incomplete
+    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
+    assert ask(after) == (1, False, ("handover",))
+    # Nothing but a complete reading of every source ends it.
+    after.refresh(source, lambda _: b"{", all_sources=True)
+    assert not ask(after)[1] and after.incomplete
+    for reader in (d, after):
+        reader.refresh(source, lambda _: manifest, all_sources=True)
+        assert ask(reader) == (0, True, ()) and not reader.incomplete
+
+    # A key that is accepted during the reading can have come too late for a part of it.
+    accepted.remove("new")
+    d = Directory(verify)
+
+    def fetch(_):
+        d.key_accepted()
+        return manifest
+
+    d.refresh(source, fetch, all_sources=True)
+    assert ask(d) == (1, False, ("new_key",))
+    # No offer can meet this need, so nothing is hidden.
+    assert d.search(CAP, trials=True, issuers=(), **ARGS).complete
+
+
 def test_nothing_can_hide_an_offer_from_a_need_that_none_can_meet():
     s, t = offers()
     d = Directory(lambda *_: True)

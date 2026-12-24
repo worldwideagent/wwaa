@@ -68,6 +68,11 @@ class Trust:
             if any(role not in services.ROLES for role in entry["roles"]):
                 raise ValueError("invalid trust role")
 
+    def allowed(self):
+        """Every (issuer, key, role, audience, capability) that may sign. None stands for all capabilities."""
+        return {(e["issuer"], e["public_key"].lower(), role, audience, capability) for e in self.entries
+                for role in e["roles"] for audience in e["audiences"] for capability in e.get("capabilities", [None])}
+
     def __call__(self, issuer, message, signature):
         body = json.loads(message.split(b"\0", 1)[1])
         for e in self.entries:
@@ -195,7 +200,9 @@ def played(now, trust, steps):
         elif set(step) == {"all_sources"}:
             reread(directory, step["all_sources"])
         elif set(step) == {"trust"}:
-            authenticator.entries = Trust(step["trust"]).entries
+            before, authenticator.entries = authenticator.allowed(), Trust(step["trust"]).entries
+            if any(one not in before and (*one[:4], None) not in before for one in authenticator.allowed()):
+                directory.key_accepted()
         elif set(step) == {"ingest", "source"}:
             services._name(step["source"])
             if type(step["ingest"]) is not str:
