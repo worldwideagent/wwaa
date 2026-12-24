@@ -51,10 +51,10 @@ type Withdrawal struct {
 }
 type Record struct {
 	Header
-	Body      Raw // canonical unsigned
+	Body      Raw
 	Signature string
 	Original  Raw
-	Offer     *Offer // nil on withdrawal or invalid body
+	Offer     *Offer
 }
 
 func IDs(ss ...string) bool {
@@ -84,8 +84,20 @@ func (k Key) Valid() bool {
 	return IDs(k.Issuer, k.Capability, k.Audience) && (k.Role == "service" || k.Role == "adapter" || k.Role == "settlement")
 }
 func HTTPS(s string) bool {
+	if !IDs(s) || !strings.HasPrefix(s, "https://") || strings.ContainsAny(s, "@?#\\") {
+		return false
+	}
+	rest := s[len("https://"):]
+	slash := strings.IndexByte(rest, '/')
+	authority := rest
+	if slash >= 0 {
+		authority = rest[:slash]
+	}
+	if authority == "" || strings.Contains(authority, "%") {
+		return false
+	}
 	u, e := url.Parse(s)
-	if !IDs(s) || e != nil || !strings.HasPrefix(s, "https://") || u.Hostname() == "" || u.User != nil || strings.ContainsAny(s, "#\\") || strings.HasSuffix(u.Host, ":") {
+	if e != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") {
 		return false
 	}
 	if p := u.Port(); p != "" {
@@ -94,7 +106,7 @@ func HTTPS(s string) bool {
 			return false
 		}
 	}
-	return true
+	return u.Path == "" || strings.HasPrefix(u.Path, "/")
 }
 func (t Tuple) Valid() bool {
 	return IDs(t.RailID, t.Asset, t.ProofPolicy, t.Finality) && t.Exponent <= 18 && (t.Asset != "KNC-GENESIS" || t.Exponent == 6)
@@ -113,7 +125,10 @@ func (r Rail) Validate(settler bool) error {
 }
 func (o Offer) Validate() error {
 	if o.Profile != Profile {
-		return Err("UNSUPPORTED_PROFILE")
+		if profileVersion(o.Profile) || IDs(o.Profile) && !strings.HasPrefix(o.Profile, "WWAP-SERVICE/") {
+			return Err("UNSUPPORTED_PROFILE")
+		}
+		return Err("MALFORMED_PROFILE")
 	}
 	if !o.Key.Valid() || !IDs(o.Release, o.Terms, o.Proof) {
 		return Err("IDENTIFIER")
@@ -147,36 +162,68 @@ func (o Offer) Validate() error {
 	return nil
 }
 
-// Envelope extracts only the authenticated ordering fields. A newer
-// unsupported body can still fence an old record. See PROFILE line 59.
+func profileVersion(p string) bool {
+	if !strings.HasPrefix(p, "WWAP-SERVICE/") || !IDs(p) {
+		return false
+	}
+	v := strings.TrimPrefix(p, "WWAP-SERVICE/")
+	parts := strings.Split(v, ".")
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, c := range []byte(part) {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Envelope extracts the authenticated ordering fields. It accepts a recognizable
+// later profile version so admission can fence an older record.
 func Envelope(b []byte) (Record, error) {
-	var m Object
 	var r Record
-	if e := Decode(b, &m); e != nil {
+	if _, e := Canonical(b); e != nil {
 		return r, e
+	}
+	var m Object
+	if json.Unmarshal(b, &m) != nil {
+		return r, Err("JSON")
+	}
+	for _, name := range []string{"profile", "issuer", "role", "capability", "audience", "sequence", "signature"} {
+		if _, ok := m[name]; !ok {
+			return r, Err("HEADER")
+		}
 	}
 	if json.Unmarshal(m["signature"], &r.Signature) != nil || r.Signature == "" {
 		return r, Err("SIGNATURE")
 	}
-	delete(m, "signature")
 	var h Header
-	if json.Unmarshal(b, &h) != nil || !h.Key.Valid() || h.Sequence == 0 {
+	if json.Unmarshal(b, &h) != nil || !h.Key.Valid() || h.Sequence == 0 || h.Sequence > Max {
 		return r, Err("HEADER")
 	}
-	if h.Profile != Profile {
-		return r, Err("UNSUPPORTED_PROFILE")
+	if !profileVersion(h.Profile) {
+		if IDs(h.Profile) && !strings.HasPrefix(h.Profile, "WWAP-SERVICE/") {
+			return r, Err("UNSUPPORTED_PROFILE")
+		}
+		return r, Err("HEADER")
 	}
+	delete(m, "signature")
 	body, e := Canon(m)
 	if e != nil {
 		return r, e
 	}
+	m["signature"], _ = Canon(r.Signature)
+	signed, e := Canon(m)
+	if e != nil || len(signed) > MaxRecordBytes {
+		return Record{}, Err("RECORD_SIZE")
+	}
 	return Record{h, body, r.Signature, Raw(b).Clone(), nil}, nil
 }
-func Parse(b []byte) (Record, error) {
-	r, e := Envelope(b)
-	if e != nil {
-		return Record{}, e
-	}
+
+func parseRecordBody(r Record) (Record, error) {
 	var m Object
 	if e := Decode(r.Body, &m); e != nil {
 		return Record{}, e
@@ -198,14 +245,52 @@ func Parse(b []byte) (Record, error) {
 	}
 	return r, nil
 }
-func (r Record) Message() []byte { return append([]byte(Profile+"\x00"), r.Body...) }
+
+func Parse(b []byte) (Record, error) {
+	r, e := Envelope(b)
+	if e != nil {
+		return Record{}, e
+	}
+	if r.Profile != Profile {
+		return Record{}, Err("UNSUPPORTED_PROFILE")
+	}
+	return parseRecordBody(r)
+}
+
+// ParseBody reads an unsigned offer or withdrawal for local signing and inspection.
+func ParseBody(b []byte) (Record, error) {
+	body, e := Canonical(b)
+	if e != nil || len(body) > MaxRecordBytes {
+		return Record{}, Err("RECORD_SIZE")
+	}
+	var m Object
+	if e := Decode(body, &m); e != nil {
+		return Record{}, e
+	}
+	if _, ok := m["signature"]; ok {
+		return Record{}, Err("SCHEMA")
+	}
+	var h Header
+	if json.Unmarshal(body, &h) != nil || !h.Key.Valid() || h.Sequence == 0 || h.Sequence > Max || h.Profile == "" {
+		return Record{}, Err("HEADER")
+	}
+	if h.Profile != Profile {
+		if profileVersion(h.Profile) || IDs(h.Profile) && !strings.HasPrefix(h.Profile, "WWAP-SERVICE/") {
+			return Record{}, Err("UNSUPPORTED_PROFILE")
+		}
+		return Record{}, Err("HEADER")
+	}
+	return parseRecordBody(Record{Header: h, Body: body, Original: body.Clone()})
+}
+
+func (r Record) Message() []byte { return append([]byte(r.Profile+"\x00"), r.Body...) }
 
 type Signer interface {
 	Sign(Key, []byte) (string, error)
 }
 type Auth interface {
-	Verify(Key, []byte, string) error // historical authority to issue
-	Current(Offer, uint64) error      // current key, status, endpoint and skew policy
+	Verify(Key, []byte, string) error
+	Current(Offer, uint64) error
 }
 
 func Sign(body any, s Signer) (Raw, error) {
@@ -218,16 +303,10 @@ func Sign(body any, s Signer) (Raw, error) {
 		return nil, Err("BODY")
 	}
 	b, e := json.Marshal(body)
-	var m Object
-	if e != nil || Decode(b, &m) != nil {
+	if e != nil {
 		return nil, Err("BODY")
 	}
-	m["signature"] = Raw(`"pending"`)
-	b, e = Canon(m)
-	if e != nil {
-		return nil, e
-	}
-	r, e := Parse(b)
+	r, e := ParseBody(b)
 	if e != nil {
 		return nil, e
 	}
@@ -238,11 +317,23 @@ func Sign(body any, s Signer) (Raw, error) {
 	if sig == "" {
 		return nil, Err("SIGNATURE")
 	}
+	var m Object
+	if json.Unmarshal(r.Body, &m) != nil {
+		return nil, Err("BODY")
+	}
 	m["signature"], e = Canon(sig)
 	if e != nil {
 		return nil, e
 	}
-	return Canon(m)
+	signed, e := Canon(m)
+	if e != nil || len(signed) > MaxRecordBytes {
+		return nil, Err("RECORD_SIZE")
+	}
+	_, e = Parse(signed)
+	if e != nil {
+		return nil, e
+	}
+	return signed, nil
 }
 func Verify(b []byte, a Auth, now uint64) (Record, error) {
 	r, e := Parse(b)

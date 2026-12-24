@@ -1,81 +1,63 @@
 # Assumptions
 
-These are choices that are not ambiguities about the wire text, or corrections where the earlier program contradicted a sentence that is clear enough to apply. Ambiguous sentences stay in `AMBIGUITIES.md`. Provisional behavior named there is not repeated as if the text required it.
+The corrected profile decides protocol behavior. This file records local choices and the changes made after the first comparison. Open questions remain in `AMBIGUITIES.md`.
 
-## Corrections
+## Changes after the first comparison
 
-The earlier program built and its tests passed. These behaviors contradicted the text, or the program-output rule of this examination, and were changed.
+1. **Manifest siblings and missing catalogs.** Earlier validation rejected other manifest members and a missing `service_catalog`. The deciding sentence is: “A consumer ignores the other members of the manifest for this profile. A manifest without `service_catalog` is valid and offers no evidence under this profile.” The reader now accepts both cases.
 
-1. Legacy manifest. Earlier `Extract` treated a JSON object with no `service_catalog`, and any sibling member outside issuer, profiles and `service_catalog`, as an error (`NO_CATALOG` or a schema failure). PROFILE.md line 11 says a legacy catalog without that section offers no evidence, and that `service_catalog` is added to the existing manifest. Appendix A (master spec page 514) is an illustration and says extra fields are expected. Current behavior: a JSON object without `service_catalog` succeeds with an empty catalog. Unknown sibling members are ignored. A bad `service_catalog` value is `CATALOG`. A present `issuer` that is not an identifier is `MANIFEST_ISSUER`. A present `profiles` value that is not an identifier list is `PROFILE_LIST`. A JSON array is the catalog feed. Offer objects still reject extra fields. Code: `wire/agreement.go` `Extract`. Test: `TestWire` legacy and added-catalog cases.
+2. **Canonical JSON.** The deciding sentence is: “The canonical form is RFC 8785 in UTF-8. Text that is not valid UTF-8, a duplicate member name at any depth and trailing data MUST be refused.” The common parser enforces these conditions.
 
-2. Expired findings. Earlier classification put an expired-only score in `TRIAL` and then in `alternatives` when trial was requested. PROFILE.md line 87 says expired findings appear separately, and that unfamiliar or incomplete candidates require explicit trial inclusion. Current behavior: an expired-only score is category `EXPIRED` and is returned in `expired`, not in `alternatives`. A mix of current useful evidence and expired evidence stays `OBSERVED`. Unknown evidence stays `TRIAL`. Adverse evidence is excluded with `ADVERSE`. Code: `discovery/match.go` `Classify` and `Search`. Tests: `TestPolicy`, `TestExpiredSeparate`.
+3. **Numbers and identifiers.** The deciding sentences are: “An integer written with digits only, without sign, fraction, exponent or leading zero, from 0 to 9007199254740991” and “An identifier: 1 to 256 characters, each from U+0021 to U+007E.” The parser checks number tokens before decoding and checks exact bytes for identifiers.
 
-3. Program JSON names. Earlier saved discovery requests used the Go field names `Need`, `Pins`, `Approvals` and `Histories`. This examination requires lower-case underscore names on program JSON. Those four members are now `need`, `pins`, `approvals` and `histories`. Journal state was already `local-discovery/2` and evidence history was already `local-evidence/2`, both moved off the earlier PascalCase `local-discovery/1` and `local-evidence/1` documents. Old files fail closed as `STATE_SCHEMA`, `REQUIRED_FIELDS` or `HISTORY_UNRESOLVED`. Code: struct tags in `discovery/match.go`, `discovery/journal.go`, `evidence/history.go`, `wire/agreement.go`, `conformance/examples.go`. Examples were regenerated with `go run ./examples/generate`.
+4. **Required members and endpoints.** The deciding sentences are: “There are no defaults. `null` is never allowed. A body, a withdrawal and a rail with a member that this profile does not name MUST be refused” and “It contains none of the characters `@`, `?`, `#` and `\`, and no `%` before the path.” Closed schemas and the endpoint parser now apply those rules.
 
-## Local limits
+5. **Record size.** The deciding sentence is: “The canonical form of a record has at most 131072 bytes. A larger one MUST be refused.” Unsigned inspection uses the body boundary examined by the suite; signing also checks the complete signed record.
 
-These numbers and closures are not profile constants. They are named in one place so a second program can see them.
+6. **Profile classification.** The deciding sentences are: “`MALFORMED` | Not JSON under the rules above, or a member is missing, extra, of the wrong type or outside its limits” and “`UNSUPPORTED` | Another version of this profile, or a requirement that the reader cannot check.” Missing and malformed profile values are malformed. Well-formed unknown profiles and recognizable later versions are unsupported.
 
-| Limit | Value | Where |
-| --- | --- | --- |
-| Fetch and file byte budget | 4 MiB for one command's inputs, shared across discovery sources | `cmd/wwap-go/http.go` `budget` |
-| Saved journal | 32 MiB | `cmd/wwap-go/main.go` `stateLimit` |
-| Candidates copied into one discovery response | 128, then the response is `UNRESOLVED` and `truncated` | `candidateLimit` |
-| HTTP header cap | 16 KiB | `http.go` |
-| HTTP client and server timeouts | 5 seconds | `http.go` |
-| Discovery arguments after the verb | at most 10, including the request and the state path | `discover` |
-| JSON nesting | 64 | `wire.Decode` |
-| Histories on one search | at most one document; more than one is `TRUST_INPUTS` | `Request.Validate` |
-| Adapters on one need | at most one | `Need.Validate` |
-| Paid adapter | rejected `PAID_ADAPTER_UNSUPPORTED` | `Search` |
-| Settlement offer | at least one rail (`RAIL_COUNT`) | `Offer.Validate` |
-| TCP port | port 0 is rejected by `HTTPS` | `wire.HTTPS` |
-| Loopback fetch | `http` only when the host is a loopback IP; every other fetch must be `https` | `fetch` |
-| Redirects | not followed | `CheckRedirect` |
-| Manifest paths | only `/wwap/manifest` and `/.well-known/wwap.json`; an empty path is rewritten to `/wwap/manifest` | `fetch` |
-| Signature string in the local test profile | raw base64url, no padding, Ed25519 | `wire/agreement.go` |
-| Canonical JSON | RFC 8785 via `jsontext.Value.Canonicalize`; duplicate names fail | `wire/json.go` |
-| Safe integer | `0` through `2^53-1` | `wire.Max` |
-| Identifier bytes | `0x21` through `0x7E`, length 1 through 256 | `wire.IDs` |
-| Operation names required by this program | the strings `status` and `reconcile` | `Rail.Validate` |
-| Illustrative policy name | `illustrative/1` | `discovery.Illustrative` |
-| Tie-break | SHA-256 of the canonical list of candidate body references and subject bases | `Search` `wire.Ref` |
-| Ranking caps | `min(useful, 8)` then `min(groups, 3)`, service role then settlement role | `Illustrative.Compare` |
-| One fee object per unit | a second fee is `MULTIPLE_FEES` and support is withheld | `evidence.paid` |
-| `preserving: false` | the finding is not `USEFUL` | `evidence.utility` |
-| `DISPUTED` and `RETRACTED` | not `USEFUL` | `evidence.utility` |
-| Comparison precedence | any contradiction beats a missing field | `conformance.Evaluate` |
-| CLI clock | `evidence examine` and `discover` use wall-clock Unix seconds | `cmd/wwap-go` `now` |
-| Expiry gate | Exclusive in `Verify` (`expires <= now` is stale) and again in `Pins.Current` (`now+skew >= expires` is stale) | `wire/offer.go`, `wire/agreement.go` |
-| Publisher | one process, user-supplied address, no default origin, demo only | `publish` |
+7. **Higher unusable records fence predecessors.** The deciding sentence is: “A higher sequence replaces what is held, also when the new record is a withdrawal, has expired, is refused by a rule above, belongs to a later version of this profile or is not wanted by the local policy.” The journal authenticates the recognizable header before full 0.1 validation and retains an unusable successor.
 
-## Readings kept from the earlier program
+8. **Conflicts and multiple signatures.** The deciding sentences are: “Several valid signatures over it count once. The record stays usable while one of them is accepted” and “The same sequence and another body is a conflict.” Canonical bodies determine equality; accepted signatures are retained independently, while different bodies quarantine the sequence.
 
-These were checked against the text. They are fail-closed local choices. They are not claimed as the only reading. The register records where a second reading would diverge.
+9. **Portable state.** The deciding sentence is: “A successor reads them like records that arrive, in any order, with the same authentication profile, and reaches the same state.” Export retains held records and accepted signatures. Import replays them and, as the same section requires, reports incompleteness without an authenticated checkpoint for retired keys.
 
-- A query string on `endpoint` is accepted. Userinfo, `#` and `\` are not. See AMB-004.
-- A bare `sponsored: true` is ranked after unsponsored offers. No NET-013 disclosure object is required or checked. See AMB-010.
-- A signature whose `profile` is not `WWAP-SERVICE/0.1` is rejected before the journal stores it, so it does not fence a predecessor. A same-profile body that fails later checks is stored and does fence. See AMB-013.
-- The evidence subject is the canonical offer with `sequence` and `expires` removed, plus the selected rail tuple or the token `free`. See AMB-025.
-- The illustrative tie-break is a hash of the selected records, not issuer-then-sequence. See AMB-024.
-- Null on one required comparison field does not hide a mismatch on another. See AMB-029.
-- The local authentication profile binds issuer, role, capability, audience, key bytes, sequence window, time window, skew, endpoint and control id. The offer is not a key source. See AMB-003.
-- Repeated identical signatures add a source and do not create a second candidate. A different body at the same sequence quarantines the key.
-- A lower sequence never replaces a head, including after expiry, withdrawal or an unsupported same-profile successor.
-- Failed signature verification does not append a journal event.
-- Restart replays the saved event log. `CONFLICT` and `UNSUPPORTED_BODY` during replay are kept. Any other replay error is `STATE_REPLAY`.
-- There is no cache eviction.
-- Free selection requires `allow_free: true` and an empty rail list on both the need and the offer. Omission is `SETTLEMENT_NEED`, not a match.
-- A paid join needs the caller's rail, the settler's issuer in both allowed-issuer lists, and settler operations covering both operation lists.
-- One beneficiary subject per fee. The 95/5 split in the profile's example is represented as qualified 95 and excluded 5 on one fee, so only the named beneficiary receives a KNC group.
-- `floor == 0` or `qualified < floor` withholds KNC support. Other assets do not increment KNC groups.
-- A full refund that leaves `qualified` at 0 withholds KNC support and can leave utility in place (`TestCorrection` at time 4).
-- Self-issued or non-independent observations do not count as useful.
-- Quote, commitment, settlement execution, MCP, A2A, Interest-Consult, EigenVouch propagation and remote NET-013 responses are not implemented. `CAPABILITIES.json` lists them as unsupported.
-- Reason codes are local. There is no shared vocabulary in the text.
-- The nine `vectors.json` cases compare required fields only. Verdict tokens stay the uppercase labels in that file. Authority text is checked only as an identifier. Extra fields are ignored. A non-integer JSON number is not a match against an integer.
-- Synthetic examples use a public 32-zero Ed25519 seed. That seed is not a trust anchor.
+10. **Query roles and hard requirements.** The deciding sentences are: “A need names a role, an exact capability and an audience” and “A requirement that the reader cannot check, for example a scope, which is no field of an offer, makes the result unresolved. It MUST NOT be dropped silently.” The resolver supports service, adapter, and settlement, plus every examination filter. An unknown requirement is not ignored.
 
-## What stays unresolved on purpose
+11. **Paid joins.** The deciding sentence is: “Its operations contain every operation that the service rail and the need name.” The resolver checks the five rail members, audience, service allowed issuers, optional caller settler restriction, and both operation sets.
 
-A missing source, a source over the byte budget, a truncated candidate list, a conflict, an unsupported body, a stale mapping, a missing history, or an incomplete payment does not become a successful match. `discover` then exits 1 with `UNRESOLVED` or `NO_MATCH` and still writes the journal when the state file itself can be saved. `PAYMENT_UNKNOWN` is neither success nor failure of the work. It withholds KNC support.
+12. **Free offers.** The deciding sentence is: “It satisfies a need that asks for a free service or says nothing about payment. It never satisfies a need that names an asset, a rail, an operation or a settlement operator, or that asks for a paid service.” The resolver implements that distinction for services and adapters.
+
+13. **Sponsorship.** The deciding sentence is: “A candidate that joins two offers is sponsored when one of them is.” Both paid and free candidates retain the flag. The default filter and `include_sponsored` are applied after matching.
+
+14. **Query-scoped completeness.** The deciding sentence is: “A known conflict, a failed source, a refused key or an authentic newer record that the reader cannot use makes an answer incomplete when it could hide a candidate. A record that has expired, was withdrawn or is not wanted by the local policy does not.” Completeness is calculated in the library from relevant keys rather than from every journal issue.
+
+15. **Correction chains.** The deciding sentence is: “A correction of an unknown revision, a loop, two corrections of one revision and two different rows with one revision hold that unit. It is unresolved, and other units are not affected.” `evidence.Assess` counts a broken history as unknown and continues with other units.
+
+16. **Utility and payment are separate.** The deciding sentences are: “Only the payment is disputed, or its reversal is ambiguous | Preserve the supported result | Held” and “Maturity concerns the payment. It never hides a supported result of the work.” Useful work survives payment disputes and immaturity; paid support waits for finality and maturity. Adverse work adds no paid support.
+
+17. **Multiple fees.** The deciding sentence is: “If a unit has more than one fee and no explicit partition that sums to the total, a reader MUST withhold independent paid support for it and MUST NOT invent a split.” The examination representation has no partition, so two nonzero fees withhold support while leaving utility intact.
+
+18. **Exact totals.** The deciding sentence is: “Totals that another party reads are decimal text, since a sum can exceed the range of a safe JSON integer.” Each row is bounded, and sums use exact integer arithmetic before decimal formatting.
+
+19. **Portable basis references.** The deciding sentence is: “Its portable reference is `sha256:` and the lowercase hexadecimal SHA-256 of the ASCII text `WWAP-SERVICE/0.1/basis`, one zero byte, and the canonical form of the array `[offer without sequence and expires, rail]`.” `wire.BasisReference` and `evidence.Bind` use that exact construction, including `null` for a free offer. Both published vectors pass.
+
+20. **Expired selection.** The deciding sentence is: “`EXPIRED` holds candidates whose evidence has run out.” The illustrative policy returns them separately instead of treating them as newcomers or current trials.
+
+21. **Strict nine-case comparison.** The deciding sentence is: “Only the fields listed under `required` are observations. Any other field, or a value of another JSON type than the expected one, MUST be refused as malformed.” Comparison now rejects extra fields, cross-type values, unsafe numbers, and empty text. A contradiction still takes precedence over missing fields.
+
+22. **Self-contained cases and adapter boundaries.** The deciding sentence is: “The examples in `vectors.json` are portable across languages.” The nine cases are embedded in the library and shared by both programs. The examination authentication rule comes from its interface: “For the suite this is `EXAM-ED25519/0.1`: Ed25519 over the signing input of the profile, the signature in lowercase hexadecimal.” That encoding remains in the adapter; the wire API treats signature text as opaque.
+
+## Local choices and limits
+
+These are implementation limits, not additional wire rules.
+
+- JSON nesting is limited to 64. Input files and network reads share a 4 MiB command budget. Saved journals are limited to 32 MiB by the command. A local discovery response copies at most 128 candidates before reporting truncation.
+- The local pin callback uses raw-base64url Ed25519 keys and signatures. It binds issuer, role, capability, audience, sequence range, time range, endpoint, and control. Other callers can supply a different `wire.Auth` implementation without changing record parsing.
+- The local illustrative policy is named `illustrative/1`. It uses descending useful counts capped at eight, then funding groups capped at three, service before settlement, followed by a stable record-reference order.
+- The higher-level history format requires a caller-supplied fee floor. The examination rows instead supply an already eligible net fee, so no additional floor is invented there.
+- The higher-level selection accepts at most one history and one free adapter. Paid adapter chains remain outside that selector. Direct adapter resolution supports the examination paid-join rules.
+- A preserving flag, independent source, complete history, explicit window, and source other than the subject are required by the higher-level history format before it calls work useful.
+- Reason strings such as `ENDPOINT_POLICY` and `UNRESOLVED_MAPPING` are local report labels. They are not wire messages.
+- The nine cases compare reported observations. They do not authenticate the people, systems, or authorities that supplied them.
+- Quote execution, settlement, remote recovery, delegation, live key status, Interest-Consult, and tamper-proof checkpoints need external contracts and remain unsupported.

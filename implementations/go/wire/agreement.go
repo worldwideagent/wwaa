@@ -121,7 +121,7 @@ func ReadCatalog(b []byte) (Catalog, error) {
 }
 
 // Extract reads a service catalog without treating a legacy manifest as damage.
-// PROFILE line 11: a catalog without service_catalog offers no evidence.
+// A catalog without service_catalog offers no evidence.
 // Other manifest members, including the Appendix A illustration, are not offer fields.
 // A JSON array is the scoped feed of the same records.
 func Extract(b []byte) (Manifest, error) {

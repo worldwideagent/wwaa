@@ -3,11 +3,17 @@ package conformance
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json/v2"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
-	"reflect"
 	"slices"
 )
+
+//go:embed vectors.json
+var vectors []byte
+
+// Published returns the embedded nine published cases.
+func Published() []byte { return slices.Clone(vectors) }
 
 type Predicate struct {
 	Field     string   `json:"field"`
@@ -30,10 +36,43 @@ type Comparison struct {
 	Contradictions []string `json:"contradictions"`
 }
 
-func Evaluate(c Case, facts wire.Object) Comparison {
+func kind(raw wire.Raw) byte {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return 0
+	}
+	switch c := raw[0]; {
+	case c == '"':
+		return '"'
+	case c == 't' || c == 'f':
+		return 'b'
+	case c >= '0' && c <= '9':
+		return 'n'
+	default:
+		return c
+	}
+}
+
+func compatible(observed, expected wire.Raw) bool {
+	a := kind(observed)
+	return a == kind(expected) && (a == '"' || a == 'b' || a == 'n')
+}
+
+// Evaluate applies the comparison rule. Malformed observations return an error;
+// absent and null observations remain inconclusive.
+func Evaluate(c Case, facts wire.Object) (Comparison, error) {
 	v := Comparison{Slug: c.Slug, Result: "INCONCLUSIVE"}
 	if len(c.Required) == 0 {
-		return v
+		return v, nil
+	}
+	required := map[string]bool{}
+	for _, p := range c.Required {
+		required[p.Field] = true
+	}
+	for name := range facts {
+		if !required[name] {
+			return Comparison{}, wire.Err("EXTRA_OBSERVATION")
+		}
 	}
 	for _, p := range c.Required {
 		x := bytes.TrimSpace(facts[p.Field])
@@ -41,12 +80,18 @@ func Evaluate(c Case, facts wire.Object) Comparison {
 			v.Missing = append(v.Missing, p.Field)
 			continue
 		}
-		var observed, expected any
-		if !wire.IDs(p.Authority, p.Field) || wire.Decode(x, &observed) != nil || wire.Decode(p.Expected, &expected) != nil {
-			v.Missing = append(v.Missing, p.Field)
-			continue
+		if !wire.IDs(p.Authority, p.Field) {
+			return Comparison{}, wire.Err("PREDICATE")
 		}
-		if !reflect.DeepEqual(observed, expected) {
+		observed, err := wire.Canonical(x)
+		if err != nil {
+			return Comparison{}, err
+		}
+		expected, err := wire.Canonical(p.Expected)
+		if err != nil || !compatible(observed, expected) || kind(observed) == '"' && len(x) == 2 {
+			return Comparison{}, wire.Err("OBSERVATION_TYPE")
+		}
+		if !bytes.Equal(observed, expected) {
 			v.Contradictions = append(v.Contradictions, p.Field)
 		}
 	}
@@ -55,8 +100,9 @@ func Evaluate(c Case, facts wire.Object) Comparison {
 	} else if len(v.Missing) == 0 {
 		v.Result = "MATCH"
 	}
-	return v
+	return v, nil
 }
+
 func Run(b []byte) ([]Comparison, error) {
 	var cases map[string]Case
 	if json.Unmarshal(b, &cases) != nil || len(cases) != 9 {
@@ -73,7 +119,10 @@ func Run(b []byte) ([]Comparison, error) {
 			if !ok {
 				return nil, wire.Err("EXAMPLE")
 			}
-			v := Evaluate(c, x)
+			v, err := Evaluate(c, x)
+			if err != nil {
+				return nil, err
+			}
 			v.Example = name
 			out = append(out, v)
 		}

@@ -1,6 +1,6 @@
 # Ambiguity register
 
-Independent reading of `specification/docs/proposals/service-discovery/` and the master-spec pages and neighbouring proposals it cites. The first draft of each entry was written before `go/` or `earlier-builder.log` was opened. Line numbers are the lines in this checkout.
+Independent reading of the service-discovery proposal and the master-spec pages and neighbouring proposals it cites. The first draft of each entry was written before the implementation was opened. Line numbers refer to the first version.
 
 The "Code:" paths in the entries below were guesses written before the code was opened. They are wrong as paths. The real files are `wire/json.go`, `wire/offer.go`, `wire/agreement.go`, `discovery/journal.go`, `discovery/match.go`, `evidence/history.go`, `conformance/examples.go` and `cmd/wwap-go`. The verified comparison is the next section. Where that section disagrees with an "Earlier builder" paragraph, the verified section wins.
 
@@ -68,6 +68,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "Canonicalize the unsigned JSON object with RFC 8785 (JCS). Reject duplicate member names. Do not use the example's key order as the canonical order."
 
+**Settled.** “The canonical form is RFC 8785 in UTF-8. Text that is not valid UTF-8, a duplicate member name at any depth and trailing data MUST be refused.”
+
 ## AMB-002
 
 **Sentence.** PROFILE.md:15. "A single advertisement has the body below plus exactly one `signature` string. Sign the ASCII profile followed by a zero byte and the canonical unsigned body."
@@ -83,6 +85,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same preimage. The test profile uses raw Ed25519 as standard base64. The interface does not require Ed25519. No disagreement on the preimage. Encoding remains outside the record, as the text says.
 
 **Ask.** "The signature string is a sibling of the body fields and is omitted from the signed bytes. The signed bytes are the UTF-8 value of `profile`, then the single octet 0x00, then the JCS encoding of the remaining object. The authentication profile defines the signature algorithm and the encoding of the signature string."
+
+**Settled.** “The signing input is the ASCII value of `profile`, one zero byte, and the canonical form of the record without `signature`.” The authentication profile owns signature encoding.
 
 ## AMB-003
 
@@ -100,6 +104,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "A verifier MUST ignore issuer, role, audience and endpoint claims in the record until an outside authentication profile, identified before this record is parsed, binds the signature to an issuer. If that issuer differs from the body's `issuer`, the record is not authenticated."
 
+**Settled.** “The agreed authentication profile lies outside the record and is chosen before the record is read.” It binds issuer, role, capability, audience, key status, and endpoint policy.
+
 ## AMB-004
 
 **Sentence.** PROFILE.md:55. "The pilot rejects extra fields, duplicate keys, floats, ambiguous identifiers, credentials in URLs, non-HTTPS locators and unknown critical versions."
@@ -115,6 +121,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same extra-field and userinfo rules. Query and fragment are left in place when they contain no userinfo. I would have preferred to withhold acceptance when a query is present, because "credentials in URLs" is not limited to userinfo. The earlier program accepts those URLs. That is a real disagreement.
 
 **Ask.** "Reject any `endpoint` whose URI has a userinfo component, a query, or a fragment. Require the scheme `https`. Reject any object member inside an offer, tombstone or rail that this profile does not name. The only non-critical profile value is `WWAP-SERVICE/0.1`; any other `profile` value is an unknown critical version."
+
+**Settled.** “A body, a withdrawal and a rail with a member that this profile does not name MUST be refused.” The endpoint rule also excludes userinfo, query, fragment, backslash, and percent before the path.
 
 ## AMB-005
 
@@ -132,6 +140,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "Every string value in an offer or tombstone is an identifier: 1 to 256 octets, each in the closed range U+0021 to U+007E. Integer fields are JSON numbers with no fraction and no exponent, in the closed range 0 to 9007199254740991. `sequence` is at least 1. `expires` may be 0."
 
+**Settled.** “Every number | An integer written with digits only, without sign, fraction, exponent or leading zero, from 0 to 9007199254740991.” The identifier range is U+0021 through U+007E.
+
 ## AMB-006
 
 **Sentence.** PROFILE.md:55. "Each offer carries at most 16 unique rail tuples and at most 32 distinct identifiers per operation or issuer list. Use the SDK validator for the trial subset."
@@ -147,6 +157,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same caps. The log agrees the SDK validator must not be guessed. No disagreement.
 
 **Ask.** "A rail tuple is the whole rail object. An offer has at most 16 rail elements and no two equal elements. Each `operations` list and each `allowed_issuers` list has at most 32 entries, all distinct. This paragraph is the whole pilot check; an unseen SDK does not add checks."
+
+**Settled.** “The five members `rail_id`, `asset_id`, `exponent`, `proof_policy` and `finality` identify a rail, and no two rails of one offer agree in all five.” The limits are 16 rails and 32 distinct list entries.
 
 ## AMB-007
 
@@ -164,6 +176,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "On a `service` or `adapter` offer, `rails` may be empty, which authorizes no fee. Each non-empty rail of those roles has a non-empty `operations` array that contains `status` and `reconcile`, and a non-empty `allowed_issuers` array. A `settlement` rail has the same two operation names, a non-empty `operations` array, and an empty `allowed_issuers` array."
 
+**Settled.** “For a service or adapter it names the operations that a settler has to support, and `allowed_issuers` names at least one accepted settler. For a settlement offer it names the supported operations, and `allowed_issuers` is empty.” Both mandatory operation tokens are named.
+
 ## AMB-008
 
 **Sentence.** PROFILE.md:47. "Use `service`, `adapter` or `settlement` and a nonexclusive capability identifier." PROFILE.md:49. "A service or adapter declares `observe` or `execute`. A settlement operator declares `settle`." PROFILE.md:49. "`MCP`, `A2A` and `HTTPS` are adapter choices over an authorized HTTPS endpoint in this pilot."
@@ -179,6 +193,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same closed lists. No disagreement.
 
 **Ask.** "The only `role` values are `service`, `adapter` and `settlement`. The only `transport` values are `MCP`, `A2A` and `HTTPS`. `service` and `adapter` use effect `observe` or `execute`. `settlement` uses effect `settle`. `endpoint` is always an absolute https URL."
+
+**Settled.** “The role is `service`, `adapter` or `settlement`.” The same field table closes the transport and effect values.
 
 ## AMB-009
 
@@ -196,6 +212,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "`sponsored` is required and is a JSON boolean. No other type, and no default, is accepted."
 
+**Settled.** “Every member shown in the example is required. There are no defaults. `null` is never allowed.”
+
 ## AMB-010
 
 **Sentence.** PROFILE.md:51. "Every paid inclusion or ranking influence needs separate NET-013–016 disclosure. An origin flag does not attest to relay neutrality."
@@ -211,6 +229,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** The boolean segregates the offer during selection. Missing NET-013 bid fields do not reject the signature. The earlier policy still returns sponsored offers in a sponsored category rather than withholding them. I would withhold ranking influence until the disclosure object exists, and only display them as incomplete. Disagreement on whether a bare flag is enough to enter a ranked category.
 
 **Ask.** "A `sponsored` boolean does not satisfy NET-013. Paid placement also requires a separate unsigned disclosure naming sponsor authority, campaign identifier, bid asset, exponent, amount and placement terms. Without it, a consumer may display the offer as sponsored and incomplete, and MUST NOT use the flag as a quality or rank input."
+
+**Settled.** “It MUST NOT count as a sign of quality.” The illustrative policy separately says “Keep sponsored offers in a separate labelled list.”
 
 ## AMB-011
 
@@ -228,6 +248,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "The next authenticated sequence for the same issuer, role, capability and audience is any integer greater than the latest authenticated sequence, including after a key change for that issuer. An offer is fresh only when the caller's current Unix second is strictly less than `expires`. This profile defines no skew and no status-authority field."
 
+**Settled.** “The next record for the same (issuer, role, capability, audience) has any higher number.” Expiry is exclusive, and the profile grants no default tolerance.
+
 ## AMB-012
 
 **Sentence.** PROFILE.md:59. "The signed tombstone body contains only profile, issuer, role, capability, audience, a higher sequence and `withdrawn: true`."
@@ -243,6 +265,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same. A first tombstone is stored and yields no candidate. No disagreement.
 
 **Ask.** "A tombstone's signed body has exactly these members: `profile`, `issuer`, `role`, `capability`, `audience`, `sequence`, `withdrawn`. `withdrawn` is the JSON boolean true. The signature is a sibling and is not part of the body. A tombstone does not expire. It is valid state even when no earlier offer was seen, and it selects no candidate."
+
+**Settled.** “It is valid state even when the consumer never saw an earlier offer.” The withdrawal body is closed and has no expiry.
 
 ## AMB-013
 
@@ -260,6 +284,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "Two authenticated bodies with the same issuer, role, capability, audience and sequence, and different JCS encodings, are both unusable until a later authenticated sequence exists. Different signatures on one JCS body are one record. A signature that does not verify does not change stored state. A signature that verifies, with a readable sequence key and any profile other than `WWAP-SERVICE/0.1` or any body this profile refuses, becomes the latest sequence, selects nothing, and does not restore an older sequence."
 
+**Settled.** “A record that arrives is handled in this order.” The five steps now settle conflicts, duplicate bodies, unusable higher records, and later profile versions.
+
 ## AMB-014
 
 **Sentence.** PROFILE.md:59. "Never evict a controlling tombstone merely to free cache space."
@@ -275,6 +301,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** No eviction. No disagreement.
 
 **Ask.** "A consumer MUST retain, across restart, the latest authenticated record of each key and every quarantined body. It MUST NOT delete those records to reclaim space. Older selectable offers may be discarded only after a later authenticated sequence is retained."
+
+**Settled.** “Keep the latest sequence, its record and any conflict through a restart. Never evict them to free space.”
 
 ## AMB-015
 
@@ -292,6 +320,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "`GET /wwap/manifest` returns one JSON object, media type `application/json`. Signed records are the value of `service_catalog`. Other manifest members are not offer fields. If `service_catalog` is absent, the document is valid and supplies no WWAP-SERVICE/0.1 evidence. A feed is a JSON array of the same signed records."
 
+**Settled.** “A manifest without `service_catalog` is valid and offers no evidence under this profile.” Other manifest members are ignored, and a feed is an array.
+
 ## AMB-016
 
 **Sentence.** PROFILE.md:11. "When available, use the existing `/.well-known/wwap.json` alias or a bounded Interest-Consult to locate it."
@@ -307,6 +337,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** The consumer fetches exact URLs and does not follow redirects. The publisher serves both paths. Interest-Consult is not implemented. No disagreement. I would not have served the well-known path unless the operator asked for it; serving both is a mild extra. It matches the two names the text gives, so I accept it.
 
 **Ask.** "A consumer fetches only manifest URLs supplied by its operator and MUST NOT follow redirects or advertised endpoints. Interest-Consult is not a way to discover those URLs in this profile. A publisher that speaks this profile serves the manifest at `GET /wwap/manifest`."
+
+**Settled.** “A consumer contacts only origins that its operator approved. It MUST NOT follow a redirect to another origin, and it MUST NOT contact an endpoint or a locator learned from a record as part of matching.”
 
 ## AMB-017
 
@@ -324,6 +356,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "Forwarding copies the received signed bytes unchanged. A directory signature does not authenticate the origin. This profile defines no delegation document."
 
+**Settled.** “A record is intact when its canonical form and its signature are unchanged.” The profile defines no delegation document.
+
 ## AMB-018
 
 **Sentence.** PROFILE.md:63. "Derive a need from the local contract. Bind the role, exact capability, scope, audience, effect, authority, terms, required evidence, operations, acceptable settlement domains and exposure. Validate before any private lookup."
@@ -339,6 +373,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Requires role, capability and audience. `scope`, when set, is compared to a scope string the caller attaches; offers do not carry scope, so a set scope yields no match. That is stricter than "unresolved" and can look like a clean no-match. I would return unresolved. Disagreement.
 
 **Ask.** "A need names `role`, `capability` and `audience`, each an identifier. Lookup does not start without them. `scope` is not an offer field. If a need sets `scope` and this profile has no scope binding, the result is unresolved, not a non-match."
+
+**Settled.** “A need names a role, an exact capability and an audience.” An uncheckable requirement makes the result unresolved and is not dropped.
 
 ## AMB-019
 
@@ -356,6 +392,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "A paid join succeeds only when the need lists the caller's accepted settlement issuers, the intersection of that list with the service rail's `allowed_issuers` is non-empty, the settler is in that intersection, and one rail matches on `rail_id`, `asset_id`, `exponent`, `proof_policy` and `finality`, with the settler's operations a superset of the service's. If the caller lists no issuers, the paid result is unresolved."
 
+**Settled.** “The settlement issuer is in the `allowed_issuers` of the service rail. If the need names acceptable settlement operators, it is among them too.” No settler list means no caller restriction.
+
 ## AMB-020
 
 **Sentence.** PROFILE.md:65. "For a free path check that the caller does not require a paid facility." PROFILE.md:52. "An empty list on a service means no fee for this offering. It cannot authorize a later charge."
@@ -371,6 +409,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** An empty rail list matches a need that does not require payment, including a need that omits the flag. I treat omission as unresolved. Disagreement.
 
 **Ask.** "An empty `rails` array authorizes no fee, now or later. It satisfies a need only when that need sets `requires_paid` to false. If the need omits the flag, a free offer is unresolved, not a match."
+
+**Settled.** “It satisfies a need that asks for a free service or says nothing about payment.” Asset, rail, operation, settler, and paid requirements exclude it.
 
 ## AMB-021
 
@@ -388,6 +428,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "An adapter matches only a need whose role is `adapter`. Capability, audience and endpoint equality do not establish compatible meaning. Evidence bound to a service offer MUST NOT be read as evidence about an adapter."
 
+**Settled.** “Match adapters separately, with the role `adapter`.” Input, output, principal, rights, source, and target are bound in the terms document.
+
 ## AMB-022
 
 **Sentence.** PROFILE.md:67. "Return eligible alternatives, sponsorship labels, local reasons, query and policy references, coverage, age and truncation. A remote response MUST follow NET-013–016. A local shortlist need not be published. Distinguish an unsearched or stale source from no compatible candidates in the searched set."
@@ -403,6 +445,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same distinction. Budgets apply only when set. No disagreement on this sentence.
 
 **Ask.** "A discovery result names each source as `unsearched`, `stale`, `unreachable` or `searched`. An empty candidate list from a searched source is a different result from an unsearched source. This profile sets no numeric default for contact, byte, hop, fee or disclosure budgets."
+
+**Settled.** “Name each source as `searched`, `stale`, `unreachable`, `incomplete` or `unsearched`.” The text also distinguishes an empty searched source from an unsearched one.
 
 ## AMB-023
 
@@ -420,6 +464,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "This profile's offer is not a quote. Commitment requires a separate quote naming price, asset, exponent, beneficiary, refund capability and deadlines, bound to the exact offer bytes. Until that quote is present, negotiation returns unresolved and creates no reservation and no payment command."
 
+**Settled.** “An offer is no quote. A commitment needs a quote with price, asset, exponent, beneficiary, refund capability and deadlines, bound to the exact records.”
+
 ## AMB-024
 
 **Sentence.** PROFILE.md:87. "The SDK first excludes observed adverse candidates and requires current independent utility on each selected role for its OBSERVED list. Unfamiliar or incomplete candidates require explicit TRIAL inclusion. Expired findings appear separately. Label and segregate sponsored offers. Within a category order by useful units capped at eight, then distinct qualified KNC funding groups capped at three, then the same comparison for the settlement role, then deterministic record references."
@@ -435,6 +481,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Higher counts first, caps via `min`, sponsored segregated into their own category, tie-break on issuer then sequence then canonical key. TRIAL requires an explicit caller flag. I would use full JCS evidence-key bytes as the only tie-break, not issuer and sequence (sequence is outside the evidence binding). Disagreement on the tie-break. Category order otherwise matches.
 
 **Ask.** "The illustrative policy orders OBSERVED, then TRIAL, then EXPIRED, and keeps sponsored offers in a separate labelled list. Inside a list, sort by descending min(useful units, 8), then descending min(distinct qualified KNC funding groups, 3), then the same two keys for the joined settlement role, then ascending JCS bytes of the evidence key. These caps are local examples."
+
+**Settled.** “Within a list, order by descending useful units, capped at eight, then descending distinct qualified KNC funding groups, capped at three, then the same two for the settlement role, then any stable order.”
 
 ## AMB-025
 
@@ -452,6 +500,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "The evidence subject is the JCS encoding of the unsigned offer after removing `sequence` and `expires`, plus the JCS encoding of the one selected rail object, including every rail field. A change to any remaining field, including `transport`, `issuer`, `capability` or `sponsored`, is a new subject. The release string is not continuity evidence."
 
+**Settled.** “The evidentiary basis is the unsigned offer without `sequence` and `expires`, together with the five identifying members of the selected rail, or `null` for a free offer.” The next sentence defines the exact hash domain.
+
 ## AMB-026
 
 **Sentence.** PROFILE.md:48. "Resolve immutable versioned references before acceptance. Bind actual release digest, permitted use, licenses, duties, data boundary, delivery test, negative evidence, fees, limits, recovery, dispute, correction and exit. An opaque label needs a separately verified mapping."
@@ -467,6 +517,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same split between discover and negotiate. No disagreement.
 
 **Ask.** "A `release`, `terms` or `proof` string is an opaque label. Discovery MAY compare the strings. Acceptance MUST also cite a mapping, obtained outside the offer, from that label to a digest and to the duties in this sentence. Without the mapping, acceptance is unresolved."
+
+**Settled.** “Without such a mapping acceptance stays unresolved. A label that already is a digest, written `sha256:` and 64 lowercase hexadecimal digits, needs no separate mapping.”
 
 ## AMB-027
 
@@ -484,6 +536,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "An economic unit key is the tuple (series, source authority, original operation, delivered unit). If any component is missing, do not allocate a new unit; hold the amount. A full refund of a fee sets that fee's paid support to zero and does not erase independent utility. A finding that the work never occurred removes utility and paid support. A dispute or any other ambiguous reversal holds paid support and leaves already admitted utility in place."
 
+**Settled.** “The economic unit is (series, source authority, original operation, delivered unit).” The same paragraph defines correction damage, and the history table preserves utility when only payment is disputed.
+
 ## AMB-028
 
 **Sentence.** PROFILE.md:91. "The SDK models one paid fee per economic unit and one subject per role. It conservatively withholds ambiguous multi-fee credit."
@@ -499,6 +553,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same withhold. The 95/5 case is accepted when the parts sum to the fee. No disagreement.
 
 **Ask.** "A consumer that does not implement full VOUCH allocation MUST withhold independent paid-support credit when one economic unit has more than one fee and no explicit partition that sums to the fee. It MUST NOT invent a 70/28/2 split."
+
+**Settled.** “If a unit has more than one fee and no explicit partition that sums to the total, a reader MUST withhold independent paid support for it and MUST NOT invent a split.”
 
 ## AMB-029
 
@@ -516,6 +572,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "evaluate(slug, facts) uses only the `required` fields of that slug. A missing key or a JSON null is unavailable. If any required field is unavailable, the result is inconclusive, including when another required field differs. Otherwise, if every required field is equal to its expected value, the result is match. Otherwise the result is contradiction. Extra fields and the `authority` metadata are not inputs. JSON numbers compare equal only when both are integer tokens with the same mathematical value."
 
+**Settled.** “One established field that differs from the expected value gives `CONTRADICTION`, also when others are missing.” Extra fields, cross-type values, unsafe numbers, and empty text are malformed.
+
 ## AMB-030
 
 **Sentence.** README.md:21. "A match MUST satisfy every required predicate at once. [...] Return a scoped failure or uncertainty when compatibility cannot be established."
@@ -531,6 +589,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same split. No disagreement.
 
 **Ask.** "When a required predicate is false on established facts, discovery returns a refusal and a reason. When a required predicate cannot be established, discovery returns `unresolved` and the missing predicate. Neither result is a match. Reason strings are local and are not profile identifiers."
+
+**Settled.** The profile now defines `MALFORMED`, `UNSUPPORTED`, `UNAUTHENTIC`, `STALE`, `WITHDRAWN`, `EXPIRED`, `CONFLICT`, `INCOMPATIBLE`, and `INCOMPLETE` in “Classes of refusal”.
 
 ## AMB-031
 
@@ -548,6 +608,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "Commitment requires one object that names the exact offer bytes, terms mapping, outcome predicate, economic unit, maximum exposure, evidence custodian, correction route and fallback. It also requires a Temporal Standing outcome of PRESERVED for that consequence. This profile does not define a replacement or closure protocol; a missing closure rule leaves the operation unresolved."
 
+**Settled.** “Until then the negotiation is unresolved, reserves nothing and commands nothing.” The corrected README also says a match grants no permission to execute, spend, or disclose.
+
 ## AMB-032
 
 **Sentence.** README.md:39. "The relying observer MUST bind each finding to the subject, role, capability, release, domain, policy, cohort, evidence window and intended use. [...] A refusal for the wrong reason, blanket denial, absence of complaints or a self-issued success receipt cannot establish that finding."
@@ -563,6 +625,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same withhold when the window, independence, or maturity is missing. No disagreement.
 
 **Ask.** "A finding has no current utility unless the observer records subject, role, capability, release, domain, policy, cohort, evidence window and intended use, the window contains the observation instant, and the source is not the subject. A missing complaint list is not a favorable finding. KNC support also requires a recorded finality instant and a recorded maturity instant that is not after the observation instant. This profile sets no default maturity delay."
+
+**Settled.** “It has no current utility without them, outside its window, or when its only source is its subject.” Paid support needs finality and maturity, and “This profile sets no default for the maturity delay.”
 
 ## AMB-033
 
@@ -580,6 +644,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "If the observer has not published a fee floor, no amount enters the fee-bearing KNC cohort. Principal, transit, and amounts on other rails are not that cohort. They may still be evidence of utility under the observer's other-rail rule."
 
+**Still open.** The profile still gives no fee-floor value or observation field. Local history keeps a caller-supplied floor; examination rows supply an already eligible net fee.
+
 ## AMB-034
 
 **Sentence.** README.md:15. "A translator advertising compatibility on its own authority may advertise only its own service. Listing another party's endpoint cannot enroll, impersonate, obligate or claim endorsement from that party. Record delegation separately."
@@ -595,6 +661,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same. The example issuer is not a host. No disagreement.
 
 **Ask.** "An offer authorizes only the issuer named in its signed body. It does not enroll or endorse the host of `endpoint`. This profile has no endorsement field. A missing delegation record is not delegation."
+
+**Settled.** “An offer binds only the issuer named in it. It neither enrolls the operator of `endpoint` nor claims their endorsement.”
 
 ## AMB-035
 
@@ -612,6 +680,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "A selection result MUST NOT collapse unknown history, adverse history, sponsorship, affiliation, empirical utility and unresolved evidence into one number. Absent affiliation is `unknown`, not unaffiliated and not failed."
 
+**Settled.** “A result MUST NOT merge unknown history, adverse history, sponsorship, affiliation, observed utility and unresolved evidence into one number. Affiliation that was not stated is unknown.”
+
 ## AMB-036
 
 **Sentence.** README.md:33. "The utilization owner MUST record actual use under the preaccepted rule. Preserve separately the originator of the idea, the operator doing the work, the exact translator or verifier release actually used, and each settlement or distribution service. [...] Never infer a beneficiary from a citation, dependency declaration, publisher name, discovery position or a successful downstream result alone."
@@ -627,6 +697,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Same. No default beneficiary. No disagreement.
 
 **Ask.** "A contributor share exists only when an accepted grant names that contributor and a funded integer amount for this unit. The idea originator, the operator, the translator release and the settlement service are four separate records. None of them is inferred from a citation, a dependency, a publisher name, a discovery position or a downstream success."
+
+**Settled.** “Four records stay separate: who had the idea, who did the work, which translator or verifier release was used, and which settlement service.”
 
 ## AMB-037
 
@@ -644,6 +716,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "WWAP-SERVICE/0.1 speaks signed offers, tombstones and `GET /wwap/manifest`. It does not speak quote, consult, route-interest, capture, reserve or refund. Those remain the existing contracts of their owners."
 
+**Settled.** “This profile speaks signed offers, signed withdrawals and `GET /wwap/manifest`. It has no message for a quote, a consultation, a reservation, a capture or a refund.”
+
 ## AMB-038
 
 **Sentence.** README.md:47–49. "On a dispute, expiry, refund, reassignment or withdrawal, affected observers MUST recompute future use of the evidence. Preserve the prior basis and original liabilities under lawful retention. [...] A changed release or controller needs demonstrated continuity for any carryover. [...] A correction to reputation alone neither seizes collateral nor extinguishes an earned payable."
@@ -660,6 +734,8 @@ Checked against the source after the register was saved.
 
 **Ask.** "After a dispute, expiry, refund, reassignment or withdrawal, recompute future eligibility from the appended record. Do not delete or rewrite the prior basis or an earned payable. A release or controller change carries no evidence forward unless a separate continuity record, whose fields this profile would still have to define, is present. This profile defines no such record."
 
+**Settled.** “This profile defines no record that shows continuity, so nothing carries over.” Renewal alone cannot extend evidence validity.
+
 ## AMB-039
 
 **Sentence.** CONFORMANCE.md:33–49. The reproduction section sends the reader to `python -B composition/test_service_discovery.py` and to `python -m wwaa_core...`.
@@ -675,6 +751,8 @@ Checked against the source after the register was saved.
 **Earlier builder.** Did not read or port the Python. The log says the same. No disagreement.
 
 **Ask.** "The nine `vectors.json` examples are the conformance fixture for this profile. A Python path in this section is not an additional requirement."
+
+**Settled.** “The examples in `vectors.json` are portable across languages.” The comparison rule now defines malformed inputs, missing facts, contradiction precedence, and match results.
 
 ## Differences that survived inspection
 

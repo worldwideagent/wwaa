@@ -15,7 +15,7 @@ import (
 )
 
 func TestConformanceOutput(t *testing.T) {
-	v, e := run([]string{"conformance", "run", "../../../specification/docs/proposals/service-discovery/vectors.json"})
+	v, e := run([]string{"conformance", "run"})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -56,6 +56,9 @@ func TestDiscoverNamedFile(t *testing.T) {
 	if e != nil {
 		t.Fatal(e, v)
 	}
+	if got := v.(response).Coverage; len(got) != 1 || got[0].Status != "searched" {
+		t.Fatal(got)
+	}
 	again, e := run([]string{"discover", "../../examples/request.json", state})
 	if e != nil {
 		t.Fatal(e, again)
@@ -64,6 +67,9 @@ func TestDiscoverNamedFile(t *testing.T) {
 	partial, e := run([]string{"discover", "--init", "../../examples/request.json", state + ".2", missing})
 	if e == nil || e.Error() != "UNRESOLVED" {
 		t.Fatal(e, partial)
+	}
+	if got := partial.(response).Coverage; len(got) != 1 || got[0].Status != "unreachable" {
+		t.Fatal(got)
 	}
 	if _, e = os.Stat(state); e != nil {
 		t.Fatal(e)

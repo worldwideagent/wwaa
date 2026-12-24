@@ -5,7 +5,6 @@ package evidence
 import (
 	"bytes"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
-	"slices"
 )
 
 type Scope struct {
@@ -33,33 +32,23 @@ type Subject struct {
 	Role    string `json:"role"`
 }
 
-// Bind excludes only the renewal fields. A zero tuple denotes a free offer.
+// Bind uses the portable basis reference. A zero tuple denotes a free offer.
 func Bind(o wire.Offer, t wire.Tuple, control string) (Subject, error) {
-	if o.Validate() != nil || !wire.IDs(control) {
+	if !wire.IDs(control) {
 		return Subject{}, wire.Err("BASIS")
 	}
-	if len(o.Rails) == 0 && t != (wire.Tuple{}) || len(o.Rails) > 0 && !slices.ContainsFunc(o.Rails, func(r wire.Rail) bool { return r.Tuple == t }) {
+	if len(o.Rails) == 0 && t != (wire.Tuple{}) {
 		return Subject{}, wire.Err("BASIS_RAIL")
 	}
-	b, e := wire.Canon(o)
-	if e != nil {
-		return Subject{}, e
-	}
-	var m wire.Object
-	if e = wire.Decode(b, &m); e != nil {
-		return Subject{}, e
-	}
-	delete(m, "sequence")
-	delete(m, "expires")
-	var selected any = "free"
+	var selected *wire.Tuple
 	if len(o.Rails) > 0 {
-		selected = t
+		selected = &t
 	}
-	b, e = wire.Canon([]any{m, selected})
-	if e != nil {
-		return Subject{}, e
+	basis, err := wire.BasisReference(o, selected)
+	if err != nil {
+		return Subject{}, err
 	}
-	return Subject{wire.Ref(b), control, o.Role}, nil
+	return Subject{basis, control, o.Role}, nil
 }
 
 type Work struct {

@@ -66,11 +66,10 @@ func run(a []string) (any, error) {
 		return discover(a[1:])
 	}
 	if len(a) >= 2 && len(a) <= 3 && a[0] == "conformance" && a[1] == "run" {
-		path := "../specification/docs/proposals/service-discovery/vectors.json"
-		if len(a) == 3 {
-			path = a[2]
+		if len(a) == 2 {
+			return conformance.Run(conformance.Published())
 		}
-		b, e := file(path, budget)
+		b, e := file(a[2], budget)
 		if e != nil {
 			return nil, e
 		}
@@ -194,21 +193,29 @@ func discover(args []string) (any, error) {
 	left := budget
 	partial := false
 	for _, source := range args[2:] {
-		c := coverage{Source: source, Status: "READ"}
+		c := coverage{Source: source, Status: "unsearched"}
+		if left == 0 {
+			out.Coverage = append(out.Coverage, c)
+			out.Truncated = true
+			partial = true
+			continue
+		}
 		b, e := fetch(source, left)
 		if e != nil {
-			c.Status = e.Error()
+			c.Status = "unreachable"
 			partial = true
-			if c.Status == "BYTE_LIMIT" || c.Status == "READ" {
+			if e.Error() == "BYTE_LIMIT" || e.Error() == "READ" {
+				c.Status = "incomplete"
 				left = 0
 				out.Truncated = true
 			}
 		} else {
+			c.Status = "searched"
 			c.Bytes = len(b)
 			left -= len(b)
 			m, e := wire.Extract(b)
 			if e != nil {
-				c.Status = e.Error()
+				c.Status = "incomplete"
 				partial = true
 			}
 			for _, r := range m.Catalog {
@@ -224,7 +231,6 @@ func discover(args []string) (any, error) {
 		if left == 0 {
 			out.Truncated = true
 			partial = true
-			break
 		}
 	}
 	if e := save(path, j, init); e != nil {
