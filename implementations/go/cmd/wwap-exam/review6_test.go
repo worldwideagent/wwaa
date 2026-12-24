@@ -180,8 +180,8 @@ func TestDirectoryTrustStepAndQueryOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("directory.export with trust step failed: %v", err)
 	}
-	if recs := valExp.(map[string]any)["records"].([]string); len(recs) != 2 {
-		t.Fatalf("directory.export dropped kept retired signature: got %d records, want 2", len(recs))
+	if st := valExp.(examState); len(st.Records) != 2 || st.Refused || len(st.Dropped) != 0 || len(st.Floors) != 0 || st.Unreadable {
+		t.Fatalf("directory.export dropped kept retired signature or set unexpected flags: %#v", st)
 	}
 	inExpBefore, _ := json.Marshal(map[string]any{
 		"now":   1999999000,
@@ -196,7 +196,7 @@ func TestDirectoryTrustStepAndQueryOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("directory.export with trust step before ingest failed: %v", err)
 	}
-	if recs := valExpBefore.(map[string]any)["records"].([]string); len(recs) != 1 || recs[0] != string(r1Sig2) {
+	if recs := valExpBefore.(examState).Records; len(recs) != 1 || recs[0] != string(r1Sig2) {
 		t.Fatalf("directory.export did not apply trust step before ingest: got %d records", len(recs))
 	}
 
@@ -463,8 +463,8 @@ func TestDirectoryRestartAndExportKeepUnacceptedSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("directory.export all retired failed: %v", err)
 	}
-	if recs := valExpSingle.(map[string]any)["records"].([]string); len(recs) != 2 {
-		t.Fatalf("directory.export all retired: got %d records, want 2", len(recs))
+	if st := valExpSingle.(examState); len(st.Records) != 2 || st.Refused || len(st.Dropped) != 0 || len(st.Floors) != 0 || st.Unreadable {
+		t.Fatalf("directory.export all retired: got %#v, want 2 records and refused=false", st)
 	}
 
 	inExpConf, _ := json.Marshal(map[string]any{
@@ -482,8 +482,8 @@ func TestDirectoryRestartAndExportKeepUnacceptedSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("directory.export retired conflict failed: %v", err)
 	}
-	if recs := valExpConf.(map[string]any)["records"].([]string); len(recs) != 4 {
-		t.Fatalf("directory.export retired conflict: got %d records, want 4", len(recs))
+	if st := valExpConf.(examState); len(st.Records) != 4 || st.Refused || len(st.Dropped) != 0 || len(st.Floors) != 0 || st.Unreadable {
+		t.Fatalf("directory.export retired conflict: got %#v, want 4 records and refused=false", st)
 	}
 }
 

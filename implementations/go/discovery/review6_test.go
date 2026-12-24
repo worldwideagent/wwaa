@@ -372,7 +372,7 @@ func TestHandoverHeldUnacceptedRecordAndFloor(t *testing.T) {
 				t.Fatalf("stale seq 4 was not rejected: %v", err)
 			}
 			// SourcesRead clears incompleteness, while seq 4 is STILL stale.
-			j.SourcesRead()
+			j.SourcesRead(func() bool { return true })
 			got, err = ResolveJournal(j, 3, q, k2Ring)
 			if err != nil || !got.Complete || len(got.Candidates) != 0 {
 				t.Fatalf("SourcesRead did not clear unaccepted hold: %#v %v", got, err)
@@ -432,7 +432,7 @@ func TestHandoverHeldUnacceptedRecordAndFloor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jFloor.SourcesRead()
+	jFloor.SourcesRead(func() bool { return true })
 	o4 := o5
 	o4.Sequence = 4
 	if err := jFloor.Add(k2Ring, "origin", 3, mustReviewSign(t, o4, s2)); err == nil || err.Error() != "STALE_SEQUENCE" {
@@ -447,7 +447,7 @@ func TestHandoverHeldUnacceptedRecordAndFloor(t *testing.T) {
 	o6.Sequence = 6
 	jSup, err := ImportState(PortableState{
 		Records:   []string{string(mustReviewSign(t, o6, s2))},
-		Statement: Statement{DroppedSignature: true, Dropped: []KeySequence{{Key: o5.Key, Sequence: 5}}},
+		Statement: Statement{Dropped: []KeySequence{{Key: o5.Key, Sequence: 5}}},
 	}, k2Ring, 2)
 	if err != nil {
 		t.Fatal(err)
@@ -748,8 +748,8 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 			t.Fatal(err)
 		}
 		exp := j.Export(none)
-		if len(exp.Records) != 3 || !exp.Statement.RefusedKey {
-			t.Fatalf("export with all retired signatures: got %d records, stmt=%#v", len(exp.Records), exp.Statement)
+		if len(exp.Records) != 3 || exp.Statement.RefusedKey {
+			t.Fatalf("export with all retired signatures: got %d records, stmt=%#v (must not set refused_key)", len(exp.Records), exp.Statement)
 		}
 
 		for name, build := range map[string]func() *Journal{
@@ -923,7 +923,7 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if got := len(imp10None.Portable(none)); got != 8 {
 			t.Fatalf("import of 10 unaccepted signatures kept %d, want 8", got)
 		}
-		if !imp10None.Statement().DroppedSignature {
+		if len(imp10None.Statement().Dropped) != 1 {
 			t.Fatal("import of 10 unaccepted signatures did not record drop")
 		}
 		if got, err := ResolveJournal(imp10None, 10, q, keyRing{publicKey(seeds[7])}); err != nil || !got.Complete || len(got.Candidates) != 1 {
@@ -943,7 +943,7 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if got := len(impMixed.Portable(none)); got != 8 {
 			t.Fatalf("mixed import of 10 signatures kept %d, want 8", got)
 		}
-		if !impMixed.Statement().DroppedSignature {
+		if len(impMixed.Statement().Dropped) != 1 {
 			t.Fatal("mixed import of 10 signatures did not record drop")
 		}
 		// All 3 accepted signatures must be kept (prioritized over unaccepted).
@@ -976,7 +976,7 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if got := len(impConf.Portable(none)); got != 16 {
 			t.Fatalf("conflict import of 9+9 signatures kept %d, want 16", got)
 		}
-		if !impConf.heads[o.Key].conflict || !impConf.Statement().DroppedSignature {
+		if !impConf.heads[o.Key].conflict || len(impConf.Statement().Dropped) != 1 {
 			t.Fatalf("conflict import lost conflict or dropped state: %#v", impConf.Statement())
 		}
 	})
@@ -1119,7 +1119,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Helper()
 			j, err := ImportState(PortableState{
 				Records:   []string{string(rOther)},
-				Statement: Statement{DroppedSignature: true, Dropped: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
+				Statement: Statement{Dropped: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
 			}, k2Ring, 2)
 			if err != nil {
 				t.Fatal(err)
@@ -1132,7 +1132,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			assertFloorGap(t, "initial", j)
 
 			// SourcesRead does not end a floor whose record is missing.
-			j.SourcesRead()
+			j.SourcesRead(func() bool { return true })
 			assertFloorGap(t, "after SourcesRead", j)
 
 			// Export and ImportState preserve the floor gap across SourcesRead.
@@ -1142,7 +1142,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertFloorGap(t, "after export+import", imp)
-			imp.SourcesRead()
+			imp.SourcesRead(func() bool { return true })
 			assertFloorGap(t, "after export+import+SourcesRead", imp)
 
 			// Save and Restore (restart) preserve the floor gap across SourcesRead.
@@ -1155,7 +1155,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertFloorGap(t, "after restart", restored)
-			restored.SourcesRead()
+			restored.SourcesRead(func() bool { return true })
 			assertFloorGap(t, "after restart+SourcesRead", restored)
 
 			// Lower sequence is stale and does not end the gap.
@@ -1187,7 +1187,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Run(name+"/"+endCase.label, func(t *testing.T) {
 				j := build(t)
 				if endCase.readFirst {
-					j.SourcesRead()
+					j.SourcesRead(func() bool { return true })
 				}
 				if err := j.Add(k2Ring, "origin", 4, endCase.rec); err != nil {
 					t.Fatalf("Add failed: %v", err)
@@ -1203,7 +1203,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 				if len(exp.Statement.Floors) != 0 {
 					t.Fatalf("after %s: Export().Statement.Floors=%#v, want empty", endCase.label, exp.Statement.Floors)
 				}
-				if (endCase.readFirst || name != "statement_dropped_missing_record" || endCase.wantSeq > 5) && exp.Statement.Incomplete() {
+				if exp.Statement.Incomplete() {
 					t.Fatalf("after %s: Export().Statement=%#v, want complete", endCase.label, exp.Statement)
 				}
 				saved, err := j.Save()
@@ -1223,23 +1223,19 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 	}
 
 	t.Run("sources_read_ends_refused_dropped_held_and_unaccepted_held_but_keeps_floor_gap", func(t *testing.T) {
-		oRefused := sample()
-		oRefused.Capability = "cap-refused"
 		oDropHeld := sample()
 		oDropHeld.Capability = "cap-drop-held"
 		oUnaccHeld := sample()
 		oUnaccHeld.Capability = "cap-unacc-held"
 
-		qRefused := rawQuery(t, map[string]any{"role": "service", "capability": "cap-refused", "audience": "a"})
 		qDropHeld := rawQuery(t, map[string]any{"role": "service", "capability": "cap-drop-held", "audience": "a"})
 		qUnaccHeld := rawQuery(t, map[string]any{"role": "service", "capability": "cap-unacc-held", "audience": "a"})
 
 		// Build predecessor with:
 		// 1) dropped signature over held record oDropHeld (9 distinct keys)
 		// 2) held record oUnaccHeld signed by retired s1
-		// 3) named refused key oRefused.Key
-		// 4) missing-record floor for oFloor.Key at seq 5
-		// 5) active record oOther signed by s2
+		// 3) missing-record floor for oFloor.Key at seq 5
+		// 4) active record oOther signed by s2
 		var pred Journal
 		dropRing := keyRing{}
 		for i := range 9 {
@@ -1256,9 +1252,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		pred.NotePredecessor(Statement{
-			RefusedKey:  true,
-			RefusedKeys: []wire.Key{oRefused.Key},
-			Floors:      []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+			Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}},
 		})
 
 		// Hand over to successor where only s2 is accepted (dropRing and s1 are retired).
@@ -1268,9 +1262,8 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Before SourcesRead: all four gaps are incomplete; unrelated oOther is complete.
+		// Before SourcesRead: all three key-scoped gaps are incomplete; unrelated oOther is complete.
 		for label, q := range map[string][]byte{
-			"refused":       qRefused,
 			"dropped_held":  qDropHeld,
 			"unacc_held":    qUnaccHeld,
 			"missing_floor": qFloor,
@@ -1284,10 +1277,9 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatalf("before SourcesRead unrelated: got %#v err=%v, want complete", got, err)
 		}
 
-		// After SourcesRead: refused, dropped-over-held, and unaccepted-held end; missing-record floor stays a gap.
-		succ.SourcesRead()
+		// After SourcesRead: dropped-over-held and unaccepted-held end; missing-record floor stays a gap.
+		succ.SourcesRead(func() bool { return true })
 		for label, q := range map[string][]byte{
-			"refused":      qRefused,
 			"dropped_held": qDropHeld,
 			"unacc_held":   qUnaccHeld,
 			"unrelated":    qOther,
@@ -1301,7 +1293,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatalf("after SourcesRead missing_floor: got %#v err=%v, want incomplete", got, err)
 		}
 
-		// Also verify unscoped RefusedKey ends on SourcesRead while missing-record floor stays incomplete.
+		// Also verify RefusedKey (reaches all answers) ends on SourcesRead while missing-record floor stays incomplete.
 		jUnscoped, err := ImportState(PortableState{
 			Records:   []string{string(rOther)},
 			Statement: Statement{RefusedKey: true, Floors: []KeySequence{{Key: oFloor.Key, Sequence: 5}}},
@@ -1310,14 +1302,14 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got, err := ResolveJournal(jUnscoped, 2, qOther, k2Ring); err != nil || got.Complete {
-			t.Fatalf("unscoped RefusedKey before SourcesRead: got %#v err=%v, want incomplete", got, err)
+			t.Fatalf("RefusedKey before SourcesRead: got %#v err=%v, want incomplete", got, err)
 		}
-		jUnscoped.SourcesRead()
+		jUnscoped.SourcesRead(func() bool { return true })
 		if got, err := ResolveJournal(jUnscoped, 3, qOther, k2Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("unscoped RefusedKey after SourcesRead: got %#v err=%v, want complete", got, err)
+			t.Fatalf("RefusedKey after SourcesRead: got %#v err=%v, want complete", got, err)
 		}
 		if got, err := ResolveJournal(jUnscoped, 3, qFloor, k2Ring); err != nil || got.Complete || len(got.Candidates) != 0 {
-			t.Fatalf("floor after unscoped RefusedKey+SourcesRead: got %#v err=%v, want incomplete", got, err)
+			t.Fatalf("floor after RefusedKey+SourcesRead: got %#v err=%v, want incomplete", got, err)
 		}
 	})
 
@@ -1335,7 +1327,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		j.SourcesRead()
+		j.SourcesRead(func() bool { return true })
 
 		qPaid := rawQuery(t, fittingQuery("service"))
 		qBank := rawQuery(t, basicQuery("settlement"))
@@ -1383,28 +1375,25 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 			t.Fatalf("floor with matching accepted record exported incomplete statement: %#v", exp.Statement)
 		}
 
-		// Exported DroppedKeys+Dropped at seq 5 is superseded by imported seq 6 (also if seq 6 key retires later).
+		// Exported Dropped at seq 5 is superseded by imported seq 6 (also if seq 6 key retires later).
 		jSup, err := ImportState(PortableState{
 			Records: []string{string(rFloor6)},
 			Statement: Statement{
-				DroppedSignature: true,
-				DroppedKeys:      []wire.Key{oFloor.Key},
-				Dropped:          []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+				Dropped: []KeySequence{{Key: oFloor.Key, Sequence: 5}},
 			},
 		}, k2Ring, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, err := ResolveJournal(jSup, 2, qFloor, noneRing); err != nil || !got.Complete {
-			t.Fatalf("superseded DroppedKeys+Dropped kept seq 6 incomplete: %#v %v", got, err)
+			t.Fatalf("superseded Dropped kept seq 6 incomplete: %#v %v", got, err)
 		}
 
-		// Dropped over held record at seq 5 stays scoped (does not become unscoped drop for unrelated key).
+		// Dropped over held record at seq 5 stays scoped (does not leak to unrelated key).
 		jScopedDrop, err := ImportState(PortableState{
 			Records: []string{string(rFloor5), string(rOther)},
 			Statement: Statement{
-				DroppedSignature: true,
-				Dropped:          []KeySequence{{Key: oFloor.Key, Sequence: 5}},
+				Dropped: []KeySequence{{Key: oFloor.Key, Sequence: 5}},
 			},
 		}, bothRing, 2)
 		if err != nil {
@@ -1416,7 +1405,7 @@ func TestMissingRecordFloorGapAcrossSourcesReadExportAndRestart(t *testing.T) {
 		if got, err := ResolveJournal(jScopedDrop, 2, qFloor, noneRing); err != nil || got.Complete {
 			t.Fatalf("scoped dropped signature over held record failed to hold own key: %#v %v", got, err)
 		}
-		jScopedDrop.SourcesRead()
+		jScopedDrop.SourcesRead(func() bool { return true })
 		if got, err := ResolveJournal(jScopedDrop, 3, qFloor, noneRing); err != nil || !got.Complete {
 			t.Fatalf("SourcesRead did not end dropped signature over held record: %#v %v", got, err)
 		}

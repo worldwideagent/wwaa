@@ -164,13 +164,13 @@ func TestPortableImport(t *testing.T) {
 		t.Fatalf("restored complete import became incomplete: %#v, %v", got, err)
 	}
 
-	j, err = ImportState(state, pins, 2, Statement{MissingRetiredFloor: true})
+	j, err = ImportState(state, pins, 2, Statement{UnrecognizedRecord: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
 	if err != nil || len(got.Candidates) != 1 || got.Complete {
-		t.Fatalf("import without retired-key floor stayed complete: %#v, %v", got, err)
+		t.Fatalf("import with unreadable record stayed complete: %#v, %v", got, err)
 	}
 	saved, err = j.Save()
 	if err != nil {
@@ -182,12 +182,12 @@ func TestPortableImport(t *testing.T) {
 	}
 	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
 	if err != nil || len(got.Candidates) != 1 || got.Complete {
-		t.Fatalf("restored import without retired-key floor stayed complete: %#v, %v", got, err)
+		t.Fatalf("restored import with unreadable record stayed complete: %#v, %v", got, err)
 	}
-	j.SourcesRead()
+	j.SourcesRead(func() bool { return true })
 	got, err = ResolveJournal(j, 3, rawQuery(t, basicQuery("service")), pins)
 	if err != nil || len(got.Candidates) != 1 || got.Complete {
-		t.Fatalf("source read cleared missing retired-key floor: %#v, %v", got, err)
+		t.Fatalf("source read cleared unreadable record: %#v, %v", got, err)
 	}
 
 	var decoded PortableState

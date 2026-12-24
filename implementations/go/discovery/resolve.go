@@ -8,11 +8,13 @@ import (
 )
 
 type Step struct {
-	Ingest  *string   `json:"ingest"`
-	Source  string    `json:"source"`
-	Restart bool      `json:"restart"`
-	Now     *uint64   `json:"now"`
-	Auth    wire.Auth `json:"-"`
+	Ingest     *string        `json:"ingest"`
+	Source     string         `json:"source"`
+	Restart    bool           `json:"restart"`
+	Now        *uint64        `json:"now"`
+	Auth       wire.Auth      `json:"-"`
+	Handover   *PortableState `json:"-"`
+	AllSources *[]string      `json:"-"`
 }
 
 type Query struct {
@@ -118,8 +120,24 @@ func play(now uint64, steps []Step, a wire.Auth) (*Journal, uint64, wire.Auth, e
 		return nil, now, a, wire.Err("RUN_INPUT")
 	}
 	j := new(Journal)
-	for _, s := range steps {
+	for i, s := range steps {
 		switch {
+		case s.Handover != nil:
+			if i != 0 {
+				return nil, now, a, wire.Err("RUN_INPUT")
+			}
+			var e error
+			j, e = ImportState(*s.Handover, a, now)
+			if e != nil {
+				return nil, now, a, e
+			}
+		case s.AllSources != nil:
+			j.SourcesRead(func() bool {
+				for _, rec := range *s.AllSources {
+					_ = j.Add(a, "all_sources", now, []byte(rec))
+				}
+				return true
+			})
 		case s.Auth != nil:
 			a = s.Auth
 		case s.Now != nil:
@@ -155,24 +173,25 @@ func ExportState(now uint64, steps []Step, a wire.Auth) (PortableState, error) {
 	return j.Export(a), nil
 }
 
-// ImportState replays portable held records from a predecessor together with
-// any handover statement carried in state or passed separately.
-func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Statement) (*Journal, error) {
+// Import replaces the journal's state with portable held records and statements
+// from a predecessor, preserving any configured key cap.
+func (j *Journal) Import(state PortableState, a wire.Auth, now uint64, statements ...Statement) error {
 	if a == nil || now > wire.Max || !validStatement(state.Statement) {
-		return nil, wire.Err("RUN_INPUT")
+		return wire.Err("RUN_INPUT")
 	}
 	for _, s := range statements {
 		if !validStatement(s) {
-			return nil, wire.Err("RUN_INPUT")
+			return wire.Err("RUN_INPUT")
 		}
 	}
-	j := new(Journal)
+	limit := j.maxKeys
+	*j = Journal{maxKeys: limit}
 	entries := make([]lostRecord, 0, len(state.Records))
 	for _, record := range state.Records {
 		raw := []byte(record)
 		r, envelopeErr := wire.Envelope(raw)
 		if envelopeErr != nil && envelopeErr.Error() != "RECORD_SIZE" {
-			j.statement.UnrecognizedRecord = true
+			j.unreadable = true
 			continue
 		}
 		entries = append(entries, lostRecord{"handover", now, r})
@@ -181,6 +200,16 @@ func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Sta
 	j.NotePredecessor(state.Statement)
 	for _, s := range statements {
 		j.NotePredecessor(s)
+	}
+	return nil
+}
+
+// ImportState replays portable held records from a predecessor together with
+// any handover statement carried in state or passed separately.
+func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Statement) (*Journal, error) {
+	j := new(Journal)
+	if err := j.Import(state, a, now, statements...); err != nil {
+		return nil, err
 	}
 	return j, nil
 }
@@ -275,57 +304,17 @@ func keyCanHide(q Query, k wire.Key, snapshot Snapshot) bool {
 	return relevant(q, k)
 }
 
-func completeness(j *Journal, snapshot Snapshot, q Query, a wire.Auth) bool {
+func completeness(j *Journal, snapshot Snapshot, q Query) bool {
 	if noOfferCanMeet(q) {
 		return true
 	}
-	s := j.statement
-	if s.MissingRetiredFloor || s.UnrecognizedRecord ||
-		s.RefusedKey && len(s.RefusedKeys) == 0 ||
-		s.DroppedSignature && len(s.DroppedKeys) == 0 && len(s.Dropped) == 0 {
+	if j.refusedAt > 0 || j.unreadable {
 		return false
 	}
 	keys := map[string]wire.Key{}
 	for k, h := range j.heads {
 		for _, r := range h.records {
 			keys[wire.Ref(r.Body)] = k
-		}
-	}
-	refused := slices.Clone(j.refusedKeys)
-	for _, k := range s.RefusedKeys {
-		if !slices.Contains(refused, k) {
-			refused = append(refused, k)
-		}
-	}
-	for _, k := range refused {
-		raw, _ := wire.Canon(k)
-		keys[wire.Ref(raw)] = k
-		if h := j.heads[k]; h != nil && !h.conflict && len(acceptedSignatures(a, h)) > 0 {
-			continue
-		}
-		if keyCanHide(q, k, snapshot) {
-			return false
-		}
-	}
-	dropped := slices.Clone(s.DroppedKeys)
-	for _, ds := range s.Dropped {
-		if !slices.Contains(dropped, ds.Key) {
-			dropped = append(dropped, ds.Key)
-		}
-	}
-	for k, h := range j.heads {
-		if h.dropped && !slices.Contains(dropped, k) {
-			dropped = append(dropped, k)
-		}
-	}
-	for _, k := range dropped {
-		raw, _ := wire.Canon(k)
-		keys[wire.Ref(raw)] = k
-		if h := j.heads[k]; h != nil && len(acceptedSignatures(a, h)) > 0 {
-			continue
-		}
-		if keyCanHide(q, k, snapshot) {
-			return false
 		}
 	}
 	for k := range j.floors {
@@ -379,7 +368,7 @@ func ResolveJournal(j *Journal, now uint64, rawQuery []byte, a wire.Auth) (Match
 
 func resolve(j *Journal, now uint64, q Query, a wire.Auth) Matches {
 	snapshot := j.View(a, now)
-	out := Matches{Candidates: []Match{}, Complete: completeness(j, snapshot, q, a)}
+	out := Matches{Candidates: []Match{}, Complete: completeness(j, snapshot, q)}
 	for _, c := range snapshot.Candidates {
 		o := c.Offer
 		if !fields(q, o) {

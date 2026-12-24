@@ -170,7 +170,7 @@ func TestAcceptedSignatureReplacesRefusedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := journal.heads[o.Key]
-	if len(h.records) != 8 || h.dropped {
+	if len(h.records) != 8 || h.droppedAt == 0 {
 		t.Fatalf("replacement state: %#v", h)
 	}
 	for _, record := range h.records {
@@ -278,7 +278,7 @@ func TestDroppedSignatureAfterHandoverNeedsSourceRead(t *testing.T) {
 	}
 	records := predecessor.Portable(ring)
 	stmt := predecessor.Statement()
-	if len(records) != 8 || !stmt.DroppedSignature {
+	if len(records) != 8 || len(stmt.Dropped) != 1 {
 		t.Fatalf("export: len=%d stmt=%#v", len(records), stmt)
 	}
 	successor, err := ImportState(PortableState{Records: records}, ring, 2, stmt)
@@ -310,10 +310,12 @@ func TestDroppedSignatureAfterHandoverNeedsSourceRead(t *testing.T) {
 	if err != nil || got.Complete || len(got.Candidates) != 0 {
 		t.Fatalf("statement loss was forgotten on restart: %#v %v", got, err)
 	}
-	if err := successor.Add(ring, "origin", 3, mustReviewSign(t, o, seeds[0])); err != nil {
-		t.Fatal(err)
-	}
-	successor.SourcesRead()
+	successor.SourcesRead(func() bool {
+		if err := successor.Add(ring, "origin", 3, mustReviewSign(t, o, seeds[0])); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
 	got, err = ResolveJournal(successor, 3, query, ring)
 	if err != nil || !got.Complete || len(got.Candidates) != 1 {
 		t.Fatalf("source read after handover: %#v %v", got, err)
@@ -491,11 +493,11 @@ func TestRefusedKeyAfterHandoverIsIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	stmt := restoredPred.Statement()
-	if !stmt.RefusedKey {
-		t.Fatalf("predecessor did not report refused key: %#v", stmt)
+	if stmt.RefusedKey {
+		t.Fatalf("held retired record must not set refused_key: %#v", stmt)
 	}
 	query := rawQuery(t, basicQuery("service"))
-	successor, err := ImportState(PortableState{Records: restoredPred.Portable(keyRing{})}, keyRing{}, 2, stmt)
+	successor, err := ImportState(PortableState{Records: restoredPred.Portable(keyRing{})}, keyRing{}, 2, Statement{RefusedKey: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,10 +506,12 @@ func TestRefusedKeyAfterHandoverIsIncomplete(t *testing.T) {
 		t.Fatalf("refused-key handover statement stayed complete: %#v %v", got, err)
 	}
 	remaining := keyRing{publicKey(secondSeed)}
-	if err := successor.Add(remaining, "origin", 3, second); err != nil {
-		t.Fatal(err)
-	}
-	successor.SourcesRead()
+	successor.SourcesRead(func() bool {
+		if err := successor.Add(remaining, "origin", 3, second); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	})
 	got, err = ResolveJournal(successor, 3, query, remaining)
 	if err != nil || !got.Complete || len(got.Candidates) != 1 {
 		t.Fatalf("source read did not clear refused-key handover statement: %#v %v", got, err)
@@ -586,8 +590,7 @@ func TestHandoverWithStatementIncompleteUntilSourcesRead(t *testing.T) {
 		clearsOnSourceRead bool
 	}{
 		{"refused key", Statement{RefusedKey: true}, true},
-		{"dropped signature", Statement{DroppedSignature: true}, true},
-		{"missing retired key floor", Statement{MissingRetiredFloor: true}, false},
+		{"unreadable record", Statement{UnrecognizedRecord: true}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var j Journal
@@ -614,10 +617,12 @@ func TestHandoverWithStatementIncompleteUntilSourcesRead(t *testing.T) {
 				t.Fatalf("statement did not survive save and restore: %#v %v", got, err)
 			}
 
-			if err := restored.Add(pins, "origin", 3, record); err != nil {
-				t.Fatal(err)
-			}
-			restored.SourcesRead()
+			restored.SourcesRead(func() bool {
+				if err := restored.Add(pins, "origin", 3, record); err != nil {
+					t.Fatal(err)
+				}
+				return true
+			})
 			got, err = ResolveJournal(restored, 3, query, pins)
 			if err != nil || len(got.Candidates) != 1 || got.Complete != tc.clearsOnSourceRead {
 				t.Fatalf("after reading sources: got.Complete=%v want=%v (%#v %v)", got.Complete, tc.clearsOnSourceRead, got, err)

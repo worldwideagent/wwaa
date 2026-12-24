@@ -55,9 +55,10 @@ func TestDirectoryExportJSONMatchesInterface(t *testing.T) {
 		name        string
 		signers     int
 		wantRecords int
+		wantDropped int
 	}{
-		{"without loss", 1, 1},
-		{"with dropped signature", 9, 8},
+		{"without loss", 1, 1, 0},
+		{"with dropped signature", 9, 8, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, err := json.Marshal(makeCase(tc.signers))
@@ -76,15 +77,20 @@ func TestDirectoryExportJSONMatchesInterface(t *testing.T) {
 			if err := json.Unmarshal(raw, &obj); err != nil {
 				t.Fatal(err)
 			}
-			if len(obj) != 1 || len(obj["records"]) == 0 {
-				t.Fatalf("directory.export JSON must contain only records, got: %s", raw)
+			if len(obj) != 5 {
+				t.Fatalf("directory.export JSON must have exactly 5 members, got: %s", raw)
 			}
-			var records []string
-			if err := json.Unmarshal(obj["records"], &records); err != nil {
+			for _, name := range []string{"records", "refused", "dropped", "floors", "unreadable"} {
+				if len(obj[name]) == 0 {
+					t.Fatalf("directory.export JSON missing %q: %s", name, raw)
+				}
+			}
+			var st examState
+			if err := json.Unmarshal(raw, &st); err != nil {
 				t.Fatal(err)
 			}
-			if len(records) != tc.wantRecords {
-				t.Fatalf("got %d records, want %d", len(records), tc.wantRecords)
+			if len(st.Records) != tc.wantRecords || st.Refused || len(st.Dropped) != tc.wantDropped || len(st.Floors) != 0 || st.Unreadable {
+				t.Fatalf("got %#v, want records=%d dropped=%d", st, tc.wantRecords, tc.wantDropped)
 			}
 		})
 	}

@@ -148,7 +148,7 @@ func TestImpossibleNeedsAreCompleteDespiteLoss(t *testing.T) {
 			t.Fatalf("conflict setup %d: %v", i, err)
 		}
 	}
-	journal.NotePredecessor(Statement{RefusedKey: true, DroppedSignature: true})
+	journal.NotePredecessor(Statement{RefusedKey: true, Dropped: []KeySequence{{Key: service.Key, Sequence: 1}}})
 	tests := []map[string]any{
 		{"role": "settlement", "capability": "c", "audience": "a", "paid": "free"},
 		{"role": "service", "capability": "c", "audience": "a", "paid": "free", "asset_id": "USD"},
@@ -379,8 +379,8 @@ func TestConflictWithdrawnSignatureAcrossPortableRestoreImport(t *testing.T) {
 		t.Fatalf("portable export lost unauthenticated conflict: %#v", unaccepted)
 	}
 	unacceptedExport := journal.Export(keyRing{})
-	if len(unacceptedExport.Records) != 2 || !unacceptedExport.Statement.RefusedKey {
-		t.Fatalf("export lost unauthenticated conflict statement: %#v", unacceptedExport)
+	if len(unacceptedExport.Records) != 2 || unacceptedExport.Statement.RefusedKey {
+		t.Fatalf("export unauthenticated conflict must keep records without setting refused_key: %#v", unacceptedExport)
 	}
 	for name, state := range map[string]PortableState{
 		"portable records only": {Records: unaccepted},
@@ -728,7 +728,7 @@ func TestJournalExportDoesNotLoseRetiredKeySilently(t *testing.T) {
 				}
 
 				// Positive: reading sources again ends the hold.
-				imp2.SourcesRead()
+				imp2.SourcesRead(func() bool { return true })
 				got1, err = ResolveJournal(imp2, 3, q1, active)
 				if err != nil || !got1.Complete {
 					t.Fatalf("source read did not end hold: %#v %v", got1, err)
@@ -853,10 +853,8 @@ func TestJournalExportDoesNotLoseRetiredKeySilently(t *testing.T) {
 			otherStaysClean bool
 			clearsOnRead    bool
 		}{
-			{"named refused key", Statement{RefusedKey: true, RefusedKeys: []wire.Key{k1.Key}}, true, true},
-			{"unscoped refused key", Statement{RefusedKey: true}, false, true},
-			{"unscoped dropped signature", Statement{DroppedSignature: true}, false, true},
-			{"missing retired floor", Statement{MissingRetiredFloor: true}, false, false},
+			{"refused key", Statement{RefusedKey: true}, false, true},
+			{"missing-record floor", Statement{Floors: []KeySequence{{Key: k1.Key, Sequence: 1}}}, true, false},
 			{"unrecognized record", Statement{UnrecognizedRecord: true}, false, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -881,7 +879,7 @@ func TestJournalExportDoesNotLoseRetiredKeySilently(t *testing.T) {
 				if err != nil || got2.Complete != tc.otherStaysClean {
 					t.Fatalf("statement %s unrelated key complete=%v want=%v (%#v %v)", tc.name, got2.Complete, tc.otherStaysClean, got2, err)
 				}
-				imp2.SourcesRead()
+				imp2.SourcesRead(func() bool { return true })
 				got1, err = ResolveJournal(imp2, 3, q1, active)
 				if err != nil || got1.Complete != tc.clearsOnRead {
 					t.Fatalf("statement %s after SourcesRead complete=%v want=%v (%#v %v)", tc.name, got1.Complete, tc.clearsOnRead, got1, err)
@@ -917,7 +915,7 @@ func TestExportStateAndImportStatePassLossAcrossHandovers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(state1.Records) != 9 || !state1.Statement.DroppedSignature {
+		if len(state1.Records) != 9 || len(state1.Statement.Dropped) != 1 {
 			t.Fatalf("ExportState omitted dropped-signature statement: %#v", state1)
 		}
 		imp1, err := ImportState(roundTripPortable(t, state1), ring, 2)

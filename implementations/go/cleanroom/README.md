@@ -32,6 +32,8 @@ All of them were made by outside coding agents in a folder of their own, from th
 | Two more steps of the fifth | The same, two sentences that the text had got since, and in words what was still wrong | The same |
 | Sixth | The text as it was after two more readers, a list of the changed sentences, a list of the faults that these readers had found in this program, the 584 cases of that time | The SDK, the 235 newer cases, every generated input |
 | Four more steps of the sixth | The same, and nine sentences that had become exact since, with what follows from them in words | The same |
+| Seventh | The changed sentences about what a successor can miss, the interface with the form for this state, what follows from them in words, the 584 older cases | The SDK, every newer case, every generated input |
+| Two more steps of the seventh | The same, and two sentences that had become exact since. The second step only added tests and documents | The same |
 
 A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/integration/core-104-independent-conformance/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
 
