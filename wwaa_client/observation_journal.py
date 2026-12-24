@@ -2,10 +2,15 @@
 
 import os
 import tempfile
+from collections import defaultdict
 from pathlib import Path
 
 from wwaa_core.canonical import canonical_bytes, digest, strict_loads
-from wwaa_core.liquidity import PROFILE, evidence_pin
+from wwaa_core.liquidity import PROFILE, SCHEMAS, evidence_pin
+
+
+class ObservationDisagreement(ValueError):
+    """Two reports of the same inputs differ. Both files stay in the archive."""
 
 
 def _content(report):
@@ -17,17 +22,25 @@ def _content(report):
 
 
 def _check(root, inputs):
-    """Compare decisions, ignoring observer-specific names and linked receipts."""
-    results = set()
+    """Compare decisions, ignoring observer-specific names and linked receipts.
+
+    A new report schema can decide differently on the same inputs by design, so
+    reports are compared with others of their own schema.
+    """
+    results = defaultdict(set)
     for path in root.glob(inputs + ".*.json"):
         key, record = _content(strict_loads(path.read_bytes()))
         if path.name != f"{inputs}.{key}.json":
             raise ValueError("corrupt observation archive")
         for field in ("observer", "evidence_digest", "previous", "corrects"):
             record.pop(field, None)
-        results.add(canonical_bytes(record))
-    if len(results) != 1:
-        raise ValueError("observation disagreement retained, pause experiment")
+        if record.get("schema") not in SCHEMAS:
+            raise ValueError("unknown observation schema")
+        results[record["schema"]].add(canonical_bytes(record))
+    if not results or any(len(reports) > 1 for reports in results.values()):
+        raise ObservationDisagreement(
+            "observation disagreement retained, pause experiment"
+        )
 
 
 def append(directory, manifest, report):

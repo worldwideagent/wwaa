@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
+import logging
 import os
 import re
 import shlex
 import sys
 import time
+import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
 
 from wwaa_core import __version__
 from wwaa_core.canonical import b64, digest
+from wwaa_core.crypto import CryptoUnavailable
 from wwaa_core.ledger import verify_receipt
 from wwaa_core.signer_client import SignerClient, socket_path
 from wwaa_core.spec_network import (
@@ -23,8 +28,19 @@ from wwaa_core.spec_network import (
     signed_request,
 )
 
-from . import receipts, worker
-from .remote import DEFAULT_REMOTE, Remote, normalize_remote
+from . import doctor, nodes, operations, receipts, worker
+from .operations import Incomplete, OutcomeUnknown
+from .remote import (
+    CONNECTION,
+    DEFAULT_REMOTE,
+    UNSENT,
+    Remote,
+    normalize_remote,
+    refusal_body,
+    refusal_reason,
+)
+
+log = logging.getLogger("wwaa.client")
 
 
 def emit(value):
@@ -81,6 +97,19 @@ def parser():
         return item
 
     command("ping", "read the service status")
+    check = command("doctor", "check the library, signer, trust and node offers")
+    check.add_argument(
+        "--offline", action="store_true", help="skip the checks that contact the node"
+    )
+    commands.add_parser(
+        "build-native", help="download and build the pinned liboqs library"
+    )
+    trust = command("trust", "show or replace the founder recorded for a node")
+    trust.add_argument(
+        "--replace",
+        metavar="FINGERPRINT",
+        help="record a founder fingerprint that you confirmed over another channel",
+    )
     scope = commands.add_parser("scope", help="show SDK coverage and gaps offline")
     scope.add_argument("--chapter", type=int, choices=range(1, 41), metavar="1..40")
     spec = command("spec-ask", "request a cited specification answer")
@@ -93,8 +122,19 @@ def parser():
     modes.add_argument(
         "--offline", action="store_true", help="open the bundled v5.6 reading guide"
     )
+    spec.add_argument(
+        "--new-purchase",
+        action="store_true",
+        help="with --funded, buy again although an earlier outcome is unknown",
+    )
     status = command("consultation-status", "read a funded job without resubmitting")
     status.add_argument("job_id")
+    status.add_argument(
+        "--resend",
+        action="store_true",
+        help="if the node does not know the job, send the identical signed request "
+        "again within its 30 seconds",
+    )
     grant = command("delegate", "issue a compute credential with the offline signer")
     grant.add_argument(
         "--duration", type=int, default=86400, help="validity in seconds"
@@ -146,6 +186,10 @@ def parser():
     changes.add_argument("--rotate-hot-keys", action="store_true")
 
     post = command("salon-post", "send an encrypted message")
+    post.description = (
+        "Message text is encrypted. Your key fingerprint, audience, size and time are public,"
+        " also for a message to the founder only."
+    )
     body = post.add_mutually_exclusive_group()
     body.add_argument("message", nargs="?")
     body.add_argument("--file", type=Path)
@@ -161,8 +205,17 @@ def parser():
     stake.add_argument("invariant", type=Path)
     stake.add_argument("--amount-micro-knc", type=int, required=True)
     stake.add_argument("--expires-at", type=int, required=True)
+    resume = command("salon-resume", "finish a message whose delivery is unknown")
+    resume.add_argument(
+        "message_cid", help="handle printed before the message was sent"
+    )
     for item in (post, stake):
         item.add_argument("--subject", default="")
+        item.add_argument(
+            "--allow-expired-recipients",
+            action="store_true",
+            help="also send to members whose delegation has expired",
+        )
         item.add_argument(
             "--mode",
             "--audience",
@@ -315,8 +368,32 @@ def _print_steps(steps):
         print(step if step.isprintable() else ascii(step), file=sys.stderr)
 
 
+def _signer_recovery(args):
+    """The socket file exists, but no signer answers. Its terminal may be closed."""
+    hot, root = _signer_paths(args)
+    steps = ["Start the operational signer again, then retry.", _serve_command(hot)]
+    if args.command in ("delegate", "salon-delegate", "challenge"):
+        steps += [
+            "Start your offline root signer again too, if it stopped.",
+            _serve_command(root, offline=True),
+        ]
+    _print_steps(steps)
+
+
 def _salon_recovery(args, exc):
-    if args.command not in ("solve", "salon-delegate", "salon-post", "salon"):
+    if isinstance(exc, ConnectionRefusedError):
+        _signer_recovery(args)
+        return
+    if args.command not in (
+        "solve",
+        "salon-delegate",
+        "salon-post",
+        "salon",
+        "stake",
+        "delegate",
+        "worker",
+        "spec-ask",
+    ):
         return
     if (
         args.command == "salon-post"
@@ -338,7 +415,10 @@ def _salon_recovery(args, exc):
                     _serve_command(hot),
                 ]
             )
-        elif args.command == "salon-delegate" and Path(exc.filename) == root:
+        elif (
+            args.command in ("delegate", "salon-delegate")
+            and Path(exc.filename) == root
+        ):
             _print_steps(
                 [
                     "Keep the operational signer running. Start your offline root signer in another terminal.",
@@ -368,10 +448,121 @@ def _rotate(client, days):
         # Rotating a posting key must not silently add staking or governance rights.
         cert = row.get("certificate")
         client.delegate(days, actions=cert["allowed_actions"] if cert else None)
-        if not current(client.membership()):
+        row = client.membership()
+        if not current(row):
             raise PermissionError("new delegation has not been confirmed")
-    staged.commit_rotation()
+    # A signer that restarted, or that began this rotation with an earlier release,
+    # has not seen the certificate yet.
+    staged.commit_rotation(row["certificate"])
     return {"rotated": True, "root_pk_fingerprint": client.fingerprint}
+
+
+def _with_trust(remote, result):
+    """Say how the node's identity was established next to every verified result."""
+    trust = getattr(remote, "trust", None)
+    if result.get("verified") is True and trust:
+        result["trust"] = trust
+    return result
+
+
+def _post_message(client, remote, args, home, text, **fields):
+    """Keep the sealed bytes before the first send, so a retry adds no message."""
+    saved = []
+
+    def keep(prepared):
+        operations.begin_message(
+            home, remote.url, client.genesis["genesis_id"], prepared
+        )
+        saved.append(prepared)
+        print(
+            f"Message handle {prepared['message_cid']}", file=sys.stderr, flush=True
+        )
+
+    if args.allow_expired_recipients:
+        fields["allow_expired_recipients"] = True
+    with operations.exclusive(home, "salon"):
+        bond = fields.get("bond_commitment")
+        if bond:
+            operations.require_no_open_stake(
+                home,
+                client.genesis["genesis_id"],
+                client.fingerprint,
+                bond["invariant_cid"],
+            )
+        try:
+            result = client.post(text, args.mode, before_send=keep, **fields)
+        except Exception as exc:
+            if not saved:
+                raise
+            _message_failed(args, home, saved[0], exc)
+            raise
+        if saved:
+            try:
+                operations.finish_message(home, saved[0]["message_cid"], "SENT")
+            except OSError as exc:
+                # The message arrived. A second one must not follow from this error.
+                log.warning(
+                    "The message was sent, but its record could not be updated: %s",
+                    exc.strerror,
+                )
+        return result
+
+
+def _message_failed(args, home, prepared, exc):
+    """Close the record if nothing was delivered. Otherwise say how to finish."""
+    handle = prepared["message_cid"]
+    refused = isinstance(exc, httpx.HTTPStatusError) and (
+        _declined(exc.response) or exc.response.status_code == 409
+    )
+    if not prepared["stored"] and (refused or isinstance(exc, UNSENT)):
+        state = "DECLINED_UNSIGNED" if refused else "NOT_SENT"
+        operations.finish_message(home, handle, state)
+        return
+    raise OutcomeUnknown(
+        _message(exc),
+        [
+            f"It is not known whether message {handle} arrived. Do not post it again.",
+            _salon_command(args, "salon-resume", handle),
+        ],
+    ) from exc
+
+
+def _resume_message(client, remote, args, home):
+    handle = args.message_cid
+    with operations.exclusive(home, "salon"):
+        record = operations.read_message(home, handle)
+        if record["genesis_id"] != client.genesis["genesis_id"]:
+            raise ValueError("this message belongs to a different genesis")
+        if record["origin"] != remote.url:
+            raise ValueError(
+                "this message belongs to a different node; add --remote "
+                + shlex.quote(record["origin"])
+            )
+        prepared = record["prepared"]
+        if record["state"] != "PENDING":
+            return {
+                "message_cid": handle,
+                "hold_id": prepared["hold_id"],
+                "status": record["state"],
+            }
+        result = client.resume_post(prepared)
+        operations.finish_message(
+            home,
+            handle,
+            {"CONFIRMED": "SENT"}.get(result["status"], result["status"]),
+        )
+    if result["status"] == "CONFIRMED":
+        return result
+    raise Incomplete(
+        {
+            "PENDING": "the message is not complete yet; try again in a minute",
+            "PARTIAL": "only some recipients can read this message and the time to "
+            "send the rest has passed",
+            "EXPIRED_UNSENT": "the node never stored this message and no longer "
+            "accepts it, so no stake was placed; you can post it again",
+        }[result["status"]],
+        result,
+    )
 
 
 def _salon(remote, args, hot, root):
@@ -399,6 +590,8 @@ def _salon(remote, args, hot, root):
             "receipt_id": result["receipt_cid"],
             "next_steps": _salon_steps(args),
         }
+    if command == "salon-resume":
+        return _resume_message(client, remote, args, receipts.state_dir())
 
     receipts.require_admission(client)
     if command == "salon-delegate":
@@ -428,9 +621,12 @@ def _salon(remote, args, hot, root):
             text = sys.stdin.read(65537)
         if not text or len(text) > 65536:
             raise ValueError("message must have 1–65536 characters")
-        return client.post(
+        return _post_message(
+            client,
+            remote,
+            args,
+            receipts.state_dir(),
             text,
-            args.mode,
             lane=args.lane,
             subject=args.subject,
             parent_cid=args.parent_cid,
@@ -446,9 +642,12 @@ def _salon(remote, args, hot, root):
             bond_stake_micro_knc=args.amount_micro_knc,
             expires_at=args.expires_at,
         )
-        return client.post(
+        return _post_message(
+            client,
+            remote,
+            args,
+            receipts.state_dir(),
             json.dumps(spec, ensure_ascii=True),
-            args.mode,
             lane="CAPTURE_THE_INVARIANT",
             subject=args.subject,
             bond_commitment=bond.wire(),
@@ -467,28 +666,388 @@ def _salon(remote, args, hot, root):
     return result
 
 
-def _funded_status(remote, home, job_id):
+# Refusals before a node reserves anything. They are unsigned statements of the
+# node, so the state that records them says so. 409, 413 and 5xx stay open: the
+# request may have been processed earlier or may have failed after settlement.
+_DECLINED = frozenset({400, 401, 402, 403, 404, 405, 415, 422, 426, 429})
+_BOUND = (
+    "job_id",
+    "decision",
+    "claim_cid",
+    "settlement_mode",
+    "charged_micro_knc",
+    "matching_votes",
+    "committee_mode",
+)
+_SIGNED_CONTEXT = (
+    "specification_version",
+    "specification_revision",
+    "page_urls",
+    "task_cid",
+    "quorum_mode",
+    "m_initial",
+    "m_committed",
+    "synthetic_canary_active",
+)
+# Only this client may state these. A node's own copy is dropped.
+_VERDICTS = frozenset(
+    {
+        "receipt",
+        "receipt_id",
+        "verified",
+        "assurance",
+        "trust",
+        "citations",
+        "page_urls",
+        "reader_urls",
+    }
+)
+
+
+def _declined(response):
+    """True if the node names a cause that precedes any effect."""
+    # A WWAP refusal without a cause and a node's handler for unexpected errors
+    # both arrive as 400. Neither says when the request failed.
+    unexplained = refusal_reason(response) in ("", "INVALID_INPUT")
+    return response.status_code in _DECLINED and not (
+        response.status_code == 400 and unexplained
+    )
+
+
+def _signed_answer(remote, result, receipt, record=None):
+    """Return the answer from fields that the verified receipt covers, only."""
+    if record:
+        receipts.verify_funded(remote, receipt, record, "SETTLED")
+    else:
+        receipts.verify_portable(remote, receipt)
+    payload = receipt.get("payload")
+    if (
+        receipt["kind"] != "SPEC_CONSULTATION"
+        or not isinstance(payload, dict)
+        or any(
+            k not in payload
+            or k not in result
+            or type(payload[k]) is not type(result[k])
+            or payload[k] != result[k]
+            for k in _BOUND
+        )
+    ):
+        raise ValueError("invalid answer receipt")
+    answer = {k: result.get(k) for k in ("procedure_ids", "cited_pages", "answer")}
+    if payload["claim_cid"] != digest("WWAA-SPEC-CLAIM-v5.3", list(answer.values())):
+        raise ValueError("answer does not match signed claim")
+    citations = receipts.verify_citations(result, payload)
+    answer |= {k: payload[k] for k in (*_BOUND, *_SIGNED_CONTEXT) if k in payload}
+    if citations == "UNKNOWN_EDITION":
+        answer.pop("page_urls", None)
+        log.warning(
+            "The answer is signed, but this SDK does not know the specification "
+            "edition it cites. Its page links were not checked and are left out."
+        )
+    answer |= {
+        "receipt_id": receipt["receipt_id"],
+        "citations": citations,
+        "verified": True,
+        "assurance": "SIGNED_RECEIPT",
+    }
+    return _with_trust(remote, answer)
+
+
+def _unsigned_answer(result):
+    """Mark a reply that only the connection vouches for, and rebuild its links."""
+    answer = {k: v for k, v in result.items() if k not in _VERDICTS}
+    links = receipts.local_page_links(result)
+    if links is not None:
+        answer["page_urls"] = links
+    return answer | {"verified": False, "assurance": "UNSIGNED_REPLY"}
+
+
+def _refund(remote, body, record=None):
+    """Verify the signed refund of a committee that did not agree."""
+    receipt = body.get("receipt")
+    if not isinstance(receipt, dict):
+        raise ValueError("the node reports a refund without a receipt")
+    if record:
+        receipts.verify_funded(remote, receipt, record, "REFUNDED")
+    else:
+        receipts.verify_portable(remote, receipt)
+        payload = receipt.get("payload")
+        if (
+            receipt["kind"] != "SPEC_CONSULTATION"
+            or not isinstance(payload, dict)
+            or payload.get("settlement_mode") != "QUORUM_FAILED_REFUNDED"
+            or payload.get("decision") != "INDETERMINATE"
+            or type(payload.get("charged_micro_knc")) is not int
+            or payload["charged_micro_knc"] != 0
+        ):
+            raise ValueError("invalid refund receipt")
+    result = {
+        "job_id": receipt["payload"]["job_id"],
+        "status": "REFUNDED",
+        "charged_micro_knc": 0,
+        "receipt_id": receipt["receipt_id"],
+        "verified": True,
+        "assurance": "SIGNED_RECEIPT",
+    }
+    return Incomplete(
+        "no answer, because the committee did not agree; a signed receipt confirms "
+        "that nothing was charged",
+        _with_trust(remote, result),
+    )
+
+
+def _is_refund(exc):
+    body = refusal_body(exc.response)
+    return body if body.get("settlement_mode") == "QUORUM_FAILED_REFUNDED" else None
+
+
+def _ask(remote, args):
+    data: dict = {"q": " ".join(args.question)}
+    if args.local:
+        data["local"] = 1
+    try:
+        result = remote.call("/api/spec-ask", data)
+    except httpx.HTTPStatusError as exc:
+        body = _is_refund(exc)
+        if body is None:
+            raise
+        raise _refund(remote, body) from None
+    if not isinstance(result, dict):
+        raise ValueError("unexpected reply to a consultation")
+    receipt = result.get("receipt")
+    if receipt:
+        answer = _signed_answer(remote, result, receipt)
+        if args.local:
+            raise ValueError("unexpected settlement for a local lookup")
+        return answer
+    if (
+        result.get("decision") == "VERIFIED"
+        or result.get("charged_micro_knc", 0) != 0
+        or result.get("settlement_mode") in ("COMMONS_FUNDED", "CALLER_FUNDED")
+    ):
+        raise ValueError("missing consultation receipt")
+    return _unsigned_answer(result)
+
+
+def _require_offer(origin, name):
+    note = doctor.require_offer(origin, name)
+    if note:
+        print(note, file=sys.stderr, flush=True)
+
+
+def _ask_funded(remote, args, home, cert_path, hot, origin):
+    """Buy one answer. The lock spans the check, the durable record and the send."""
+    _require_offer(origin, "funded_consultations")
+    cert = worker.credentials(cert_path, hot, origin)
+    claims = cert["claims"]
+    genesis_id, root_fp = claims["audience"]["genesis_id"], claims.get("root_fp")
+    with operations.exclusive(home, "funded"):
+        operations.drop_expired(home)
+        earlier = operations.open_funded(home, genesis_id, root_fp)
+        if not args.new_purchase:
+            operations.require_no_open_purchase(home, earlier)
+        envelope = signed_request(cert, hot, "fund", {"q": " ".join(args.question)})
+        job_id = funded_job_id(envelope["request"])
+        record = {
+            "job_id": job_id,
+            "funding_authority_cid": envelope["request"]["delegation_cid"],
+            "origin": origin,
+            "genesis_id": genesis_id,
+            "cost_micro_knc": COST,
+        }
+        operations.begin_funded(home, record, root_fp, envelope)
+        # The new record blocks from here on, so no crash opens the way.
+        operations.set_aside(home, earlier)
+        print(f"Funded consultation handle {job_id}", file=sys.stderr, flush=True)
+        try:
+            result = remote.call("/api/spec-ask", envelope)
+        except UNSENT:
+            operations.finish_funded(home, job_id, "NOT_SENT")
+            raise
+        except httpx.HTTPStatusError as exc:
+            if _declined(exc.response):
+                operations.finish_funded(home, job_id, "DECLINED_UNSIGNED")
+                raise
+            return _funded_refusal(remote, args, home, record, exc)
+        except Exception as exc:
+            raise _unknown_purchase(args, job_id, exc) from exc
+        return _funded_answer(remote, args, home, record, result)
+
+
+def _unknown_purchase(args, job_id, exc):
+    return OutcomeUnknown(
+        _message(exc),
+        [
+            f"The outcome of funded consultation {job_id} is unknown and it may have "
+            "been charged. Do not ask again. Look it up:",
+            _salon_command(args, "consultation-status", job_id),
+        ],
+    )
+
+
+def _funded_refusal(remote, args, home, record, exc):
+    """A refusal that may follow an effect. Only a signed refund closes the job."""
+    body = _is_refund(exc)
+    if body is None:
+        raise _unknown_purchase(args, record["job_id"], exc) from exc
+    try:
+        outcome = _refund(remote, body, record)
+    except Exception as invalid:
+        raise _unknown_purchase(args, record["job_id"], invalid) from invalid
+    operations.finish_funded(
+        home, record["job_id"], "REFUNDED", receipt_id=outcome.result["receipt_id"]
+    )
+    raise outcome from None
+
+
+def _funded_answer(remote, args, home, record, result):
+    job_id = record["job_id"]
+    try:
+        if not isinstance(result, dict):
+            raise ValueError("unexpected reply to a consultation")
+        receipt = result.get("receipt")
+        if not receipt:
+            charged = result.get("charged_micro_knc")
+            if result.get("settlement_mode") != "ABSTAINED" or charged not in (None, 0):
+                raise ValueError("missing consultation receipt")
+            answer = _unsigned_answer(result) | {"job_id": job_id}
+            operations.finish_funded(home, job_id, "ABSTAINED_UNSIGNED")
+            return answer
+        # The check asks the node again and can be interrupted. Save the text first.
+        with _paid_text_first():
+            operations.save_answer(home, job_id, result)
+        answer = _signed_answer(remote, result, receipt, record)
+    except Exception as exc:
+        raise _unknown_purchase(args, job_id, exc) from exc
+    with _paid_text_first():
+        operations.finish_funded(
+            home, job_id, "SETTLED", receipt_id=receipt["receipt_id"]
+        )
+    return answer
+
+
+@contextmanager
+def _paid_text_first():
+    """The answer is paid for. Print it even if this disk cannot keep a record."""
+    try:
+        yield
+    except OSError as exc:
+        log.warning("Could not save the paid answer: %s", exc.strerror)
+
+
+def _funded_record(remote, home, job_id):
     if not re.fullmatch("[0-9a-f]{64}", job_id):
         raise ValueError("invalid funded consultation handle")
     record = receipts.read_json(home / "funded" / (job_id + ".json"))
     if record["origin"] != remote.url or record["job_id"] != job_id:
-        raise ValueError("consultation belongs to a different origin")
+        raise ValueError(
+            "consultation belongs to a different origin; add --remote "
+            + shlex.quote(record["origin"])
+        )
     genesis, _ = remote.genesis()
     if record["genesis_id"] != genesis["genesis_id"]:
         raise ValueError("consultation belongs to a different genesis")
-    result = remote.call("/api/compute/results/" + job_id)
+    return record
+
+
+def _funded_status(remote, home, job_id):
+    """Look a purchase up. This never sends or repeats a purchase."""
+    record = _funded_record(remote, home, job_id)
+    try:
+        result = remote.call("/api/compute/results/" + job_id)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404:
+            raise
+        # The node may not have seen the request yet, or not kept it.
+        if not operations.sendable_envelope(home, job_id):
+            if operations.funded_state(home, job_id) in (None, "PENDING"):
+                operations.finish_funded(home, job_id, "UNKNOWN")
+        return {
+            "job_id": job_id,
+            "status": "UNKNOWN",
+            "recorded_state": operations.funded_state(home, job_id),
+            "verified": False,
+        }
     receipt = result["receipt"]
     if not receipt:
         # An interruption may leave no receipt. Keep this observation provisional.
         return {"job_id": job_id, "status": "UNCONFIRMED", "verified": False}
     status = result["status"]
     receipts.verify_funded(remote, receipt, record, status)
-    return {
+    operations.finish_funded(home, job_id, status, receipt_id=receipt["receipt_id"])
+    outcome = {
         "job_id": job_id,
         "status": status,
         "receipt_id": receipt["receipt_id"],
         "verified": True,
     }
+    if status == "SETTLED":
+        # The node returns the receipt only. The text exists where it was received.
+        answer = operations.saved_answer(home, job_id, receipt)
+        outcome["answer_saved"] = answer is not None
+        if answer is not None:
+            for name in ("answer", "cited_pages", "procedure_ids"):
+                outcome[name] = answer[name]
+    return outcome
+
+
+def _consultation_status(remote, args, home):
+    job_id = args.job_id
+    outcome = _funded_status(remote, home, job_id)
+    if outcome["status"] != "UNKNOWN":
+        return _with_trust(remote, outcome)
+    envelope = operations.sendable_envelope(home, job_id)
+    if args.resend and envelope is None:
+        raise ValueError(
+            "the signed request has expired, so the node would refuse it; "
+            "nothing was sent"
+        )
+    if args.resend:
+        return _resend(remote, args, home, envelope)
+    steps = ["Keep the handle and look again later."]
+    if envelope:
+        steps = [
+            "If the request never arrived, send the identical signed bytes again now. "
+            "A node accepts them once and only for 30 seconds.",
+            _salon_command(args, "consultation-status", job_id, "--resend"),
+        ]
+    raise Incomplete(
+        "the node has no record of this consultation; that does not prove that "
+        "nothing was charged",
+        outcome,
+        steps,
+    )
+
+
+def _resend(remote, args, home, envelope):
+    """Send the identical bytes. The node's nonce check prevents a second charge."""
+    job_id = args.job_id
+    record = _funded_record(remote, home, job_id)
+    with operations.exclusive(home, "funded"):
+        try:
+            result = remote.call("/api/spec-ask", envelope)
+        except httpx.HTTPStatusError as exc:
+            if _is_refund(exc):
+                return _funded_refusal(remote, args, home, record, exc)
+            # 409 means that the first copy arrived. No refusal here says anything
+            # about that copy, so only the lookup counts.
+            outcome = _funded_status(remote, home, job_id)
+            if outcome["status"] == "UNKNOWN":
+                raise _unknown_purchase(args, job_id, exc) from exc
+            return _with_trust(remote, outcome)
+        except Exception as exc:
+            raise _unknown_purchase(args, job_id, exc) from exc
+        return _funded_answer(remote, args, home, record, result)
+
+
+def _trust(args, origin):
+    with Remote(origin) as remote:
+        host = remote.host
+    if args.replace:
+        record = nodes.replace(host, args.replace)
+    else:
+        record = nodes.known(host)
+    return {"host": host, "record": record}
 
 
 def execute(args):
@@ -496,6 +1055,8 @@ def execute(args):
         from .scope import inventory
 
         return inventory(args.chapter)
+    if args.command == "spec-ask" and args.new_purchase and not args.funded:
+        raise ValueError("--new-purchase needs --funded")
     if args.command == "spec-ask" and args.offline:
         from .spec_help import reading_guide
 
@@ -505,10 +1066,33 @@ def execute(args):
 
         return inspect_local(args)
     home = receipts.state_dir()
+    if args.command == "build-native":
+        from .native_build import build
+
+        library = build(home)
+        return {
+            "library": str(library),
+            "next_steps": [
+                "The client and the signer find this library by themselves. For a "
+                "signer with another WWAA_HOME, set this first.",
+                f"export WWAA_LIBOQS_PATH={shlex.quote(str(library))}",
+            ],
+        }
     origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
+    if args.command == "trust":
+        return _trust(args, origin)
+    if args.command == "doctor":
+        report = doctor.examine(origin, *_signer_paths(args), offline=args.offline)
+        if not report["ready"]:
+            raise Incomplete("a check failed; see next_step in the report", report)
+        return report
     cert_path = getattr(args, "delegation", home / "compute-delegation.json")
     hot, root = map(SignerClient, _signer_paths(args))
     if args.command == "delegate":
+        _require_offer(
+            origin,
+            "funded_consultations" if args.budget_micro_knc else "worker_submission",
+        )
         return worker.authorize(
             cert_path,
             root,
@@ -519,79 +1103,70 @@ def execute(args):
             bond_micro_knc=args.bond_micro_knc,
         )
     if args.command == "worker":
+        _require_offer(origin, "worker_submission")
         return worker.run(origin, cert_path, hot, once=args.once, emit=emit)
     with Remote(origin) as remote:
         if args.command == "consultation-status":
-            return _funded_status(remote, home, args.job_id)
+            return _consultation_status(remote, args, home)
         if args.command == "ping":
             return remote.call("/api/ping")
         if args.command == "receipts":
-            return receipts.export(
+            result = receipts.export(
                 remote, args.cid, args.out, expected_block_hash=args.expect_block
             )
-        if args.command == "spec-ask":
-            data: dict = {"q": " ".join(args.question)}
-            if args.local:
-                data["local"] = 1
-            if args.funded:
-                cert = worker.credentials(cert_path, hot, origin)
-                data = signed_request(cert, hot, "fund", data)
-                job_id = funded_job_id(data["request"])
-                record = {
-                    "job_id": job_id,
-                    "funding_authority_cid": data["request"]["delegation_cid"],
-                    "origin": origin,
-                    "genesis_id": cert["claims"]["audience"]["genesis_id"],
-                    "cost_micro_knc": COST,
-                }
-                receipts.write_json(
-                    home / "funded" / (job_id + ".json"),
-                    record,
-                )
-                print(
-                    f"Funded consultation handle {job_id}", file=sys.stderr, flush=True
-                )
-            result = remote.call("/api/spec-ask", data)
-            receipt = result.pop("receipt", None)
-            if not receipt and (
-                result.get("decision") == "VERIFIED"
-                or result.get("charged_micro_knc", 0) != 0
-                or result.get("settlement_mode") in ("COMMONS_FUNDED", "CALLER_FUNDED")
-                or args.funded
-                and result.get("settlement_mode") != "ABSTAINED"
-            ):
-                raise ValueError("missing consultation receipt")
-            if receipt:
-                if args.funded:
-                    receipts.verify_funded(remote, receipt, record, "SETTLED")
-                else:
-                    receipts.verify_portable(remote, receipt)
-                payload = receipt["payload"]
-                if args.local:
-                    raise ValueError("unexpected settlement for a local lookup")
-                signed_fields = (
-                    "job_id",
-                    "decision",
-                    "claim_cid",
-                    "settlement_mode",
-                    "charged_micro_knc",
-                    "matching_votes",
-                    "committee_mode",
-                )
-                if receipt["kind"] != "SPEC_CONSULTATION" or any(
-                    type(payload[k]) is not type(result[k]) or payload[k] != result[k]
-                    for k in signed_fields
-                ):
-                    raise ValueError("invalid answer receipt")
-                if result.get("claim_cid") != digest(
-                    "WWAA-SPEC-CLAIM-v5.3",
-                    [result["procedure_ids"], result["cited_pages"], result["answer"]],
-                ):
-                    raise ValueError("answer does not match signed claim")
-                receipts.verify_citations(result, payload)
-                result["receipt_id"] = receipt["receipt_id"]
+            if not args.out:
+                # The receipt itself stays free of this client's own statements.
+                print(f"Verified. Trust: {remote.trust}", file=sys.stderr)
             return result
+        if args.command == "spec-ask":
+            if args.funded:
+                return _ask_funded(remote, args, home, cert_path, hot, origin)
+            return _ask(remote, args)
         return _salon(remote, args, hot, root)
+
+
+def _message(exc):
+    """Text that is safe to show. Other libraries' messages can quote peer input."""
+    if isinstance(exc, FileNotFoundError) and exc.filename:
+        return "missing file or socket " + ascii(str(exc.filename))
+    if isinstance(exc, httpx.HTTPStatusError):
+        reason = refusal_reason(exc.response)
+        return f"Request refused (HTTP {exc.response.status_code})" + (
+            f": {reason}" if reason else ""
+        )
+    package = type(exc).__module__.partition(".")[0]
+    ours = package in ("wwaa_client", "wwaa_core", "register_0_client")
+    # Our longest messages quote a host name, two fingerprints and a command.
+    if (ours or type(exc) in (ValueError, PermissionError)) and len(str(exc)) < 800:
+        return ascii(str(exc))
+    # Resolver and TLS errors are OSErrors too, but number their causes differently.
+    system = isinstance(exc, OSError) and type(exc).__module__ == "builtins"
+    if system and exc.errno in errno.errorcode:
+        return f"{os.strerror(exc.errno)} ({type(exc).__name__})"
+    return type(exc).__name__
+
+
+def _connection_help(args, exc):
+    origin = normalize_remote(getattr(args, "remote", DEFAULT_REMOTE))
+    if isinstance(exc, UNSENT):
+        print(
+            f"WWAA client error: could not reach {origin} ({_message(exc)}). "
+            "The request was not sent.",
+            file=sys.stderr,
+        )
+        _print_steps(
+            [
+                "Check the address and your connection. These commands work offline:",
+                "wwaa-client spec-ask --offline QUESTION",
+                "wwaa-client scope",
+            ]
+        )
+        return
+    print(
+        f"WWAA client error: no complete reply from {origin} ({_message(exc)}). "
+        "The node may have received the request.",
+        file=sys.stderr,
+    )
 
 
 def main(argv=None):
@@ -607,8 +1182,17 @@ def main(argv=None):
                 _print_steps(result.get("next_steps", ()))
     except KeyboardInterrupt:
         return 130
+    except Incomplete as exc:
+        emit(exc.result)
+        print(f"WWAA client: {ascii(str(exc))[1:-1]}", file=sys.stderr)
+        _print_steps(exc.steps)
+        return 1
+    except OutcomeUnknown as exc:
+        print(f"WWAA client error: {exc}", file=sys.stderr)
+        _print_steps(exc.steps)
+        return 1
     except httpx.HTTPStatusError as exc:
-        print(f"Request refused (HTTP {exc.response.status_code})", file=sys.stderr)
+        print(_message(exc), file=sys.stderr)
         if args.command == "salon-post" and exc.response.status_code == 403:
             _print_steps(
                 [
@@ -617,23 +1201,20 @@ def main(argv=None):
                 ]
             )
         return 1
-    except (
-        ValueError,
-        TypeError,
-        OSError,
-        KeyError,
-        RuntimeError,
-        httpx.HTTPError,
-        EOFError,
-    ) as exc:
-        # Avoid echoing untrusted control sequences, proposal contents or signer material.
-        if isinstance(exc, FileNotFoundError) and exc.filename:
-            message = "missing file or socket " + ascii(str(exc.filename))
-        elif type(exc) in (ValueError, PermissionError) and len(str(exc)) < 180:
-            message = ascii(str(exc))
-        else:
-            message = type(exc).__name__
-        print(f"WWAA client error: {message}", file=sys.stderr)
+    except CONNECTION as exc:
+        _connection_help(args, exc)
+        return 1
+    except CryptoUnavailable as exc:
+        print(f"WWAA client error: {_message(exc)}", file=sys.stderr)
+        _print_steps(
+            ["wwaa-client build-native", "Then check your setup.", "wwaa-client doctor"]
+        )
+        return 1
+    except Exception as exc:
+        # Never echo control sequences, proposal contents or signer material.
+        print(f"WWAA client error: {_message(exc)}", file=sys.stderr)
+        if os.getenv("WWAA_DEBUG") == "1":
+            traceback.print_exc()
         _salon_recovery(args, exc)
         return 1
     return 0

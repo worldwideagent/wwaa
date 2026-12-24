@@ -17,6 +17,11 @@ from .liquidity_book import validate_book
 from .vouch import Q64
 
 PROFILE = "VOUCH-LIQUIDITY/0.1"
+# 0.2 leaves reservations paid by an excluded account out of operating stock,
+# reports unsettled sales and can stop with CONDITION_MISMATCH. The two schemas
+# can differ on the same cut, so compare only reports of one schema.
+SCHEMA = "WWAA-LIQ-OBSERVATION/0.2"
+SCHEMAS = ("WWAA-LIQ-OBSERVATION/0.1", SCHEMA)
 DAY = 86_400
 SCALE = 1_000_000
 ROLES = {"ledger", "settlement", "rights", "service", "market", "coverage"}
@@ -260,7 +265,7 @@ def observe(book, manifest=None, *, expected_digest=None, previous=None):
     stops = set(book["stop_reasons"])
     report = {
         "profile": PROFILE,
-        "schema": "WWAA-LIQ-OBSERVATION/0.1",
+        "schema": SCHEMA,
         "access_policy": "PRIVATE",
         "stock_unit": "micro-KNC",
         "day_seconds": DAY,
@@ -334,6 +339,9 @@ def observe(book, manifest=None, *, expected_digest=None, previous=None):
     )
     registry = _registry(window, previous, correction, stops)
     stops.update(sales["stop_reasons"])
+    if sales["pending_units"] and not cond.delayed:
+        # The host reports no delay while its own events show unsettled sales.
+        stops.add("CONDITION_MISMATCH")
     if not sales["units"] or not sales["price_micro"]:
         stops.add("NO_REFERENCE_MARKET")
     stock = Fraction(

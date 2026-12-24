@@ -5,6 +5,41 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+# Actions that use someone else's content. Each one needs a right of the same
+# name, whether or not the proposal mentions it. An action that is not listed
+# and names no source is checked against the mandate only.
+CONTENT_USES = frozenset(
+    {
+        "AI_TRAINING",
+        "BUILD_ON",
+        "DISTILL",
+        "EVALUATE",
+        "FINE_TUNE",
+        "PUBLISH",
+        "PUBLISH_EVALUATION",
+        "PUBLISH_SYNTHESIS",
+        "QUOTE",
+        "REDISTRIBUTE",
+        "REMOTE_PROCESS",
+        "REPUBLISH",
+        "SUBLICENSE",
+        "TRAIN",
+    }
+)
+
+# A grant may carry these limits. check_rights does not evaluate them yet, so
+# a grant that has one never gives a yes.
+UNEVALUATED_LIMITS = frozenset(
+    {"audience", "purpose", "not_before", "expires_at", "remaining_depth"}
+)
+UNEVALUATED_DUTIES = frozenset({"critical", "obligations", "duties"})
+
+
+def content_use(action: str) -> str | None:
+    """The right this action needs, or None if it is not a listed content use."""
+    name = action.upper().replace("-", "_").replace(" ", "_")
+    return name if name in CONTENT_USES else None
+
 
 @dataclass(frozen=True)
 class Mandate:
@@ -68,6 +103,12 @@ class Mandate:
         )
 
 
+def _has_unevaluated_terms(grant) -> bool:
+    return any(key in grant for key in UNEVALUATED_LIMITS) or any(
+        grant.get(key) for key in UNEVALUATED_DUTIES
+    )
+
+
 def check_rights(
     root: str,
     graph: Mapping[str, dict],
@@ -76,11 +117,16 @@ def check_rights(
     max_nodes: int = 128,
     max_edges: int = 512,
 ) -> str:
-    """Check the root and every dependency. Incomplete graphs never authorize."""
+    """Check the root and every dependency. Incomplete graphs never authorize.
+
+    A grant with critical terms, duties or a limit on audience, purpose, time or
+    depth gives INDETERMINATE, because this function cannot check them. So does
+    an empty `required`. Other unknown members are ignored.
+    """
     visited, stack = set(), set()
     pending, remaining = [(root, False)], max_edges
     required = frozenset(required)
-    incomplete = False
+    incomplete = not required
     while pending:
         node, exiting = pending.pop()
         if exiting:
@@ -97,7 +143,7 @@ def check_rights(
             continue
         if grant.get("revoked") is True:
             return "DENY"
-        if grant.get("revoked", False) is not False:
+        if grant.get("revoked", False) is not False or _has_unevaluated_terms(grant):
             incomplete = True
         allowed = grant.get("rights")
         if not isinstance(allowed, (set, frozenset, list, tuple)) or any(

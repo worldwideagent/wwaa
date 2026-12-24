@@ -1,12 +1,21 @@
-"""Public cooperative compute protocol. No server or private-key imports."""
+"""Public cooperative compute protocol. No server or private-key imports.
+
+A receiver has more to do than authenticate. `verify_request` checks who signed a
+request and what the grant allows. `admit_request` also admits each request once,
+counts cumulative spending and refuses revoked grants.
+"""
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import sqlite3
 import time
 from collections.abc import Iterable
+from contextlib import closing
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from .canonical import (
@@ -22,6 +31,9 @@ DELEGATION = "WWAA-COMPUTE-DELEGATION-v5.3"
 REQUEST = "WWAA-COMPUTE-REQUEST-v5.3"
 COST = 10_000_000
 RIGHTS_COST = 2_000_000
+MAX_GRANT_SECONDS = 365 * 86400
+REQUEST_WINDOW = 30
+MAX_REPLY = 2 * 1024 * 1024
 
 
 def compute_audience(genesis: dict, origin: str) -> dict:
@@ -126,6 +138,8 @@ def delegate(
         raise ValueError("invalid delegation limits")
     if not duration:
         raise ValueError("empty delegation lifetime")
+    if duration > MAX_GRANT_SECONDS:
+        raise ValueError("a compute grant can last at most 365 days")
     issued = int(time.time())
     root_pk = root_signer.public_keys()["128s"]
     claims = {
@@ -203,7 +217,14 @@ def verify_request(
     genesis: dict | None = None,
     origin: str | None = None,
 ) -> tuple[dict, dict]:
-    """Scoped use requires both trusted genesis and actual receiving origin."""
+    """Authenticate one request. This does not admit it.
+
+    Scoped use requires both a trusted genesis and the actual receiving origin.
+    The same bytes verify again for 30 seconds, and nothing here counts earlier
+    spending. Before acting, a receiver must also refuse a repeated nonce, stop at
+    the grant's cumulative budget and refuse a revoked grant, all in one durable
+    step. `admit_request` does this.
+    """
     from .crypto import verify
 
     cert, request = envelope["delegation"], envelope["request"]
@@ -261,7 +282,7 @@ def verify_request(
         not claims["issued_at"] <= now < claims["expires_at"]
         or type(request["timestamp"]) is not int
         or not claims["issued_at"] <= request["timestamp"] < claims["expires_at"]
-        or abs(now - request["timestamp"]) > 30
+        or abs(now - request["timestamp"]) > REQUEST_WINDOW
         or not isinstance(request["nonce"], str)
         or not re.fullmatch("[0-9a-f]{32}", request["nonce"])
         or not isinstance(request["payload"], dict)
@@ -282,6 +303,109 @@ def verify_request(
         unb64(envelope["signature"], 17088),
     ):
         raise ValueError("invalid compute signatures")
+    # The client helper checks this too, but a modified client can skip it.
+    if request["action"] == "fund" and claims["budget_micro_knc"] < COST:
+        raise ValueError("grant budget below one consultation")
+    return claims, request
+
+
+class AdmissionStore:
+    """A reference record of admitted requests, in one SQLite file.
+
+    All receivers that accept the same grants must share one store. Each call uses
+    its own connection, so threads and processes can use the same file.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        with closing(self._connect()) as db:
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS admitted(
+                    delegation_cid TEXT, nonce TEXT, cost INTEGER NOT NULL,
+                    keep_until INTEGER NOT NULL, PRIMARY KEY(delegation_cid, nonce))"""
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS revoked(delegation_cid TEXT PRIMARY KEY)"
+            )
+
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        # EXTRA also syncs the folder, so an admission survives a power loss.
+        db.execute("PRAGMA synchronous=EXTRA")
+        return db
+
+    def admit(self, delegation_cid, nonce, cost, budget, expires_at, timestamp, *, now):
+        """Record one request, or refuse it. The record is durable on return."""
+        # A spending row must outlive every request that the grant could still make.
+        # Others only need to outlive the time in which the same bytes verify.
+        keep_until = expires_at if cost else timestamp + 2 * REQUEST_WINDOW
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "DELETE FROM admitted WHERE keep_until<?", (now - 2 * REQUEST_WINDOW,)
+            )
+            if db.execute(
+                "SELECT 1 FROM revoked WHERE delegation_cid=?", (delegation_cid,)
+            ).fetchone():
+                raise ValueError("compute grant was revoked")
+            if db.execute(
+                "SELECT 1 FROM admitted WHERE delegation_cid=? AND nonce=?",
+                (delegation_cid, nonce),
+            ).fetchone():
+                raise ValueError("compute request was already admitted")
+            (spent,) = db.execute(
+                "SELECT coalesce(sum(cost),0) FROM admitted WHERE delegation_cid=?",
+                (delegation_cid,),
+            ).fetchone()
+            if cost and spent + cost > budget:
+                raise ValueError("compute grant budget exhausted")
+            db.execute(
+                "INSERT INTO admitted VALUES(?,?,?,?)",
+                (delegation_cid, nonce, cost, keep_until),
+            )
+            db.execute("COMMIT")
+
+    def release(self, delegation_cid, nonce):
+        """Return budget after a recorded refund. Never call this for a timeout."""
+        with closing(self._connect()) as db:
+            db.execute(
+                "UPDATE admitted SET cost=0 WHERE delegation_cid=? AND nonce=?",
+                (delegation_cid, nonce),
+            )
+
+    def revoke(self, delegation_cid):
+        with closing(self._connect()) as db:
+            db.execute("INSERT OR IGNORE INTO revoked VALUES(?)", (delegation_cid,))
+
+
+def admit_request(
+    envelope: dict,
+    now: int,
+    actions,
+    genesis: dict,
+    origin: str,
+    store: AdmissionStore,
+    *,
+    max_lifetime: int = MAX_GRANT_SECONDS,
+) -> tuple[dict, dict]:
+    """Authenticate a request, then admit it once within its grant.
+
+    `store` needs the admit method of AdmissionStore. A node that keeps its own
+    accounts can offer the same method on its own database.
+    """
+    claims, request = verify_request(envelope, now, actions, genesis, origin)
+    if claims["expires_at"] - claims["issued_at"] > max_lifetime:
+        raise ValueError("compute grant lifetime above this receiver's limit")
+    store.admit(
+        request["delegation_cid"],
+        request["nonce"],
+        COST if request["action"] == "fund" else 0,
+        claims["budget_micro_knc"],
+        claims["expires_at"],
+        request["timestamp"],
+        now=now,
+    )
     return claims, request
 
 
@@ -377,8 +501,59 @@ def check_commitments(lease: dict, commit: dict, response: dict):
         raise ValueError("missing or changed committee commitment")
 
 
-def worker_once(remote: str, delegation: dict, hot_signer) -> dict:
-    """Poll once, then commit before the server opens the reveal window."""
+def _post_over_wwap(remote, path, body):
+    """Give a refused WWAP reply the same exception as its HTTPS counterpart."""
+    import httpx
+
+    from .wwap_wire import Op, refusal_status, wwap_request
+
+    op = Op.COMPUTE_LEASE_POLL if path.endswith("/leases") else Op.COMPUTE_SUBMIT
+    result = wwap_request(remote, op, body)
+    status = refusal_status(result)
+    if status:
+        httpx.Response(
+            status,
+            content=canonical_bytes(result),
+            request=httpx.Request("POST", "https://" + urlsplit(remote).netloc + path),
+        ).raise_for_status()
+    return result
+
+
+def _post_over_http(client, url, body):
+    import httpx
+
+    with client.stream(
+        "POST",
+        url,
+        content=canonical_bytes(body),
+        headers={"content-type": "application/json"},
+    ) as response:
+        raw = bytearray()
+        for chunk in response.iter_bytes():
+            raw.extend(chunk)
+            if len(raw) > MAX_REPLY:
+                raise ValueError("compute reply exceeds 2 MiB")
+    wait = response.headers.get("retry-after")
+    reply = httpx.Response(
+        response.status_code,
+        headers={"Retry-After": wait} if wait else None,
+        content=bytes(raw),
+        request=response.request,
+    )
+    reply.raise_for_status()
+    return strict_loads(reply.content)
+
+
+def worker_once(
+    remote: str, delegation: dict, hot_signer, call=None, sealed=None
+) -> dict:
+    """Poll once, then commit before the server opens the reveal window.
+
+    `call(path, body)` sends one signed request. The default opens its own
+    connection. `sealed` receives the job ID and commitment before the result is
+    revealed, so a caller can look the job up if that last reply is lost. A
+    refusal raises httpx.HTTPStatusError over HTTPS and WWAP.
+    """
     import httpx
 
     audience = delegation["claims"]["audience"]
@@ -387,22 +562,12 @@ def worker_once(remote: str, delegation: dict, hot_signer) -> dict:
 
     def post(client, action, payload):
         body = signed_request(delegation, hot_signer, action, payload)
+        path = "/api/compute/" + ("leases" if action == "lease" else "submit")
+        if call is not None:
+            return call(path, body)
         if remote.startswith("wwap://"):
-            from .wwap_wire import Op, wwap_request
-
-            return wwap_request(
-                remote,
-                Op.COMPUTE_LEASE_POLL if action == "lease" else Op.COMPUTE_SUBMIT,
-                body,
-            )
-        endpoint = "leases" if action == "lease" else "submit"
-        response = client.post(
-            f"{remote.rstrip('/')}/api/compute/{endpoint}",
-            content=canonical_bytes(body),
-            headers={"content-type": "application/json"},
-        )
-        response.raise_for_status()
-        return strict_loads(response.content)
+            return _post_over_wwap(remote, path, body)
+        return _post_over_http(client, remote.rstrip("/") + path, body)
 
     with httpx.Client(timeout=15.0, trust_env=False) as client:
         lease = post(client, "lease", {})
@@ -415,6 +580,8 @@ def worker_once(remote: str, delegation: dict, hot_signer) -> dict:
         if response.get("status") != "REVEAL":
             return response
         check_commitments(lease, commit, response)
+        if sealed is not None:
+            sealed({"job_id": lease["job_id"], "commitment": commit["commitment"]})
         submitted = post(client, "reveal", reveal)
         if submitted.get("status") == "RECEIVED":
             if submitted.get("job_id") != lease["job_id"]:

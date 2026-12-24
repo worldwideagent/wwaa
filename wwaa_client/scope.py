@@ -128,7 +128,7 @@ _CHAPTERS = (
         "client",
         "wwaa_core/ledger.py",
         "tests/test_protocol_invariants.py",
-        "Verify receipt contents and inclusion against supplied node material",
+        "Verify receipt contents and inclusion against supplied node material. Whole-payload disclosure only, no holder binding",
         "An independent archive, live grant, authority continuity or proof of non-use",
     ),
     (

@@ -87,6 +87,7 @@ def test_sync_failure_blocks_funded_submission(tmp_path, monkeypatch, fault):
     remote = Mock()
     monkeypatch.setattr(cli, "Remote", lambda _: nullcontext(remote))
     monkeypatch.setattr(cli, "SignerClient", lambda _: object())
+    monkeypatch.setattr(cli.doctor, "require_offer", lambda *_: None)
     cert = {"claims": {"audience": {"genesis_id": "a" * 64}}}
     monkeypatch.setattr(cli.worker, "credentials", lambda *_: cert)
     request = {"request": {"delegation_cid": "b" * 64}}

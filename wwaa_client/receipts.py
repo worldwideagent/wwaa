@@ -6,6 +6,7 @@ import os
 import re
 import sysconfig
 import tempfile
+from contextlib import contextmanager
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -47,6 +48,21 @@ def _prepare_directory(folder: Path) -> None:
     for directory in reversed(pending):
         directory.mkdir(mode=0o700, exist_ok=True)
         _sync_directory(directory.parent)
+
+
+@contextmanager
+def file_lock(path, *, wait=True):
+    """Hold one lock across a read, a decision and a write. It ends with the process."""
+    # Reading and the offline guide also work on systems without this module.
+    import fcntl
+
+    _prepare_directory(path.parent)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+    finally:
+        os.close(fd)
 
 
 def write_json(path, obj):
@@ -97,6 +113,9 @@ def verify_portable(remote, receipt: dict, *, expected_genesis_id=None) -> None:
         or not verify_receipt(receipt, key)
     ):
         raise ValueError("receipt verification failed")
+    remember = getattr(remote, "remember_block", None)
+    if callable(remember):
+        remember(anchor["genesis_id"], receipt)
 
 
 def export(remote, cid: str, out=None, *, expected_block_hash: str | None = None):
@@ -124,6 +143,7 @@ def export(remote, cid: str, out=None, *, expected_block_hash: str | None = None
         return {
             "receipt_id": cid,
             "verified": True,
+            "trust": getattr(remote, "trust", None),
             "scope": "signed_block_inclusion",
             "block_hash": receipt["block_hash"],
             "checkpoint_matched": expected_block_hash is not None,
@@ -263,15 +283,51 @@ def _archived_links():
     raise ValueError("missing historical citation archive")
 
 
+def _page_links(pages, *, current):
+    """Build the publisher's links for these pages, or refuse an unknown page."""
+    links = {}
+    for page in pages:
+        original = type(page) is int and 1 <= page <= 748
+        if not original and not (
+            current and isinstance(page, str) and page in _INSERTIONS
+        ):
+            raise ValueError("unknown specification folio")
+        label = str(page)
+        links[label] = (
+            f"{_MASTER}#page-{label}" if current else _archived_links()[label]
+        )
+    return links
+
+
+def local_page_links(result):
+    """Rebuild the links of an unsigned answer. None if its edition is unknown."""
+    source = result.get("specification_version"), result.get("specification_revision")
+    current = source == (CITATION_VERSION, CITATION_REVISION)
+    pages = result.get("cited_pages")
+    if not isinstance(pages, list) or not (
+        current or source == (GUIDE_EDITION, GUIDE_REVISION)
+    ):
+        return None
+    try:
+        return _page_links(pages, current=current)
+    except ValueError:
+        return None
+
+
 def verify_citations(result, payload):
-    """Pin source metadata after the caller verifies the receipt and claim."""
+    """Check source metadata after the caller verified the receipt and the claim.
+
+    Return VERIFIED, NOT_STATED for an answer without source metadata, or
+    UNKNOWN_EDITION if this SDK does not know the stated edition. The answer is
+    then still the signed one, but nobody checked its page links.
+    """
     fields = ("specification_version", "specification_revision", "page_urls")
     if not any(field in payload or field in result for field in fields):
         # Original WWAP/5.3 answers carried no source metadata. Never assign
         # them a later edition, including any of its inserted folios.
         if any(type(page) is not int for page in result["cited_pages"]):
             raise ValueError("historical claims require integer pages")
-        return
+        return "NOT_STATED"
     if any(
         field not in payload or field not in result or result[field] != payload[field]
         for field in fields
@@ -281,6 +337,12 @@ def verify_citations(result, payload):
     source = (payload["specification_version"], payload["specification_revision"])
     current = source == (CITATION_VERSION, CITATION_REVISION)
     if not current and source != (GUIDE_EDITION, GUIDE_REVISION):
+        version = source[0]
+        if isinstance(version, str) and version not in (
+            CITATION_VERSION,
+            GUIDE_EDITION,
+        ):
+            return "UNKNOWN_EDITION"
         raise ValueError("unknown specification edition or revision")
 
     links, pages = payload["page_urls"], result.get("cited_pages")
@@ -290,19 +352,9 @@ def verify_citations(result, payload):
         or len(links) != len(pages)
     ):
         raise ValueError("invalid specification reference")
-    expected = {}
-    for page in pages:
-        original = type(page) is int and 1 <= page <= 748
-        if not original and not (
-            current and isinstance(page, str) and page in _INSERTIONS
-        ):
-            raise ValueError("unknown specification folio")
-        label = str(page)
-        expected[label] = (
-            f"{_MASTER}#page-{label}" if current else _archived_links()[label]
-        )
-    if links != expected:
+    if links != _page_links(pages, current=current):
         raise ValueError("citation link does not match its page and edition")
+    return "VERIFIED"
 
 
 def receipt_path(client):

@@ -1,14 +1,25 @@
-"""Signed Register 0 operations. Key material stays in the isolated signer."""
+"""Signed Register 0 operations. Key material stays in the isolated signer.
+
+Admission under WWAA-REG0-v5.3 proves that the applicant holds the keys. It does
+not prove that they meant to join one particular node: neither the probe, the
+challenge nor the submission names a node, so another node can relay them. The
+relaying node gets no key and no right to post.
+"""
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import os
+import re
 import secrets
+import sqlite3
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from cryptography.exceptions import InvalidTag
 
 from wwaa_core.canonical import (
     b64,
@@ -24,10 +35,189 @@ from wwaa_core.identity import verify_genesis
 from wwaa_core.ledger import verify_receipt
 from wwaa_core.signer_client import SignerClient
 
-from .crypto_envelope import open_envelope, recipients, seal_message
+from .crypto_envelope import (
+    _binding,
+    _wrap_key,
+    open_envelope,
+    recipients,
+    seal_message,
+)
 from .schemas import DENY, PROBE_ACTIONS, SOLVER_ACTIONS, Certificate
 
 DEFAULT_REMOTE = "https://worldwideagent.ai"
+LOCAL_HOSTS = ("127.0.0.1", "::1", "localhost", "testserver")
+# A node accepts a message only this long after the time stated in it. The margin
+# covers a clock that differs from the node's.
+POST_WINDOW = 300
+CLOCK_MARGIN = 60
+
+log = logging.getLogger("wwaa.salon")
+
+
+class NoMatchingKey(ValueError):
+    """The envelope is authentic, but no key generation of this signer opens it."""
+
+
+def _already_stored(response):
+    """A duplicate shard is refused, which confirms that the first copy arrived."""
+    if response.status_code != 409:
+        return False
+    try:
+        body = strict_loads(response.content)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(body, dict) and "SHARD_ALREADY_STORED" in (
+        body.get("detail"),
+        body.get("reason"),
+        body.get("status"),
+    )
+
+
+def _signer_call(signer, request):
+    """Try one narrow signer operation. None means: use the older general one.
+
+    Signers in this process and signers from earlier releases do not have the
+    narrow operations. A policy file refuses the general ones as well.
+    """
+    if not isinstance(signer, SignerClient):
+        return None
+    try:
+        return {"result": signer._call(request)}
+    except PermissionError:
+        return None
+
+
+class _CapsuleSigner:
+    """The view of a signer that open_envelope gets: one capsule of one envelope.
+
+    The signer tries every key generation it still holds, because a v5.3 capsule
+    does not name the key that it was sealed to.
+    """
+
+    def __init__(self, signer, envelope, recipient):
+        self.signer, self.message = signer, envelope["message_cid"]
+        self.capsule = next(
+            c
+            for c in envelope["recipient_kem_capsules"]
+            if c["recipient_pk_fingerprint"] == recipient
+        )
+
+    def decapsulate(self, ct):
+        answer = _signer_call(
+            self.signer,
+            {"op": "OPEN_CAPSULE", "capsule": self.capsule, "message_cid": self.message},
+        )
+        if answer is None:
+            secret = self.signer.decapsulate(ct)
+            if not self._opens(secret):
+                raise NoMatchingKey("no key generation opens this message")
+            return secret
+        if answer["result"] is None:
+            raise NoMatchingKey("no key generation opens this message")
+        return unb64(answer["result"]["shared_secret"], 16)
+
+    def _opens(self, secret):
+        fp = self.capsule["recipient_pk_fingerprint"]
+        try:
+            _wrap_key(secret, fp).decrypt(
+                unb64(self.capsule["wrap_nonce_b64"], 12),
+                unb64(self.capsule["wrapped_seed_b64"], 48),
+                _binding(self.message, fp),
+            )
+        except InvalidTag:
+            return False
+        return True
+
+
+class RosterMemory:
+    """The newest delegation seen for each member of each node.
+
+    A relay can serve an old roster whose signatures are still valid. Comparing
+    it with what this client saw before shows the step back.
+    """
+
+    def __init__(self, path):
+        self.path = Path(path)
+
+    @staticmethod
+    def _entries(roster):
+        for m in roster:
+            cert = m["certificate"]
+            cid = digest("WWAA-CLIENT-SEEN-CERTIFICATE", cert) if cert else ""
+            yield m["root_pk_fingerprint"], m["delegation_seq"], cid
+
+    def known(self, genesis_id):
+        """What is on record for the members of one node."""
+        if not self.path.is_file():
+            return {}
+        # Writable, because SQLite must finish the rollback after an interrupted write.
+        uri = self.path.resolve().as_uri() + "?mode=rw"
+        try:
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
+                if not db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='seen'"
+                ).fetchone():
+                    return {}  # The first write was interrupted.
+                rows = db.execute(
+                    """SELECT root_fp, delegation_seq, certificate_cid FROM seen
+                       WHERE genesis_id=?""",
+                    (genesis_id,),
+                )
+                return {fp: (seq, cid) for fp, seq, cid in rows}
+        except sqlite3.DatabaseError as exc:
+            raise ValueError(
+                f"cannot read {self.path} ({exc}); restore it or move it aside"
+            ) from None
+
+    def check(self, genesis_id, roster, known=None):
+        """Refuse a roster that is older than the record.
+
+        Pass `known` as it was before the roster was requested. Another process can
+        record a newer roster while this one is still on its way.
+        """
+        known = self.known(genesis_id) if known is None else dict(known)
+        for fp, seq, cid in self._entries(roster):
+            before = known.pop(fp, None)
+            if before and (seq < before[0] or (seq == before[0] and cid != before[1])):
+                self._refuse(fp)
+        for fp in known:
+            self._refuse(fp)
+
+    def _refuse(self, fp):
+        raise ValueError(
+            f"the node shows an older roster than before for member {fp[:16]}; ask its "
+            f"operator, and remove {self.path.name} only to accept the older one"
+        )
+
+    def remember(self, genesis_id, roster):
+        """Record the roster. A full or read-only disk does not stop the work."""
+        try:
+            self._write(genesis_id, roster)
+        except (sqlite3.OperationalError, OSError) as exc:
+            log.warning("Could not record the roster in %s: %s", self.path, exc)
+
+    def _write(self, genesis_id, roster):
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Create the file first, so that SQLite never makes it readable to others.
+        os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
+        with contextlib.closing(
+            sqlite3.connect(self.path, timeout=5, isolation_level=None)
+        ) as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS seen(
+                    genesis_id TEXT, root_fp TEXT, delegation_seq INTEGER NOT NULL,
+                    certificate_cid TEXT NOT NULL, PRIMARY KEY(genesis_id, root_fp))"""
+            )
+            db.executemany(
+                """INSERT INTO seen VALUES(?,?,?,?)
+                   ON CONFLICT(genesis_id, root_fp) DO UPDATE SET
+                     delegation_seq=excluded.delegation_seq,
+                     certificate_cid=excluded.certificate_cid
+                   WHERE excluded.delegation_seq > seen.delegation_seq""",
+                [(genesis_id, *entry) for entry in self._entries(roster)],
+            )
+            db.execute("COMMIT")
 
 
 class SalonClient:
@@ -39,6 +229,7 @@ class SalonClient:
         genesis=None,
         session=None,
         root_signer=None,
+        state_dir=None,
     ):
         self.remote = remote.rstrip("/")
         origin = urlsplit(self.remote)
@@ -51,22 +242,69 @@ class SalonClient:
             raise ValueError("remote signer requests require HTTPS")
         self.signer = signer or SignerClient()
         self.root_signer = root_signer or self.signer
-        self.session = session or httpx.Client(timeout=40, follow_redirects=False)
+        # The client package imports this module, so import it only when needed.
+        from wwaa_client import nodes
+        from wwaa_client.remote import Remote
+
+        self.session = session or Remote(self.remote)
         if isinstance(genesis, (Path, str)):
             genesis = strict_loads(Path(genesis).read_bytes())
+        fetched = genesis is None
         self.genesis = genesis or self._request("GET", "/genesis_block.json")
         self.node = verify_genesis(self.genesis, os.getenv("WWAA_FOUNDER_FINGERPRINT"))
-        if origin.hostname != self.genesis.get("domain") and origin.hostname not in (
-            "127.0.0.1",
-            "::1",
-            "localhost",
-            "testserver",
+        if (
+            origin.hostname != self.genesis.get("domain")
+            and origin.hostname not in LOCAL_HOSTS
         ):
             raise ValueError("genesis belongs to a different domain")
+        # A genesis that the caller supplies is the caller's own pin.
+        self.trust = nodes.PINNED
+        if fetched:
+            self.trust = nodes.accept(
+                origin.hostname, self.genesis, os.getenv(nodes.FOUNDER_ENV)
+            )
         self.epoch = self.genesis["active_policy_epoch"]
         self._identities = {self.epoch: (self.genesis, self.node)}
         self.roster_seq = 0
         self._checked = {}
+        self._root_public = None
+        # Authentic messages that inbox() held back, with the reason.
+        self.unreadable = []
+        home = state_dir or Path(os.getenv("WWAA_HOME", "~/.wwaa")).expanduser()
+        self.memory = RosterMemory(Path(home) / "roster-seen.sqlite")
+
+    def _require_live(self):
+        """New operations need live node and Founder delegations.
+
+        The constructor accepts expired ones, so that old receipts stay readable.
+        """
+        try:
+            verify_genesis(
+                self.genesis,
+                self.genesis["founder_root_pk_shake256"],
+                active_at=int(time.time()),
+            )
+        except ValueError:
+            raise PermissionError(
+                "the node or Founder delegation has expired; no new operation was sent"
+            ) from None
+
+    def _require_confirmed_node(self):
+        """Do not send private text or new membership to a node nobody confirmed."""
+        host = urlsplit(self.remote).hostname
+        if self.trust == "PINNED" or host in LOCAL_HOSTS:
+            return
+        founder = self.genesis["founder_root_pk_shake256"]
+        raise PermissionError(
+            f"the founder of {host} is not confirmed. Compare {founder} with a copy "
+            f"from another channel, then run: wwaa-client trust --replace {founder}"
+        )
+
+    @staticmethod
+    def _is_current(cert):
+        # Another machine issued it, and its clock may be a little ahead.
+        now = int(time.time())
+        return bool(cert) and cert["issued_at"] - CLOCK_MARGIN <= now < cert["expires_at"]
 
     def _request(self, method, route, data=None, **params):
         response = self.session.request(
@@ -93,7 +331,10 @@ class SalonClient:
     def _keys(self):
         keys = self.signer.public_keys()
         if self.root_signer is not self.signer:
-            keys = {**keys, "128s": self.root_signer.public_keys()["128s"]}
+            # The root signer stops after one grant, so ask for its key once.
+            if self._root_public is None:
+                self._root_public = self.root_signer.public_keys()["128s"]
+            keys = {**keys, "128s": self._root_public}
         return keys
 
     @property
@@ -156,6 +397,9 @@ class SalonClient:
         return payload
 
     def challenge(self):
+        """Ask for an admission challenge. See the module text on what it proves."""
+        self._require_live()
+        self._require_confirmed_node()
         self.capability()
         challenge = self._send("/challenge", self.challenge_request())
         self._check_challenge(challenge)
@@ -193,12 +437,27 @@ class SalonClient:
             raise ValueError("invalid receipt or Merkle opening")
         return receipt["payload"]
 
-    def solve(self, challenge: dict, proposal: dict):
-        payload = self._check_challenge(challenge)
+    def _challenge_proof(self, payload, cid):
+        answer = _signer_call(
+            self.signer,
+            {
+                "op": "ANSWER_CHALLENGE",
+                "ciphertext": payload["kem_ciphertext_b64"],
+                "challenge_id": payload["challenge_id"],
+                "submission_cid": cid,
+            },
+        )
+        if answer is not None:
+            return b64(unb64(answer["result"], 32))
         secret = self.signer.decapsulate(unb64(payload["kem_ciphertext_b64"], 9752))
         nonce = shake(
             "WWAA-REG0-CHALLENGE-v5.3", secret + payload["challenge_id"].encode()
         )
+        return b64(shake("WWAA-REG0-PROOF", nonce + bytes.fromhex(cid)))
+
+    def solve(self, challenge: dict, proposal: dict):
+        self._require_live()
+        payload = self._check_challenge(challenge)
         body = {
             "active_challenge_id": payload["active_challenge_id"],
             "challenge_id": payload["challenge_id"],
@@ -209,7 +468,7 @@ class SalonClient:
         cid = digest("WWAA-REG0-SUBMISSION-v5.3", body)
         body.update(
             submission_cid=cid,
-            kem_proof_b64=b64(shake("WWAA-REG0-PROOF", nonce + bytes.fromhex(cid))),
+            kem_proof_b64=self._challenge_proof(payload, cid),
         )
         result = self._send("/verify", self._signed(body))
         receipt = result["receipt"]
@@ -295,6 +554,7 @@ class SalonClient:
             raise ValueError("invalid roster delegation")
 
     def members(self):
+        known = self.memory.known(self.genesis["genesis_id"])
         roster, cursor, seen = [], 0, set()
         while cursor is not None:
             page = self._request(
@@ -319,6 +579,7 @@ class SalonClient:
             if type(nxt) is not int or nxt != len(roster) or nxt <= cursor:
                 raise ValueError("truncated roster")
             cursor = nxt
+        self.memory.check(self.genesis["genesis_id"], roster, known)
         return roster
 
     def _verify_binding(self, row):
@@ -394,6 +655,8 @@ class SalonClient:
         member = self.membership()
         if member["member_seq"] == 0:
             raise PermissionError("Founder rotation requires a signed Genesis epoch")
+        if not revoke:  # Nothing here may stop the member from ending a stolen key.
+            self._require_live()
         keys, now = self._keys(), int(time.time())
         if actions is None:
             actions = SOLVER_ACTIONS
@@ -435,11 +698,54 @@ class SalonClient:
         draft_payload=None,
         bond_commitment=None,
         delegation_cert=None,
+        allow_expired_recipients=False,
+        before_send=None,
     ):
+        """Seal one message and send it.
+
+        `before_send` receives the sealed message first. Store it there, because a
+        second call to post after a lost reply creates a second message, and with
+        a bond a second stake. Finish a stored message with resume_post.
+        """
+        prepared = self.prepare_post(
+            text,
+            mode,
+            lane=lane,
+            subject=subject,
+            parent_cid=parent_cid,
+            vouches=vouches,
+            draft_payload=draft_payload,
+            bond_commitment=bond_commitment,
+            delegation_cert=delegation_cert,
+            allow_expired_recipients=allow_expired_recipients,
+        )
+        if before_send is not None:
+            before_send(prepared)
+        return self.send_prepared(prepared)
+
+    def prepare_post(
+        self,
+        text,
+        mode="FOUNDER_ONLY",
+        *,
+        lane="OPEN_BLOCKERS",
+        subject="",
+        parent_cid=None,
+        vouches=None,
+        draft_payload=None,
+        bond_commitment=None,
+        delegation_cert=None,
+        allow_expired_recipients=False,
+    ):
+        """Seal one message without sending it. The result is plain JSON."""
+        self._require_live()
+        self._require_confirmed_node()
         roster = self.members()
         member = self.membership(roster)
         if member["revoked"] or not (member["delegation_seq"] or delegation_cert):
             raise PermissionError("active operational delegation required")
+        if not self._is_current(delegation_cert or member["certificate"]):
+            raise PermissionError("your delegation has expired; renew it before posting")
         body = (
             text
             if isinstance(text, dict)
@@ -453,10 +759,21 @@ class SalonClient:
                 "draft_payload": draft_payload,
             }
         )
-        for destination in recipients(
-            roster, member["root_pk_fingerprint"], body["audience"]
-        ):
+        audience = recipients(roster, member["root_pk_fingerprint"], body["audience"])
+        # A member without a certificate is probe-only and reads with its probe key.
+        expired = [
+            m["root_pk_fingerprint"][:16]
+            for m in audience
+            if m is not member and m["certificate"] and not self._is_current(m["certificate"])
+        ]
+        if expired and not allow_expired_recipients:
+            raise PermissionError(
+                f"{len(expired)} recipients have expired delegations: "
+                f"{', '.join(expired[:3])}. Post again with allow_expired_recipients"
+            )
+        for destination in audience:
             self._verify_binding(destination)
+        self.memory.remember(self.genesis["genesis_id"], roster)
         shards = seal_message(
             body,
             roster,
@@ -467,19 +784,112 @@ class SalonClient:
             bond_commitment=bond_commitment,
             delegation_cert=delegation_cert,
         )
-        results = []
+        return {
+            "message_cid": shards[0]["message_cid"],
+            "hold_id": self._hold_id(shards[0]),
+            "created_epoch": shards[0]["created_epoch"],
+            "shards": shards,
+            "stored": [],
+        }
+
+    def send_prepared(self, prepared):
+        """Send the shards that are not in prepared["stored"] and add them to it."""
+        shards = prepared["shards"]
+        result = {
+            "message_cid": prepared["message_cid"],
+            "hold_id": prepared["hold_id"],
+            "draft_id": self._draft_id(shards[0]),
+        }
         for shard in shards:
-            ack = self._send("/salon", shard)
-            if (
-                ack["envelope_cid"] != shard["envelope_cid"]
-                or ack["message_cid"] != shard["message_cid"]
-                or ack["hold_id"] != self._hold_id(shard)
-                or ack["draft_id"]
-                != (None if shard["shard_index"] else self._draft_id(shard))
-            ):
-                raise ValueError("salon acknowledgement mismatch")
-            results.append(ack)
-        return {**results[0], "shard_count": len(results)}
+            if shard["envelope_cid"] in prepared["stored"]:
+                continue
+            try:
+                ack = self._send("/salon", shard)
+            except httpx.HTTPStatusError as exc:
+                if not _already_stored(exc.response):
+                    raise
+            else:
+                self._check_ack(shard, ack)
+                if not shard["shard_index"]:
+                    result = ack
+            prepared["stored"].append(shard["envelope_cid"])
+        return {**result, "shard_count": len(shards)}
+
+    def _check_ack(self, shard, ack):
+        if (
+            ack["envelope_cid"] != shard["envelope_cid"]
+            or ack["message_cid"] != shard["message_cid"]
+            or ack["hold_id"] != self._hold_id(shard)
+            or ack["draft_id"]
+            != (None if shard["shard_index"] else self._draft_id(shard))
+        ):
+            raise ValueError("salon acknowledgement mismatch")
+
+    def stored_shards(self, prepared, *, max_pages=10_000):
+        """List this message's shards that the node returns unchanged."""
+        wanted = {shard["envelope_cid"]: shard for shard in prepared["shards"]}
+        found, cursor = [], 0
+        for _ in range(max_pages):
+            page = self._salon_page(cursor)
+            for envelope in page["envelopes"]:
+                cid = envelope.get("envelope_cid")
+                shard = wanted.get(cid)
+                if (
+                    shard
+                    and cid not in found
+                    and all(envelope.get(key) == shard[key] for key in shard)
+                ):
+                    found.append(cid)
+            if not page["envelopes"] or len(found) == len(wanted):
+                return found
+            if type(page["next_cursor"]) is not int or page["next_cursor"] <= cursor:
+                raise ValueError("salon cursor does not advance")
+            cursor = page["next_cursor"]
+        raise ValueError("the salon is too long to search; raise max_pages")
+
+    def _salon_page(self, cursor, *, tries=5):
+        """Read one page. A long salon can reach the node's rate limit on the way."""
+        while True:
+            try:
+                return self._request(
+                    "GET", "/register/0/salon", cursor=cursor, member_limit=0
+                )
+            except httpx.HTTPStatusError as exc:
+                tries -= 1
+                if exc.response.status_code != 429 or not tries:
+                    raise
+                wait = exc.response.headers.get("retry-after", "")
+                wait = min(int(wait), 60) if re.fullmatch("[0-9]{1,4}", wait) else 60
+                log.warning("The node limits reading. Waiting %s seconds.", wait)
+                time.sleep(wait)
+
+    def resume_post(self, prepared):
+        """Finish a message after a lost reply. This never seals a new one.
+
+        The status is CONFIRMED if the node returns every shard, and PENDING while
+        it could still accept one. After that it is PARTIAL or EXPIRED_UNSENT.
+        """
+        prepared["stored"] = self.stored_shards(prepared)
+        age = time.time() - prepared["created_epoch"]
+        if len(prepared["stored"]) < len(prepared["shards"]) and age < POST_WINDOW:
+            self.send_prepared(prepared)
+        # Read the clock before the last lookup. A shard that arrives later than
+        # this lookup must not be reported as expired.
+        age = time.time() - prepared["created_epoch"]
+        prepared["stored"] = self.stored_shards(prepared)
+        if len(prepared["stored"]) == len(prepared["shards"]):
+            status = "CONFIRMED"
+        elif age < POST_WINDOW + CLOCK_MARGIN:
+            status = "PENDING"
+        else:
+            status = "PARTIAL" if prepared["stored"] else "EXPIRED_UNSENT"
+        return {
+            "message_cid": prepared["message_cid"],
+            "hold_id": prepared["hold_id"],
+            "status": status,
+            "shards_stored": len(prepared["stored"]),
+            "shard_count": len(prepared["shards"]),
+        }
 
     @staticmethod
     def _hold_id(shard):
@@ -492,10 +902,23 @@ class SalonClient:
             return "DR-" + shard["message_cid"][:8]
 
     def inbox(self, cursor=0, *, max_pages=100):
+        """Return the authentic messages. `unreadable` lists those held back.
+
+        `authority` tells how the author's key stands today. For a revoked author
+        the date of a message is only the author's own statement, so such a
+        message is marked BEFORE_REVOCATION_UNPROVEN.
+
+        A message is held back with NO_MATCHING_KEY if no key opens it, and with
+        KEY_ALREADY_REPLACED if a later delegation had replaced the author's key at
+        the stated time. The second case can be a stolen key, or a message sent
+        while the root was still approving the new one.
+        """
         roster = self.members()
         recipient = self.membership(roster)
         if recipient["revoked"]:
             raise PermissionError("revoked salon member")
+        self.memory.remember(self.genesis["genesis_id"], roster)
+        self.unreadable = []
         fp = recipient["root_pk_fingerprint"]
         authors = {m["root_pk_fingerprint"]: m for m in roster}
         messages, seen, archives = [], set(), {}
@@ -524,7 +947,9 @@ class SalonClient:
                     continue
                 self._verify_binding(author)
                 cert = author["certificate"]
-                if author["delegation_seq"] != envelope["delegation_seq"]:
+                superseded = author["delegation_seq"] != envelope["delegation_seq"]
+                replaced = superseded and envelope["created_epoch"] >= cert["issued_at"]
+                if superseded:
                     key = author["root_pk_fingerprint"], envelope["delegation_seq"]
                     if key not in archives:
                         archived = self._request(
@@ -550,9 +975,22 @@ class SalonClient:
                     or cert["delegate_pk_128f_b64"] != envelope["delegate_pk_128f_b64"]
                 ):
                     continue
+                held_back = "KEY_ALREADY_REPLACED" if replaced else None
                 try:
-                    body = open_envelope(envelope, self.signer, fp)
+                    view = _CapsuleSigner(self.signer, envelope, fp)
+                    body = open_envelope(envelope, view, fp)
+                except NoMatchingKey:
+                    held_back = "NO_MATCHING_KEY"
                 except ValueError:
+                    continue
+                if held_back:
+                    self.unreadable.append(
+                        {
+                            "seq": seq,
+                            "message_cid": envelope["message_cid"],
+                            "reason": held_back,
+                        }
+                    )
                     continue
                 seen.add(envelope["message_cid"])
                 messages.append(
@@ -562,6 +1000,13 @@ class SalonClient:
                         # from the authenticated message and bond commitment.
                         "hold_id": self._hold_id(envelope),
                         "draft_id": self._draft_id(envelope),
+                        "authority": (
+                            "BEFORE_REVOCATION_UNPROVEN"
+                            if author["revoked"]
+                            else "SUPERSEDED_KEY"
+                            if superseded
+                            else "CURRENT"
+                        ),
                         **{
                             key: envelope.get(key)
                             for key in (
@@ -587,6 +1032,7 @@ class SalonClient:
             "concede": ("/lane-b/concede", "BOND_CONCEDE"),
             "adopt": ("/lane-c/adopt", "PROCEDURE_RATIFY"),
         }[operation]
+        self._require_live()
         m = self.membership()
         request = {
             **fields,
@@ -641,8 +1087,15 @@ class SalonClient:
 
     def sign_procedure(self, manifest, *, endorse=False):
         cid = digest("WWAA-PROCEDURE-v5.3", manifest)
-        tag = b"WWAA-PROC-ENDORSE-v5.3\0" if endorse else b"WWAA-PROC-AUTHOR-v5.3\0"
-        signature = b64(self.signer.sign("128f", tag + bytes.fromhex(cid)))
+        answer = _signer_call(
+            self.signer,
+            {"op": "SIGN_PROCEDURE", "manifest": manifest, "endorse": bool(endorse)},
+        )
+        if answer is not None:
+            signature = b64(unb64(answer["result"], 17088))
+        else:
+            tag = b"WWAA-PROC-ENDORSE-v5.3\0" if endorse else b"WWAA-PROC-AUTHOR-v5.3\0"
+            signature = b64(self.signer.sign("128f", tag + bytes.fromhex(cid)))
         if endorse:
             return {
                 "endorser_root_pk_fingerprint": self.fingerprint,

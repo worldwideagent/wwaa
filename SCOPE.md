@@ -35,7 +35,7 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 | 11. Utilization | outside | No general utilization meter | Authoritative usage evidence, late corrections and ongoing royalty accrual |
 | 12. Enterprise enclaves | outside | No enclave boundary | Private graph enforcement and transfer of surviving liabilities |
 | 13. Border duties | outside | No border settlement service | Reconcile public obligations across policy, insolvency or export changes |
-| 14. Portable evidence | client | [Verify receipt contents and inclusion against supplied node material](wwaa_core/ledger.py) · [test](tests/test_protocol_invariants.py) | An independent archive, live grant, authority continuity or proof of non-use |
+| 14. Portable evidence | client | [Verify receipt contents and inclusion against supplied node material. Whole-payload disclosure only, no holder binding](wwaa_core/ledger.py) · [test](tests/test_protocol_invariants.py) | An independent archive, live grant, authority continuity or proof of non-use |
 | 15. Economic models | outside | No economic simulator | Calibrate models against operating markets |
 | 16. Pricing and abuse controls | outside | The broker consumes a supplied all-in amount | Price formation, adaptive limits or pricing policy enforcement across providers |
 | 17. Trust and outcomes | local | [Filter linked evidence before scoring an observer snapshot](register_0_client/eigenvouch_local.py) · [test](tests/test_economic_composition.py) | Verify identity, provenance and collateral externally. Scores grant no adjudication or spend |
@@ -129,6 +129,17 @@ the containing block hash obtained independently to require an exact match
 before writing. The check covers that block only. Neither a matching hash nor
 a signed observation establishes a complete history, current permission,
 unseen activity, or the finality of an external effect.
+
+A restricted receipt opens completely or not at all. One salted commitment covers
+the whole payload, so a holder cannot show one field and hide the client's name.
+The receipt names no holder, audience, nonce or expiry, and anyone with a copy
+can present it. Do not treat possession of a receipt as proof of who did the work.
+
+`Ledger.append` returns the payload and salt of a restricted receipt once. Store
+them in the same transaction, or pass `keep_opening=True` to keep them in the
+ledger database in clear text. Pass `op_id` so that a retry after a lost reply
+returns the saved receipt. The [module text](wwaa_core/ledger.py) explains how to
+walk block headers to check that a later checkpoint extends an earlier one.
 
 A funded response and a later lookup use the same job, funding commitment,
 decision and integer charge checks. Without an authenticated outcome,

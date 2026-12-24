@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from collections import Counter
 from typing import ClassVar
 
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.widgets import Footer, Header, RichLog
 
-from .eigenvouch_local import personalized_pagerank
+from .eigenvouch_local import TrustPolicy, personalized_pagerank
 
 
 def safe(text: str) -> str:
@@ -24,12 +25,14 @@ def safe(text: str) -> str:
 
 
 def _rank(messages, seeds):
+    """Rank authors by vouches. The policy limits what two keys gain by vouching
+    for each other, so a private ring does not outrank an honest member."""
     edges = {
         (m["author_pk_fingerprint"], target)
         for m in messages
         for target in m.get("vouches", [])
     }
-    return personalized_pagerank(seeds, edges)
+    return personalized_pagerank(seeds, edges, policy=TrustPolicy())
 
 
 class Workshop(App):
@@ -48,9 +51,10 @@ class Workshop(App):
     ]
     lanes = ("", "OPEN_BLOCKERS", "CAPTURE_THE_INVARIANT", "DRAFT_RECONCILIATIONS")
 
-    def __init__(self, messages, scores):
+    def __init__(self, messages, scores, unreadable=()):
         super().__init__()
         self.messages, self.scores = messages, scores
+        self.unreadable = list(unreadable)
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -66,6 +70,8 @@ class Workshop(App):
         lane = self.lanes[selected]
         rows = [m for m in self.messages if not lane or m["lane"] == lane]
         view.write(Text(f"{lane or 'ALL LANES'}    {len(rows)} messages", style="bold"))
+        if self.unreadable:
+            view.write(Text(held_back(self.unreadable), style="bold"))
         for row in reversed(rows):
             author = row["author_pk_fingerprint"]
             view.write(
@@ -81,14 +87,34 @@ class Workshop(App):
             view.write(Text(safe(row["body"])))
 
 
+def held_back(unreadable):
+    """Say what the inbox does not show, and why."""
+    reasons = Counter(row["reason"] for row in unreadable)
+    text = [f"{len(unreadable)} authentic messages are not shown."]
+    if count := reasons["KEY_ALREADY_REPLACED"]:
+        text.append(
+            f"{count} were signed with a key that its owner had already replaced. "
+            "If you do not expect that, the old key may be stolen."
+        )
+    if count := reasons["NO_MATCHING_KEY"]:
+        text.append(f"{count} were sealed to a key that this signer does not have.")
+    return " ".join(text)
+
+
 def run(client, dump=False, *, seeds=None):
     messages = client.inbox()
+    unreadable = client.unreadable
     scores = _rank(messages, seeds if seeds is not None else [client.fingerprint])
     if dump:
         print(
             json.dumps(
-                {"messages": messages, "local_scores": scores}, ensure_ascii=True
+                {
+                    "messages": messages,
+                    "local_scores": scores,
+                    "unreadable": unreadable,
+                },
+                ensure_ascii=True,
             )
         )
         return
-    Workshop(messages, scores).run()
+    Workshop(messages, scores, unreadable).run()

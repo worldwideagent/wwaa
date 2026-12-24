@@ -1,8 +1,11 @@
 """WWAP 5.6.2 and legacy WebSockets share the unchanged WWAP/5.3 frame."""
 
+import ipaddress
+import os
 import socket
 import struct
 from enum import IntEnum
+from time import monotonic
 from urllib.parse import urlsplit
 
 from .canonical import canonical_bytes, strict_loads
@@ -24,10 +27,102 @@ class Op(IntEnum):
     LANE_C_ADOPT = 24
 
 
+class NotSent(ConnectionError):
+    """The operation never left this client, so repeating it cannot repeat an effect."""
+
+
+class ReplyLost(ConnectionError):
+    """The operation was sent and no complete reply arrived. Its outcome is unknown."""
+
+
 WWAP_RELEASE = "5.6.2"
 SUBPROTOCOLS = (f"wwap.v{WWAP_RELEASE}", "wwap.v5.3")
 HEADER = struct.Struct(">4sBBHI")
 MAX = 1024 * 1024
+
+
+# A WWAP reply has no status line. These are the statuses that the same refusals
+# carry over HTTPS. A numeric http_status in the refusal itself takes precedence.
+_REFUSED_STATUS = {
+    "INVALID_JSON": 400,
+    "QUEUED_FOR_REVIEW": 403,
+    "FRAME_TOO_LARGE": 413,
+    "UNSUPPORTED_PROFILE": 426,
+    "RATE_LIMITED": 429,
+    "INTERNAL_ERROR": 500,
+}
+_DENIED_REASON = {
+    reason: status
+    for status, reasons in {
+        402: ("insufficient balance",),
+        403: (
+            "invalid compute authorization",
+            "expired compute authorization",
+            "funding authority mismatch",
+            "mandate budget exhausted",
+            "ACTIVE_DELEGATION_REQUIRED",
+            "DELEGATION_SCOPE_OR_EXPIRY",
+            "INACTIVE_DELEGATION",
+            "INVALID_DELEGATION",
+            "INVALID_RECIPIENT_PARTITION",
+            "INVALID_SALON_ENVELOPE",
+            "REQUEST_OUTSIDE_VALIDITY",
+            "VERIFIED_MEMBERSHIP_REQUIRED",
+        ),
+        409: (
+            "compute replay",
+            "consultation already registered",
+            "worker already active",
+            "stale or unauthorized lease",
+            "invalid or late commitment",
+            "premature, stale or duplicate reveal",
+            "ALREADY_VERIFIED",
+            "ANCHOR_AUTHORITY_CHANGED",
+            "ANCHOR_MISSING_OR_EXPIRED",
+            "BOND_ALREADY_CLOSED",
+            "BOND_STAKE_REFUSED",
+            "DRAFT_ID_CONFLICT",
+            "EXPIRED_OR_CONSUMED_CHALLENGE",
+            "PROCEDURE_ALREADY_RATIFIED",
+            "REQUEST_REPLAY",
+            "ROSTER_MISMATCH",
+            "SHARD_ALREADY_STORED",
+            "STALE_DELEGATION",
+            "STALE_ROSTER",
+        ),
+        422: ("INVALID_COUNTEREXAMPLE", "INVALID_SCHEMA"),
+        429: ("BUSY", "CHALLENGE_CAPACITY", "LOCKED", "worker pool full"),
+        503: (
+            "NODE_DELEGATION_INACTIVE",
+            "inconsistent consultation reservations",
+        ),
+    }.items()
+    for reason in reasons
+}
+
+
+def refusal_status(body: dict) -> int | None:
+    """Return the HTTP status that a refused WWAP reply stands for, or None."""
+    if not body:
+        return 400
+    stated = body.get("http_status")
+    if type(stated) is int and 400 <= stated <= 599:
+        return stated
+    status, reason = body.get("status"), body.get("reason")
+    if isinstance(status, str) and status in _REFUSED_STATUS:
+        return _REFUSED_STATUS[status]
+    if body.get("settlement_mode") == "QUORUM_FAILED_REFUNDED":
+        return 503
+    if body.get("decision") == "DENY":
+        return _DENIED_REASON.get(reason, 400) if isinstance(reason, str) else 400
+    return None
+
+
+def loopback(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return host == "localhost"
 
 
 def limit(op):
@@ -65,9 +160,14 @@ def decode(raw):
     return op, data, flags
 
 
-def _read(sock, n):
+def _read(sock, n, deadline):
+    """Read n bytes before one deadline, so slow bytes cannot extend the wait."""
     buf = bytearray()
     while len(buf) < n:
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("WWAP reply deadline")
+        sock.settimeout(left)
         part = sock.recv(n - len(buf))
         if not part:
             raise EOFError("truncated WWAP frame")
@@ -75,7 +175,79 @@ def _read(sock, n):
     return bytes(buf)
 
 
-def wwap_request(url, op=Op.PING, payload=None, timeout=15):
+def _cause(exc):
+    """Name a failure without the peer's own text, which can hold terminal controls."""
+    code = getattr(getattr(exc, "rcvd", None), "code", None)
+    if code is None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    name = type(exc).__name__
+    return f"{name}, code {int(code)}" if isinstance(code, int) else name
+
+
+def _tcp_exchange(host, packet, timeout):
+    deadline = monotonic() + timeout
+    try:
+        sock = socket.create_connection((host, 9754), timeout)
+    except OSError as exc:
+        raise NotSent(f"WWAP connection failed ({_cause(exc)})") from None
+    try:
+        with sock:
+            sock.sendall(packet)
+            head = _read(sock, 12, deadline)
+            return head + _read(sock, read_header(head)[2], deadline)
+    except (OSError, EOFError) as exc:
+        raise ReplyLost(f"WWAP reply lost ({_cause(exc)})") from None
+
+
+def _proxy_option(proxy):
+    """Turn off the proxy that websockets 15 and later take from the environment.
+
+    HTTPS requests here ignore that setting too. Version 14 has no proxy support.
+    """
+    from websockets.version import version
+
+    if int(version.split(".")[0]) >= 15:
+        return {"proxy": proxy}
+    if proxy:
+        raise ValueError("a WWAP proxy needs websockets 15 or later")
+    return {}
+
+
+def _websocket_exchange(host, port, packet, offered, timeout, proxy):
+    from websockets.exceptions import WebSocketException
+    from websockets.sync.client import connect
+
+    host = f"[{host}]" if ":" in host else host
+    for attempt in [8443, 443] if port == 8443 else [port or 443]:
+        try:
+            ws = connect(
+                f"wss://{host}:{attempt}/_wwap",
+                subprotocols=list(offered),
+                open_timeout=timeout,
+                max_size=MAX + 12,
+                **_proxy_option(proxy),
+            )
+            break
+        except (OSError, WebSocketException) as exc:
+            if attempt != 8443:
+                raise NotSent(f"WWAP connection failed ({_cause(exc)})") from None
+    response, sent = None, False
+    try:
+        with ws as connection:
+            if connection.subprotocol not in offered:
+                raise ValueError("WWAP negotiation failed")
+            sent = True
+            connection.send(packet)
+            response = connection.recv(timeout=timeout)
+    except (OSError, WebSocketException) as exc:
+        if response is None:
+            kind = ReplyLost if sent else NotSent
+            raise kind(f"WWAP connection closed ({_cause(exc)})") from None
+    return response
+
+
+def wwap_request(url, op=Op.PING, payload=None, timeout=15, *, proxy=None):
+    """Send one operation. NotSent and ReplyLost say whether it may have acted."""
     addr = urlsplit(url)
     if (
         addr.scheme != "wwap"
@@ -98,33 +270,20 @@ def wwap_request(url, op=Op.PING, payload=None, timeout=15):
     if addr.port == 9754:
         if explain:
             raise ValueError("explanation requires the current WWAP WebSocket")
-        with socket.create_connection((addr.hostname, 9754), timeout) as sock:
-            sock.sendall(packet)
-            h = _read(sock, 12)
-            response = h + _read(sock, read_header(h)[2])
+        if (
+            not loopback(addr.hostname)
+            and os.getenv("WWAA_ALLOW_CLEARTEXT_WWAP") != "1"
+        ):
+            raise ValueError(
+                "WWAP port 9754 is not encrypted and is limited to loopback. Use the "
+                "default port, or set WWAA_ALLOW_CLEARTEXT_WWAP=1 on a test network"
+            )
+        response = _tcp_exchange(addr.hostname, packet, timeout)
     else:
-        from websockets.exceptions import InvalidHandshake
-        from websockets.sync.client import connect
-
         offered = SUBPROTOCOLS[:1] if explain else SUBPROTOCOLS
-        host = f"[{addr.hostname}]" if ":" in addr.hostname else addr.hostname
-        for port in [8443, 443] if addr.port == 8443 else [addr.port or 443]:
-            try:
-                ws = connect(
-                    f"wss://{host}:{port}/_wwap",
-                    subprotocols=list(offered),
-                    open_timeout=timeout,
-                    max_size=MAX + 12,
-                )
-                break
-            except (OSError, InvalidHandshake):
-                if port != 8443:
-                    raise
-        with ws as connection:
-            if connection.subprotocol not in offered:
-                raise ValueError("WWAP negotiation failed")
-            connection.send(packet)
-            response = connection.recv(timeout=timeout)
+        response = _websocket_exchange(
+            addr.hostname, addr.port, packet, offered, timeout, proxy
+        )
     code, body, flags = decode(response)
     if code != op or flags != 1:
         raise ValueError("unexpected WWAP response")

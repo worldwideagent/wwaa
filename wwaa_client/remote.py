@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
+import time
 from urllib.parse import urlsplit
 
 import httpx
 
 from wwaa_core.canonical import canonical_bytes, strict_loads
 from wwaa_core.identity import verify_genesis
-from wwaa_core.wwap_wire import Op, wwap_request
+from wwaa_core.wwap_wire import NotSent, Op, ReplyLost, refusal_status, wwap_request
+from wwaa_core.wwap_wire import loopback as _loopback
+
+from . import nodes
 
 DEFAULT_REMOTE = "https://worldwideagent.ai"
+MAX_REPLY = 2 * 1024 * 1024
+# One reply body may take this long in total, however slowly its bytes arrive.
+REPLY_DEADLINE = 120
+# Failures after which the request certainly did not reach the node.
+UNSENT = (httpx.ConnectError, httpx.ConnectTimeout, NotSent)
+# Any failure of the connection itself, sent or not.
+CONNECTION = (httpx.TransportError, NotSent, ReplyLost)
 
 _OPS = {
     ("GET", "/api/ping"): Op.PING,
@@ -31,11 +41,49 @@ _OPS = {
 }
 
 
-def _loopback(host: str) -> bool:
+def refusal_body(response: httpx.Response) -> dict:
+    """The refusal's JSON object, or an empty one if the reply holds none."""
     try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return host == "localhost"
+        body = strict_loads(response.content)
+    except (ValueError, TypeError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def refusal_reason(response: httpx.Response) -> str:
+    """The node's own words, escaped and shortened for a terminal."""
+    body = refusal_body(response)
+    reason = next(
+        (body[k] for k in ("reason", "status") if isinstance(body.get(k), str)), ""
+    )
+    fields = body.get("fields")
+    if reason and isinstance(fields, list) and fields:
+        reason += " (" + ", ".join(str(f) for f in fields[:4]) + ")"
+    return ascii(reason)[1:-1][:180]
+
+
+def retry_after(response: httpx.Response) -> int:
+    """Seconds the node asked to wait. At most one hour, 0 if it did not say."""
+    value = response.headers.get("retry-after", "")
+    if not (value.isascii() and value.isdigit()):
+        return 0
+    return min(int(value[:9]), 3600) if len(value) < 10 else 3600
+
+
+class Refused(httpx.HTTPStatusError):
+    """The node answered and declined the request, over HTTPS or WWAP."""
+
+    def __init__(self, response: httpx.Response):
+        self.code = response.status_code
+        self.reason = refusal_reason(response)
+        self.retry_after = retry_after(response)
+        self.body = refusal_body(response)
+        super().__init__(
+            f"Request refused (HTTP {self.code})"
+            + (f": {self.reason}" if self.reason else ""),
+            request=response.request,
+            response=response,
+        )
 
 
 def normalize_remote(url: str) -> str:
@@ -59,16 +107,23 @@ def normalize_remote(url: str) -> str:
 
 
 class Remote:
-    """WWAP operations are framed. Auxiliary document reads always use HTTPS."""
+    """WWAP operations are framed. Auxiliary document reads always use HTTPS.
 
-    def __init__(self, remote=DEFAULT_REMOTE):
+    No proxy is read from the environment. Pass proxy= to use one.
+    `trust` is PINNED or FIRST_USE once the node's identity has been verified.
+    """
+
+    def __init__(self, remote=DEFAULT_REMOTE, *, proxy=None):
         self.url = normalize_remote(remote)
+        self.trust = None
+        self._wire_options = {"proxy": proxy} if proxy else {}
         parsed = urlsplit(self.url)
         self.host, self.wire = parsed.hostname, parsed.scheme == "wwap"
         host = f"[{self.host}]" if ":" in self.host else self.host
         self.http_url = f"https://{host}" if self.wire else self.url
         self.http = httpx.Client(
             timeout=40,
+            proxy=proxy,
             follow_redirects=False,
             trust_env=False,
             headers={"Accept": "application/json"},
@@ -87,29 +142,37 @@ class Remote:
         op = _OPS.get((method, path))
         if self.wire and op:
             body = strict_loads(content) if content is not None else (params or {})
-            result = wwap_request(self.url, op, body, timeout=40)
-            failed = result.get("decision") == "DENY" or result.get("status") in (
-                "FRAME_TOO_LARGE",
-                "INTERNAL_ERROR",
-                "RATE_LIMITED",
+            result = wwap_request(
+                self.url, op, body, timeout=40, **self._wire_options
             )
+            wait = result.get("retry_after")
             return httpx.Response(
-                400 if failed else 200,
+                refusal_status(result) or 200,
+                headers={"Retry-After": str(wait)} if type(wait) is int else None,
                 content=canonical_bytes(result),
                 request=httpx.Request(method, url),
             )
         if self.wire and method != "GET":
             raise ValueError("no WWAP opcode for this request")
+        end = time.monotonic() + REPLY_DEADLINE
         with self.http.stream(
             method, url, params=params, headers=headers, content=content
         ) as response:
             raw = bytearray()
             for chunk in response.iter_bytes():
-                if len(raw) + len(chunk) > 2 * 1024 * 1024:
+                if len(raw) + len(chunk) > MAX_REPLY:
                     raise ValueError("response exceeds 2 MiB")
                 raw.extend(chunk)
+                if time.monotonic() > end:
+                    raise httpx.ReadTimeout(
+                        "reply deadline exceeded", request=response.request
+                    )
+            wait = response.headers.get("retry-after")
             return httpx.Response(
-                response.status_code, content=bytes(raw), request=response.request
+                response.status_code,
+                headers={"Retry-After": wait} if wait else None,
+                content=bytes(raw),
+                request=response.request,
             )
 
     def call(self, path, data=None):
@@ -120,7 +183,8 @@ class Remote:
             headers={"Content-Type": "application/json"},
             content=canonical_bytes(data) if data is not None else None,
         )
-        response.raise_for_status()
+        if not response.is_success:
+            raise Refused(response)
         return strict_loads(response.content)
 
     def _genesis_document(self, expected=None):
@@ -128,7 +192,7 @@ class Remote:
         if not _loopback(self.host) and identity["domain"] != self.host:
             raise ValueError("genesis domain mismatch")
         # Keep the preflight pin even if it is cleared during the request.
-        pin = os.getenv("WWAA_FOUNDER_FINGERPRINT", expected)
+        pin = os.getenv(nodes.FOUNDER_ENV, expected)
         if expected is not None and pin != expected:
             raise ValueError("untrusted founder fingerprint")
         return identity, pin
@@ -136,10 +200,17 @@ class Remote:
     def genesis(self):
         """Authenticate the receipt anchor, including past signing epochs."""
         identity, pin = self._genesis_document()
-        return identity, verify_genesis(identity, pin)
+        key = verify_genesis(identity, pin)
+        self.trust = nodes.accept(self.host, identity, pin)
+        return identity, key
 
     def current_genesis(self, expected, *, now):
         """Require live delegations at response time for new operations."""
         identity, pin = self._genesis_document(expected)
         verify_genesis(identity, pin, active_at=int(now()))
+        self.trust = nodes.accept(self.host, identity, pin)
         return identity
+
+    def remember_block(self, genesis_id, receipt):
+        """Refuse a verified receipt that contradicts an earlier signed block."""
+        nodes.check_block(genesis_id, receipt)

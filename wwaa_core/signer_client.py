@@ -96,13 +96,39 @@ class SignerClient:
         candidate._candidate = token
         return candidate
 
-    def commit_rotation(self):
-        """Call only after authenticating the new delegation on the server."""
+    def commit_rotation(self, certificate=None):
+        """Call only after authenticating the new delegation on the server.
+
+        The signer wants proof that the root key approved the new keys: a member
+        certificate or a compute grant. It already has one when the new keys signed
+        the request that carried it. Otherwise pass it here.
+        """
         if self._candidate is None:
             raise ValueError("No staged signer")
-        if self._call({"op": "COMMIT_ROTATION"}) is not True:
+        request = {"op": "COMMIT_ROTATION"}
+        done = None
+        if certificate is not None:
+            try:
+                done = self._call({**request, "certificate": certificate})
+            except PermissionError:
+                pass  # An older signer does not take one. Ask without it.
+        if done is None:
+            done = self._call(request)
+        if done is not True:
             raise RuntimeError("Rotation not acknowledged")
         self._candidate = None
+
+    def rollback_rotation(self, generation: bytes, certificate):
+        """Return to earlier keys under a newer root-signed member certificate."""
+        if type(generation) is not bytes or len(generation) != 16:
+            raise ValueError("Invalid key generation")
+        request = {
+            "op": "ROLLBACK_ROTATION",
+            "generation": b64(generation),
+            "certificate": certificate,
+        }
+        if self._call(request) is not True:
+            raise RuntimeError("Rollback not acknowledged")
 
     def _call(self, obj):
         if self._candidate is not None:
@@ -121,7 +147,10 @@ class SignerClient:
             send(sock, obj)
             answer = receive(sock)
         if set(answer) != {"result"}:
-            raise PermissionError("Signer rejected the request")
+            # The reason stays with the signer, because the caller may be a model.
+            raise PermissionError(
+                "Signer rejected the request. The terminal of the signer shows why"
+            )
         return answer["result"]
 
     def public_keys(self) -> dict[str, bytes]:
@@ -151,3 +180,36 @@ class SignerClient:
             raise ValueError("Invalid FrodoKEM ciphertext length")
         result = self._call({"op": "KEM_DECAPSULATE", "ciphertext": b64(ct)})
         return unb64(result, SHARED_BYTES)
+
+    # The three operations below do one job each. A signer with a policy file allows
+    # them and refuses the general sign() and decapsulate() for the same purpose.
+
+    def open_capsule(self, capsule, message_cid: str) -> bytes | None:
+        """Open one message key. None means that no key of this signer fits."""
+        result = self._call(
+            {"op": "OPEN_CAPSULE", "capsule": capsule, "message_cid": message_cid}
+        )
+        return None if result is None else unb64(result["shared_secret"], SHARED_BYTES)
+
+    def answer_challenge(
+        self, ciphertext: bytes, challenge_id: str, submission_cid: str
+    ) -> bytes:
+        """Answer an audit challenge without showing the secret inside."""
+        if type(ciphertext) is not bytes or len(ciphertext) != CIPHERTEXT_BYTES:
+            raise ValueError("Invalid FrodoKEM ciphertext length")
+        result = self._call(
+            {
+                "op": "ANSWER_CHALLENGE",
+                "ciphertext": b64(ciphertext),
+                "challenge_id": challenge_id,
+                "submission_cid": submission_cid,
+            }
+        )
+        return unb64(result, 32)
+
+    def sign_procedure(self, manifest, *, endorse: bool = False) -> bytes:
+        """Sign a procedure as its author, or endorse the one of somebody else."""
+        result = self._call(
+            {"op": "SIGN_PROCEDURE", "manifest": manifest, "endorse": bool(endorse)}
+        )
+        return unb64(result, SIGNATURE_BYTES["128f"])

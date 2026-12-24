@@ -3,6 +3,8 @@
 Never feed this adapter raw offers. Owners verify receipts, map aliases to
 common controlling groups, bind matched terms and supply complete lineage,
 including grant ancestry and mirrors normalized to the original operation.
+Unsettled and recent sales never count as demand. The result reports how many
+there are, what they are worth and how old the oldest pending one is.
 SALE represents one delivered unit's cumulative status, not a financial delta.
 Time is integer seconds. The first revision assigns the service to [start, cut).
 Revisions observed before as_of (default cut) restate that vintage. The latest
@@ -369,6 +371,7 @@ def qualify(
         stops.add("MISSING_PARENT")
     components = _components(graph)
     eligible = []
+    waiting = {"PENDING": [], "IMMATURE": []}
     costs = 0
     for rows in history.values():
         row = _latest(rows)
@@ -382,6 +385,8 @@ def qualify(
         reason = _exclude(row, funding, components, first, as_of, maturity, fee_floor)
         if reason:
             excluded[reason] += 1
+            if reason in waiting:
+                waiting[reason].append((row["paid_micro"], as_of - first))
             if reason in ("UNKNOWN_CONTROL", "MISSING_ANCESTRY", "UNATTRIBUTED_FEE"):
                 stops.add(reason)
             continue
@@ -403,12 +408,18 @@ def qualify(
             net -= row[field]
         costs += max(0, min(net, _price(row)))
     stats = _distribution(eligible, group_cap_bps, stops)
+    pending, immature = waiting["PENDING"], waiting["IMMATURE"]
     return dict(
         units=len(eligible),
         turnover_micro=_uint(sum(map(_price, eligible))),
         irreversible_micro=_uint(costs),
         stop_reasons=sorted(stops),
         excluded=dict(sorted(excluded.items())),
+        pending_units=len(pending),
+        pending_micro=_uint(sum(paid for paid, _ in pending)),
+        oldest_pending_seconds=max((age for _, age in pending), default=0),
+        immature_units=len(immature),
+        immature_micro=_uint(sum(paid for paid, _ in immature)),
         evidence_digest=digest("WWAA-LIQ-EVIDENCE/0.1", sorted(evidence)),
         **stats,
     )

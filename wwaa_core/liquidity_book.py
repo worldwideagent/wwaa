@@ -83,6 +83,22 @@ class Lot:
     category: str  # H operating restriction or B dedicated collateral
 
 
+def _checkpoints(items):
+    """Validate attested clock checkpoints, given in time order."""
+    points = []
+    for item in items:
+        _require(
+            type(item) in (list, tuple) and len(item) == 2, "invalid clock checkpoint"
+        )
+        point = (_number(item[0]), _decimal(item[1], Q64))
+        _require(
+            not points or (point[0] > points[-1][0] and point[1] <= points[-1][1]),
+            "clock checkpoints must be in time order",
+        )
+        points.append(point)
+    return points
+
+
 def _scope(operating, excluded, lots):
     def names(items):
         _require(not isinstance(items, (str, bytes)))
@@ -114,26 +130,39 @@ def _scope(operating, excluded, lots):
     return free, out, [unique[key] for key in sorted(unique)]
 
 
-def _has_clear(db):
-    # The original Epoch-0 schema predates the optional CLEAR profile.
+def _has_table(db, name):
+    # Earlier schemas predate the optional CLEAR profile and pinned settlements.
     return (
         db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vouch_clear'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
         ).fetchone()
         is not None
     )
 
 
-def _journal(db, origin, stops):
+def _reaches(index, stamp, now, target, checkpoints):
+    """Replay the index through the attested writes that left no journal row."""
+    for at, attested in checkpoints:
+        if stamp < at < now:
+            index = advance_index(index, at - stamp)
+            _require(index == attested, "clock checkpoint does not match the book")
+            stamp = at
+    return advance_index(index, now - stamp) == target
+
+
+def _journal(db, origin, stops, checkpoints=()):
     """Check raw postings against receipts and reconstruct balances from genesis."""
     balances = dict(GENESIS_ACCOUNTS)
     root = digest(_TAG + "/genesis", [GENESIS_ACCOUNTS, origin])
     seq, stamp, index, count = 0, origin, Q64, 0
-    # Disputes advance D183's clock without a corresponding monetary posting.
-    # When such a transition intervenes, report missing checkpoints explicitly.
+    # Earlier SDKs moved the clock for a dispute without a journal row. The next
+    # index then cannot be replayed, and only an attested checkpoint repairs it.
     disputed = (
-        _has_clear(db)
-        and db.execute("SELECT 1 FROM vouch_clear WHERE disputed=1 LIMIT 1").fetchone()
+        _has_table(db, "vouch_clear")
+        and db.execute(
+            "SELECT 1 FROM vouch_clear WHERE disputed=1 AND NOT EXISTS "
+            "(SELECT 1 FROM vouch_ops WHERE op_id='clear:DISPUTE:'||batch) LIMIT 1"
+        ).fetchone()
     )
     for row in db.execute("SELECT * FROM vouch_ops ORDER BY seq"):
         seq += 1
@@ -147,7 +176,8 @@ def _journal(db, origin, stops):
             _require(now >= stamp, "reversed clock")
             if advance_index(index, now - stamp) != idx:
                 _require(disputed and now > stamp, "invalid index checkpoint")
-                stops.add("UNCHECKPOINTED_CLOCK")
+                if not _reaches(index, stamp, now, idx, checkpoints):
+                    stops.add("UNCHECKPOINTED_CLOCK")
         op = row["op_id"]
         result = strict_loads(row["result"])
         deltas = {}
@@ -188,13 +218,33 @@ def _journal(db, origin, stops):
         _require(idx == Q64 and (origin is None or origin == now), "invalid genesis")
     elif (stamp, index) != (now, idx):
         _require(disputed and now > stamp, "unexplained clock change")
-        if advance_index(index, now - stamp) != idx:
+        if advance_index(index, now - stamp) != idx and not _reaches(
+            index, stamp, now, idx, checkpoints
+        ):
             stops.add("UNCHECKPOINTED_CLOCK")
     return current, seq, now, idx, root
 
 
+def _closed_as(db, hold_id):
+    """Read how a hold was closed, skipping a transfer that took its name."""
+    for op_id in ("close:" + hold_id, "close#2:" + hold_id):
+        row = db.execute(
+            "SELECT result FROM vouch_ops WHERE op_id=?", (op_id,)
+        ).fetchone()
+        result = strict_loads(row[0]) if row else {}
+        if result.get("hold_id") == hold_id:
+            return result.get("status")
+    return None
+
+
 def _holds(db, current, at, index, root, stops):
-    required = {}
+    """Check reservations. Return the journal root and who paid for each one."""
+    required, payers = {}, {}
+    pinned = (
+        dict(db.execute("SELECT hold_id,settlement FROM vouch_hold_terms"))
+        if _has_table(db, "vouch_hold_terms")
+        else {}
+    )
     for row in db.execute("SELECT * FROM vouch_holds ORDER BY hold_id"):
         status = row["status"]
         _require(status in ("OPEN", "VOID", "SETTLED"))
@@ -212,6 +262,9 @@ def _holds(db, current, at, index, root, stops):
             row["principal"],
             row["expected_end"],
         ]
+        if row["hold_id"] in pinned:
+            terms = strict_loads(pinned[row["hold_id"]])
+            requested.append(digest("vouch.settlement", terms))
         _require(
             lock
             and lock["request_hash"] == digest("vouch.request", requested)
@@ -219,13 +272,8 @@ def _holds(db, current, at, index, root, stops):
             "hold terms changed",
         )
         if status != "OPEN":
-            close = db.execute(
-                "SELECT result FROM vouch_ops WHERE op_id=?",
-                ("close:" + row["hold_id"],),
-            ).fetchone()
             _require(
-                close and strict_loads(close[0]).get("status") == status,
-                "hold disposition mismatch",
+                _closed_as(db, row["hold_id"]) == status, "hold disposition mismatch"
             )
         root = digest(_TAG + "/hold", [root, dict(row)])
         if status == "OPEN":
@@ -233,13 +281,16 @@ def _holds(db, current, at, index, root, stops):
             principal = _number(row["principal"])
             _require(shares and principal)
             required["hold:" + row["hold_id"]] = shares
+            payers["hold:" + row["hold_id"]] = row["payer"]
             end = row["expected_end"]
             if (
                 end is not None and at > _number(end)
             ) or shares * index < principal * Q64:
                 stops.add("COVERAGE_BREACH")
     batches = (
-        db.execute("SELECT * FROM vouch_clear ORDER BY batch") if _has_clear(db) else ()
+        db.execute("SELECT * FROM vouch_clear ORDER BY batch")
+        if _has_table(db, "vouch_clear")
+        else ()
     )
     for row in batches:
         root = digest(_TAG + "/clear", [root, dict(row)])
@@ -262,14 +313,15 @@ def _holds(db, current, at, index, root, stops):
                 "reservation terms changed",
             )
             required[key] = _number(claim.get("shares"), SUPPLY)
+            payers[key] = claim.get("debtor")
     _require(
         required == {k: v for k, v in current.items() if k.startswith("hold:") and v},
         "reservation mismatch",
     )
-    return root
+    return root, payers
 
 
-def _partition(balances, free, excluded, lots, stops):
+def _partition(balances, free, excluded, lots, stops, payers):
     available = balances.copy()
     counts = Counter()
     for lot in lots:
@@ -279,7 +331,8 @@ def _partition(balances, free, excluded, lots, stops):
         counts[lot.category] += lot.shares
     for name, amount in available.items():
         if name.startswith("hold:"):
-            counts["H"] += amount
+            # Sponsored work stays outside demand, so its money stays outside stock.
+            counts["X" if payers.get(name) in excluded else "H"] += amount
         elif name in free:
             counts["F"] += amount
         else:
@@ -290,18 +343,33 @@ def _partition(balances, free, excluded, lots, stops):
 
 
 def read_book(
-    path, *, operating=(), excluded=(), lots=(), genesis_stamp=None, as_of_stamp=None
+    path,
+    *,
+    operating=(),
+    excluded=(),
+    lots=(),
+    genesis_stamp=None,
+    as_of_stamp=None,
+    clock_checkpoints=(),
 ) -> dict:
     """Read a trusted local SQLite file, never create a ledger or advance its clock.
 
     Non-genesis account balances default to unknown in X. A caller may attest
     spendable accounts or explicitly excluded accounts. Open reservations are H
-    unless a dedicated lot reclassifies the same shares into B. as_of_stamp only
-    checks horizons. All monetary values remain at the persisted stamp.
+    unless a dedicated lot reclassifies the same shares into B. A reservation
+    paid by an excluded account is X, except for shares that a lot names.
+    as_of_stamp only checks horizons. All monetary values remain at the
+    persisted stamp.
+
+    clock_checkpoints repairs a book in which an earlier SDK recorded a dispute
+    without a journal row. Pass (stamp, index_q64 as a decimal string) for each
+    such dispute, in time order. The reader recomputes every index it uses and
+    uses a checkpoint only where the plain replay fails.
     """
     free, out, unique = _scope(operating, excluded, lots)
     if genesis_stamp is not None:
         _number(genesis_stamp)
+    checkpoints = _checkpoints(clock_checkpoints)
     stops = set()
     uri = Path(path).resolve(strict=True).as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db:
@@ -309,12 +377,16 @@ def read_book(
         db.execute("PRAGMA query_only = ON")
         db.execute("PRAGMA trusted_schema = OFF")
         db.execute("BEGIN")
-        current, seq, stamp, index, journal = _journal(db, genesis_stamp, stops)
+        current, seq, stamp, index, journal = _journal(
+            db, genesis_stamp, stops, checkpoints
+        )
         at = stamp if as_of_stamp is None else _number(as_of_stamp)
         _require(at >= stamp, "reversed observation time")
-        journal = _holds(db, current, at, index, journal, stops)
-    shares = _partition(current, free, out, unique, stops)
+        journal, payers = _holds(db, current, at, index, journal, stops)
+    shares = _partition(current, free, out, unique, stops, payers)
     evidence = [journal, sorted(free), sorted(out), [asdict(lot) for lot in unique]]
+    if checkpoints:
+        evidence.append([[at, str(idx)] for at, idx in checkpoints])
     book = {
         "series": "KNC-GENESIS",
         "mode": "OBSERVE",

@@ -1,11 +1,29 @@
-"""Hash-chained checkpoints and portable receipt openings."""
+"""Hash-chained checkpoints and portable receipt openings.
+
+A receipt discloses its whole payload or nothing. One salted commitment covers
+the complete payload, so a holder cannot show a single field. The receipt also
+names no holder, audience, nonce or expiry. Anyone with a copy can present it.
+
+Every inclusion proof covers one block. To check that a later checkpoint extends
+an earlier one, walk the block headers between them. For each next header:
+
+* height is one more than before and previous_hash equals the earlier block_hash
+* history_root equals digest("WWAA-HISTORY-v5.3",
+  [earlier history_root, receipt_id, height])
+* block_hash equals digest("WWAA-OMNI-BLOCK-v5.3", header) over the header
+  without block_hash and signature, and the signature verifies
+
+The work grows with the number of blocks. There is no short consistency proof.
+"""
 
 from __future__ import annotations
 
 import json
 import re
 import secrets
+from contextlib import contextmanager
 
+from .book import add_table, require_host
 from .canonical import canonical_bytes, digest, unb64
 from .crypto import verify
 
@@ -98,7 +116,11 @@ def _block_header(block):
 
 
 def verify_receipt(receipt: dict, node_pk: bytes, *, algorithm="128f") -> bool:
-    """Verify a self-contained signed PER with a trusted delegated public key."""
+    """Verify a self-contained signed PER with a trusted delegated public key.
+
+    True means that this node signed this receipt in this block. It says nothing
+    about who presents it, to whom or when.
+    """
     try:
         statement, block = _statement(receipt), receipt["block"]
         if (
@@ -194,12 +216,63 @@ def genesis_header(genesis):
     }
 
 
+def _request(salt: str, kind: str, payload: dict) -> str:
+    # The salt keeps a small restricted payload from being guessed from this
+    # digest once its opening is forgotten.
+    return digest("WWAA-OMNI-REQUEST", [salt, kind, payload])
+
+
+@contextmanager
+def _together(conn):
+    """Keep the rows of one receipt together inside the caller's transaction."""
+    if not conn.in_transaction:
+        yield
+        return
+    conn.execute("SAVEPOINT omni_append")
+    try:
+        yield
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK TO omni_append")
+            conn.execute("RELEASE omni_append")
+        raise
+    conn.execute("RELEASE omni_append")
+
+
 class Ledger:
-    def __init__(self, db):
+    """A chain of signed receipts in the host's database.
+
+    db is a host object with the members of wwaa_core.book.SigningBookHost. A
+    host that only reads can leave out sign.
+
+    max_step_seconds refuses an append when the clock has moved further than
+    this since the last block. A block dated years ahead would stop every later
+    append until that time arrives. After a planned pause, append one block
+    through a Ledger that was created without the limit.
+    """
+
+    def __init__(self, db, *, max_step_seconds: int | None = None):
+        require_host(db, "Ledger", "genesis", "conn", "tx", "now")
+        if max_step_seconds is not None and (
+            type(max_step_seconds) is not int or max_step_seconds <= 0
+        ):
+            raise ValueError("max_step_seconds must be a positive integer")
         self.db = db
+        self.max_step_seconds = max_step_seconds
         db.conn.execute("""CREATE TABLE IF NOT EXISTS omni_blocks (
             height INTEGER PRIMARY KEY, block_hash TEXT UNIQUE, header TEXT NOT NULL,
             receipt_id TEXT UNIQUE, receipt TEXT)""")
+        add_table(
+            db.conn,
+            """CREATE TABLE IF NOT EXISTS omni_ops (
+            op_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL,
+            receipt_id TEXT NOT NULL)""",
+        )
+        add_table(
+            db.conn,
+            """CREATE TABLE IF NOT EXISTS omni_openings (
+            receipt_id TEXT PRIMARY KEY, payload TEXT NOT NULL, salt TEXT NOT NULL)""",
+        )
         with db.tx() as conn:
             genesis = db.genesis
             header = genesis_header(genesis)
@@ -215,7 +288,75 @@ class Ledger:
                     (block_hash, canonical_bytes(header).decode()),
                 )
 
-    def append(self, conn, kind: str, payload: dict, *, public: bool = True) -> dict:
+    @staticmethod
+    def _saved(conn, op_id, kind, payload, public):
+        """Return the receipt that this operation already produced, if any."""
+        row = conn.execute(
+            "SELECT request_digest,receipt_id FROM omni_ops WHERE op_id=?", (op_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        request, receipt_id = row
+        receipt = json.loads(
+            conn.execute(
+                "SELECT receipt FROM omni_blocks WHERE receipt_id=?", (receipt_id,)
+            ).fetchone()[0]
+        )
+        salt = ""
+        if not receipt["public"]:
+            opening = conn.execute(
+                "SELECT salt FROM omni_openings WHERE receipt_id=?", (receipt_id,)
+            ).fetchone()
+            if opening is None and not public:
+                # Forgotten on purpose. Without the salt nothing can be compared.
+                return receipt
+            salt = opening[0] if opening else ""
+        if receipt["public"] != public or request != _request(salt, kind, payload):
+            raise ValueError("operation ID reused with a different payload")
+        if not public:
+            receipt.update(payload=payload, salt=salt)
+        return receipt
+
+    def append(
+        self,
+        conn,
+        kind: str,
+        payload: dict,
+        *,
+        public: bool = True,
+        op_id: str | None = None,
+        keep_opening: bool = False,
+    ) -> dict:
+        """Sign one receipt in the caller's transaction and return it.
+
+        Without op_id every call makes a new receipt, also when it repeats a call
+        whose reply was lost. With op_id a repeat returns the saved receipt, and
+        a different payload under the same ID is refused.
+
+        For public=False the ledger stores only a commitment. The payload and its
+        random salt are in the return value and nowhere else. Without them nobody
+        can open the receipt later. Either store them yourself in the same
+        transaction, or pass keep_opening=True. That writes the private payload
+        into this database in clear text, in the table omni_openings, so protect
+        the file and its backups. op_id with public=False needs keep_opening=True,
+        because a repeat could not return the opening otherwise.
+        """
+        require_host(self.db, "Ledger.append", "sign")
+        if op_id is not None or keep_opening:
+            if not conn.in_transaction:
+                raise ValueError("a ledger transaction is required")
+        if op_id is not None:
+            if type(op_id) is not str or not op_id:
+                raise ValueError("op_id must be a nonempty string")
+            if not public and not keep_opening:
+                raise ValueError(
+                    "op_id with public=False needs keep_opening=True. To keep the "
+                    "payload out of this database, store the returned payload and "
+                    "salt with your own operation ID in the same transaction"
+                )
+            saved = self._saved(conn, op_id, kind, payload, public)
+            if saved:
+                return saved
         last = json.loads(
             conn.execute(
                 "SELECT header FROM omni_blocks ORDER BY height DESC LIMIT 1"
@@ -224,6 +365,12 @@ class Ledger:
         height, now = last["height"] + 1, self.db.now()
         if now < last["timestamp"]:
             raise ValueError("ledger clock rollback")
+        limit, step = self.max_step_seconds, now - last["timestamp"]
+        if limit is not None and step > limit:
+            raise ValueError(
+                f"ledger clock step refused: {step} seconds since the last block, "
+                f"limit {limit}. Check the host clock"
+            )
         salt = "" if public else secrets.token_hex(32)
         statement = {
             "height": height,
@@ -263,19 +410,53 @@ class Ledger:
         )
         if public:
             receipt["payload"] = payload
-        conn.execute(
-            "INSERT INTO omni_blocks VALUES (?,?,?,?,?)",
-            (
-                height,
-                block_hash,
-                canonical_bytes(block).decode(),
-                cid,
-                canonical_bytes(receipt).decode(),
-            ),
-        )
+        with _together(conn):
+            conn.execute(
+                "INSERT INTO omni_blocks VALUES (?,?,?,?,?)",
+                (
+                    height,
+                    block_hash,
+                    canonical_bytes(block).decode(),
+                    cid,
+                    canonical_bytes(receipt).decode(),
+                ),
+            )
+            if op_id is not None:
+                conn.execute(
+                    "INSERT INTO omni_ops VALUES (?,?,?)",
+                    (op_id, _request(salt, kind, payload), cid),
+                )
+            if keep_opening and not public:
+                conn.execute(
+                    "INSERT INTO omni_openings VALUES (?,?,?)",
+                    (cid, canonical_bytes(payload).decode(), salt),
+                )
         if not public:
             receipt.update(payload=payload, salt=salt)
         return receipt
+
+    def opening(self, receipt_id) -> dict | None:
+        """Return the kept payload and salt of a restricted receipt, if any."""
+        with self.db.tx() as conn:
+            row = conn.execute(
+                "SELECT payload,salt FROM omni_openings WHERE receipt_id=?",
+                (receipt_id,),
+            ).fetchone()
+            return {"payload": json.loads(row[0]), "salt": row[1]} if row else None
+
+    def forget_opening(self, conn, receipt_id) -> bool:
+        """Delete a kept opening in the caller's transaction.
+
+        The receipt stays valid and closed. A repeat of its append returns it
+        without the opening. Without the salt the ledger can no longer check that
+        the repeat carries the same payload. SQLite can leave deleted bytes in the
+        file unless PRAGMA secure_delete is on, and backups keep their own copies.
+        """
+        return bool(
+            conn.execute(
+                "DELETE FROM omni_openings WHERE receipt_id=?", (receipt_id,)
+            ).rowcount
+        )
 
     def blocks(self, limit=20, before=None):
         if not 1 <= limit <= 100:

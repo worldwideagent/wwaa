@@ -8,44 +8,60 @@ import re
 import rfc8785
 
 
+class ProtocolError(ValueError):
+    """Untrusted input broke a protocol rule. Decide by `code`, never by the text."""
+
+    def __init__(self, message: str, code: str = "MALFORMED"):
+        super().__init__(message)
+        self.code = code
+
+
 def _validate(value, depth=0):
     if depth > 64:
-        raise ValueError("JSON nesting limit exceeded")
+        raise ProtocolError("JSON nesting limit exceeded")
     if isinstance(value, float):
-        raise TypeError("floating-point protocol fields are forbidden")
+        raise ProtocolError("floating-point protocol fields are forbidden")
     if isinstance(value, dict):
         for key, item in value.items():
             if not isinstance(key, str):
-                raise TypeError("object keys must be strings")
+                raise ProtocolError("object keys must be strings")
             _validate(item, depth + 1)
     elif isinstance(value, (list, tuple)):
         for item in value:
             _validate(item, depth + 1)
     elif isinstance(value, int) and abs(value) > 9007199254740991:
-        raise ValueError("wire integers larger than 53 bits must be decimal strings")
+        raise ProtocolError("wire integers larger than 53 bits must be decimal strings")
 
 
 def canonical_bytes(obj) -> bytes:
     _validate(obj)
-    return rfc8785.dumps(obj)
+    try:
+        return rfc8785.dumps(obj)
+    except ValueError as error:
+        raise ProtocolError(str(error)) from error
 
 
 def _pairs(pairs):
     d = {}
     for key, value in pairs:
         if key in d:
-            raise ValueError("duplicate JSON member")
+            raise ProtocolError("duplicate JSON member")
         d[key] = value
     return d
 
 
 def strict_loads(raw):
-    if isinstance(raw, (bytes, bytearray)):
-        raw = raw.decode("utf8")
+    """Parse one JSON value from a peer. Every refusal is a ProtocolError."""
     try:
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf8")
         parsed = json.loads(raw, object_pairs_hook=_pairs)
+    except ProtocolError:
+        raise
     except RecursionError as error:
-        raise ValueError("JSON nesting limit exceeded") from error
+        raise ProtocolError("JSON nesting limit exceeded") from error
+    except ValueError as error:
+        raise ProtocolError("input is not valid UTF-8 JSON") from error
     canonical_bytes(parsed)
     return parsed
 
@@ -74,10 +90,11 @@ def unb64(s: str, size: int | None = None) -> bytes:
     if (
         not isinstance(s, str)
         or not re.fullmatch(r"[A-Za-z0-9_-]*", s)
+        or len(s) % 4 == 1
         or (size is not None and len(s) != (8 * size + 5) // 6)
     ):
-        raise ValueError("invalid base64url or size")
+        raise ProtocolError("invalid base64url or size")
     value = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
     if b64(value) != s or (size is not None and len(value) != size):
-        raise ValueError("non-canonical base64url")
+        raise ProtocolError("non-canonical base64url")
     return value

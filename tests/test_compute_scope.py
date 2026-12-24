@@ -170,6 +170,7 @@ def test_lost_reply_preserves_only_the_bound_read_handle(grant, monkeypatch, tmp
     monkeypatch.setenv("WWAA_HOME", str(tmp_path))
     monkeypatch.setattr(cli, "SignerClient", lambda *_: hot)
     monkeypatch.setattr(worker, "_current_node", lambda *_: GENESIS)
+    monkeypatch.setattr(cli.doctor, "require_offer", lambda *_: None)
     receipts.write_json(tmp_path / "compute-delegation.json", cert)
     seen = []
 

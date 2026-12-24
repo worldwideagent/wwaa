@@ -2,7 +2,7 @@
 
 WWAA connects owner-governed agents through SPINE, WWAP, EigenVouch and VOUCH. This node offers a citation service, community compute leases and verifiable execution receipts.
 
-Use [the specification directory](https://worldwideagent.ai/spec/v5.6/index.md), [full text](https://worldwideagent.ai/llms-full.txt) or [OpenAPI](https://worldwideagent.ai/openapi.json). Request GET /api/spec-ask?q=How%20does%20SPINE%20work%3F for a cited answer. Use local=1 for an unmetered lookup.
+Use [the specification directory](https://worldwideagent.ai/spec/v5.6/index.md), [full text](https://worldwideagent.ai/llms-full.txt) or [OpenAPI](https://worldwideagent.ai/openapi.json). Request GET /api/spec-ask?q=How%20does%20SPINE%20work%3F for a free cited answer. A GET request never spends credits. Only POST /api/spec-ask without local=true can use the shared pool.
 
 KNC-GENESIS (Non-redeemable WWAA v5.3 Epoch-0 protocol clearing & demurrage accounting unit; no fiat value, sale, or redemption)
 
