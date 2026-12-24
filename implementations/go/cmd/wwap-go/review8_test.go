@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json/v2"
 	"errors"
 	"github.com/worldwideagent/wwaa/implementations/go/discovery"
 	"github.com/worldwideagent/wwaa/implementations/go/evidence"
@@ -12,8 +14,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -82,7 +87,7 @@ func TestDiscoverDetectsOfflinePinChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		j, err := discovery.Restore(b, pins)
+		j, _, _, err := loadStore(b, pins)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,7 +228,7 @@ func TestDiscoverDetectsOfflinePinChanges(t *testing.T) {
 		}
 	})
 
-	t.Run("older saved state without pins sidecar fails closed", func(t *testing.T) {
+	t.Run("older saved state without keys fails closed", func(t *testing.T) {
 		dir := t.TempDir()
 		statePath := filepath.Join(dir, "state.json")
 		var j discovery.Journal
@@ -245,7 +250,7 @@ func TestDiscoverDetectsOfflinePinChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !hasIncomplete(v.(response).Cache.Issues) || !stateRefused(t, statePath, wire.Pins{pin1}) {
-			t.Fatalf("missing pins sidecar did not fail closed: %#v", v)
+			t.Fatalf("older state without keys did not fail closed: %#v", v)
 		}
 	})
 }
@@ -355,7 +360,7 @@ func TestDiscoverAllSources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		j, err := discovery.Restore(b, pins)
+		j, _, _, err := loadStore(b, pins)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -723,14 +728,7 @@ func TestDiscoverAllSources(t *testing.T) {
 			Floors:             []discovery.KeySequence{{Key: floorKey, Sequence: 5}},
 			UnrecognizedRecord: true,
 		})
-		saved, err := j.Save()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(statePath, saved, 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := savePins(statePath, pins); err != nil {
+		if err := save(statePath, &j, pins, true); err != nil {
 			t.Fatal(err)
 		}
 
@@ -854,7 +852,7 @@ func TestDiscoverAllSources(t *testing.T) {
 			}
 		})
 
-		t.Run("missing pins sidecar with all-sources ends gap when every source is read completely", func(t *testing.T) {
+		t.Run("older state without keys with all-sources ends gap when every source is read completely", func(t *testing.T) {
 			dir := t.TempDir()
 			statePath := filepath.Join(dir, "state.json")
 			manPath := filepath.Join(dir, "man.json")
@@ -876,10 +874,10 @@ func TestDiscoverAllSources(t *testing.T) {
 
 			v, err := run([]string{"discover", "--all-sources", reqPath, statePath, manPath})
 			if err != nil {
-				t.Fatalf("missing sidecar with --all-sources failed: %v", err)
+				t.Fatalf("older state with --all-sources failed: %v", err)
 			}
 			if hasPredecessorIncomplete(v.(response).Cache.Issues) || stateStatement(t, statePath, wire.Pins{pin1}).RefusedKey {
-				t.Fatalf("missing sidecar with complete --all-sources did not end gap: %#v", v)
+				t.Fatalf("older state with complete --all-sources did not end gap: %#v", v)
 			}
 		})
 	})
@@ -887,10 +885,15 @@ func TestDiscoverAllSources(t *testing.T) {
 	_ = pub3
 }
 
-func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
-	s1 := makeCLISeed(94)
-	s2 := makeCLISeed(95)
-	s3 := makeCLISeed(96)
+func newDiscoverTestFixture(t *testing.T, seedBase byte) (
+	rec1, recW1ByS2 wire.Raw,
+	pin1Seq1, pin1Seq2, pinA, pinB, pinC wire.Pin,
+	makeReq func(wire.Pins) discovery.Request,
+) {
+	t.Helper()
+	s1 := makeCLISeed(seedBase)
+	s2 := makeCLISeed(seedBase + 1)
+	s3 := makeCLISeed(seedBase + 2)
 	pub1 := base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(s1)[32:])
 	pub2 := base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(s2)[32:])
 	pub3 := base64.RawURLEncoding.EncodeToString(ed25519.NewKeyFromSeed(s3)[32:])
@@ -905,13 +908,14 @@ func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
 		Release: "v1", Expires: 2500000000, Transport: "HTTPS", Endpoint: "https://svc.example/api",
 		Terms: "t", Proof: "p", Effect: "observe", Rails: []wire.Rail{},
 	}
-	rec1, err := wire.Sign(o1, s1)
+	var err error
+	rec1, err = wire.Sign(o1, s1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w1Seq2 := wire.Withdrawal{Header: o1.Header, Withdrawn: true}
 	w1Seq2.Sequence = 2
-	recW1ByS2, err := wire.Sign(w1Seq2, s2)
+	recW1ByS2, err = wire.Sign(w1Seq2, s2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +924,7 @@ func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	makeReq := func(pins wire.Pins) discovery.Request {
+	makeReq = func(pins wire.Pins) discovery.Request {
 		return discovery.Request{
 			Need: discovery.Need{
 				Scope: scope, Principal: "pr", Authority: "auth",
@@ -939,203 +943,955 @@ func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
 		}
 	}
 
-	pin1 := wire.Pin{
+	pin1Seq1 = wire.Pin{
 		Key: o1.Key, Public: pub1, First: 1, Last: 1, Start: 1, End: 2600000000,
 		Endpoint: o1.Endpoint, Control: "ctrl", Active: true,
 	}
-	pin1Seq2 := wire.Pin{
+	pin1Seq2 = wire.Pin{
 		Key: o1.Key, Public: pub2, First: 2, Last: 10, Start: 1, End: 2600000000,
 		Endpoint: o1.Endpoint, Control: "ctrl", Active: true,
 	}
-	pinA := wire.Pin{
+	pinA = wire.Pin{
 		Key:    wire.Key{Issuer: "demo:a", Role: "service", Capability: "cap-a", Audience: "demo"},
 		Public: pub1, First: 1, Last: 10, Start: 1, End: 2600000000,
 		Endpoint: "https://a.example/api", Control: "ctrla", Active: true,
 	}
-	pinB := wire.Pin{
+	pinB = wire.Pin{
 		Key:    wire.Key{Issuer: "demo:b", Role: "service", Capability: "cap-b", Audience: "demo"},
 		Public: pub2, First: 1, Last: 10, Start: 1, End: 2600000000,
 		Endpoint: "https://b.example/api", Control: "ctrlb", Active: true,
 	}
-	pinC := wire.Pin{
+	pinC = wire.Pin{
 		Key:    wire.Key{Issuer: "demo:c", Role: "service", Capability: "cap-c", Audience: "demo"},
 		Public: pub3, First: 1, Last: 10, Start: 1, End: 2600000000,
 		Endpoint: "https://c.example/api", Control: "ctrlc", Active: true,
 	}
+	return rec1, recW1ByS2, pin1Seq1, pin1Seq2, pinA, pinB, pinC, makeReq
+}
 
+func TestDiscoverAllSourcesLocksBeforeReading(t *testing.T) {
+	rec1, recW1ByS2, pin1Seq1, pin1Seq2, _, _, _, makeReq := newDiscoverTestFixture(t, 97)
 	hasPredecessorIncomplete := func(issues []discovery.Issue) bool {
 		return slices.Contains(issues, discovery.Issue{Ref: "predecessor", Reason: "INCOMPLETE"})
 	}
-	stopAfterSync := func(t *testing.T, nth int) func() {
-		t.Helper()
-		orig := syncDirectory
-		calls := 0
-		syncDirectory = func(dir string) error {
-			calls++
-			if calls == nth {
-				return errors.New("simulated stop between writes")
-			}
-			return orig(dir)
-		}
-		return func() { syncDirectory = orig }
-	}
-	copyStore := func(t *testing.T, srcState string) string {
-		t.Helper()
-		dstDir := t.TempDir()
-		dstState := filepath.Join(dstDir, "state.json")
-		if b, err := os.ReadFile(srcState); err == nil {
-			if err := os.WriteFile(dstState, b, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if b, err := os.ReadFile(pinsPath(srcState)); err == nil {
-			if err := os.WriteFile(pinsPath(dstState), b, 0600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return dstState
-	}
 
-	t.Run("init stopped between state and pins fails closed", func(t *testing.T) {
+	t.Run("real overlapping processes: all-sources waits for lock before reading withdrawal", func(t *testing.T) {
 		dir := t.TempDir()
+		bin := filepath.Join(dir, "wwap-go")
+		build := exec.Command("go", "build", "-buildvcs=false", "-o", bin, ".")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build wwap-go: %v\n%s", err, out)
+		}
+
 		statePath := filepath.Join(dir, "state.json")
 		manPath := filepath.Join(dir, "man.json")
-		reqPath := filepath.Join(dir, "req.json")
+		reqOld := filepath.Join(dir, "req-old.json")
+		reqBoth := filepath.Join(dir, "req-both.json")
 		writeJSONFile(t, manPath, []wire.Raw{rec1})
-		writeJSONFile(t, reqPath, makeReq(wire.Pins{pin1}))
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
 
-		restore := stopAfterSync(t, 1)
-		_, err := run([]string{"discover", "--init", reqPath, statePath, manPath})
-		restore()
-		if err == nil || err.Error() != "STATE_SYNC" {
-			t.Fatalf("expected STATE_SYNC, got %v", err)
+		if out, err := exec.Command(bin, "discover", "--init", reqOld, statePath, manPath).CombinedOutput(); err != nil {
+			t.Fatalf("init failed: %v\n%s", err, out)
 		}
-		if _, err := os.Lstat(statePath); err != nil {
-			t.Fatalf("state was not written before pins on --init: %v", err)
-		}
-		if _, err := os.Lstat(pinsPath(statePath)); !os.IsNotExist(err) {
-			t.Fatalf("pins file existed after stop on --init: %v", err)
-		}
-		v, err := run([]string{"discover", reqPath, statePath})
+
+		// Hold the store lock in a separate process (standing for Run A with old key
+		// refusing the withdrawal and leaving the same stored bytes on disk).
+		helper := exec.Command(os.Args[0], "-test.run=TestLockHolderHelper")
+		helper.Env = append(os.Environ(), "WWAP_HOLD_LOCK="+statePath)
+		stdout, err := helper.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
-			t.Fatalf("next run after interrupted --init did not fail closed: %#v", v)
+		if err := helper.Start(); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 6)
+		if n, err := stdout.Read(buf); err != nil || string(buf[:n]) != "LOCKED" {
+			_ = helper.Process.Kill()
+			_ = helper.Wait()
+			t.Fatalf("helper did not lock: n=%d buf=%q err=%v", n, string(buf[:n]), err)
+		}
+
+		// Start real Run B (--all-sources, accepts both keys) while man.json still
+		// contains only the old offer (rec1). If Run B read before locking, it would
+		// read stale [rec1] now and later end the gap with that stale reading.
+		type procRes struct {
+			out []byte
+			err error
+		}
+		bDone := make(chan procRes, 1)
+		go func() {
+			out, err := exec.Command(bin, "discover", "--all-sources", reqBoth, statePath, manPath).CombinedOutput()
+			bDone <- procRes{out, err}
+		}()
+
+		select {
+		case r := <-bDone:
+			_ = helper.Process.Kill()
+			_ = helper.Wait()
+			t.Fatalf("Run B finished while store lock was held: err=%v out=%s", r.err, r.out)
+		case <-time.After(250 * time.Millisecond):
+		}
+
+		// Now publish the withdrawal signed by the new key before releasing the lock.
+		manNext := filepath.Join(dir, "man-next.json")
+		writeJSONFile(t, manNext, []wire.Raw{rec1, recW1ByS2})
+		if err := os.Rename(manNext, manPath); err != nil {
+			_ = helper.Process.Kill()
+			_ = helper.Wait()
+			t.Fatal(err)
+		}
+
+		// Release the lock so Run B proceeds.
+		if err := helper.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = helper.Wait()
+
+		res := <-bDone
+		var parsed struct {
+			Error   string   `json:"error"`
+			Details response `json:"details"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(res.out), &parsed); err != nil {
+			t.Fatalf("decode Run B output (%v): %s", err, res.out)
+		}
+		if parsed.Error != "NO_MATCH" {
+			t.Fatalf("Run B showed withdrawn offer as complete (read before lock): err=%v out=%s", res.err, res.out)
+		}
+		if len(parsed.Details.Cache.Candidates) != 0 || !slices.ContainsFunc(parsed.Details.Cache.Issues, func(i discovery.Issue) bool { return i.Reason == "WITHDRAWN" }) {
+			t.Fatalf("Run B did not apply withdrawal: %#v", parsed.Details.Cache)
+		}
+		saved, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, _, _, err := loadStore(saved, wire.Pins{pin1Seq1, pin1Seq2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view := j.View(wire.Pins{pin1Seq1, pin1Seq2}, 2000000000); len(view.Candidates) != 0 || !slices.ContainsFunc(view.Issues, func(i discovery.Issue) bool { return i.Reason == "WITHDRAWN" }) {
+			t.Fatalf("saved state did not persist withdrawal: %#v", view)
 		}
 	})
 
-	t.Run("widening without all-sources stopped between writes fails closed for both old and new pins", func(t *testing.T) {
+	t.Run("synchronized overlapping runs: Run B all-sources holds lock before reading so Run A cannot slip in", func(t *testing.T) {
 		dir := t.TempDir()
 		statePath := filepath.Join(dir, "state.json")
+		manOffer := filepath.Join(dir, "man-offer.json")
+		manWithW := filepath.Join(dir, "man-withdraw.json")
+		reqOld := filepath.Join(dir, "req-old.json")
+		reqBoth := filepath.Join(dir, "req-both.json")
+		writeJSONFile(t, manOffer, []wire.Raw{rec1})
+		writeJSONFile(t, manWithW, []wire.Raw{rec1, recW1ByS2})
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+
+		if _, err := run([]string{"discover", "--init", reqOld, statePath, manOffer}); err != nil {
+			t.Fatal(err)
+		}
+
+		origRead := readSourceFile
+		bReading := make(chan struct{})
+		releaseB := make(chan struct{})
+		var once sync.Once
+		readSourceFile = func(name string, n int) ([]byte, error) {
+			if name == manOffer {
+				once.Do(func() {
+					close(bReading)
+					<-releaseB
+				})
+			}
+			return origRead(name, n)
+		}
+		defer func() { readSourceFile = origRead }()
+
+		type runRes struct {
+			v   any
+			err error
+		}
+		bDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", "--all-sources", reqBoth, statePath, manOffer})
+			bDone <- runRes{v, err}
+		}()
+
+		<-bReading
+
+		// Start Run A (old key only, without --all-sources, reading withdrawal signed by new key).
+		// Because Run B holds the store lock before reading sources, Run A MUST wait for Run B
+		// rather than slipping in ahead of Run B and letting Run B clear the gap with its stale read.
+		aDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", reqOld, statePath, manWithW})
+			aDone <- runRes{v, err}
+		}()
+
+		aFinishedEarly := false
+		select {
+		case <-aDone:
+			aFinishedEarly = true
+		case <-time.After(200 * time.Millisecond):
+		}
+
+		close(releaseB)
+		bRes := <-bDone
+		if !aFinishedEarly {
+			aRes := <-aDone
+			if aRes.err == nil || aRes.err.Error() != "UNRESOLVED" {
+				t.Fatalf("Run A expected UNRESOLVED after refusing withdrawal, got %v", aRes.err)
+			}
+		}
+		if aFinishedEarly {
+			t.Fatalf("Run A completed while Run B (--all-sources) was still reading sources (Run B did not hold lock before reading); Run B returned err=%v v=%#v", bRes.err, bRes.v)
+		}
+		if bRes.err != nil {
+			t.Fatalf("Run B failed unexpectedly: %v", bRes.err)
+		}
+
+		// After Run A finished after Run B and saved its narrowed key list ({K1}),
+		// a later run accepting both keys without --all-sources MUST report INCOMPLETE.
+		vAfter, err := run([]string{"discover", reqBoth, statePath})
+		if err != nil {
+			t.Fatalf("follow-up run failed: %v", err)
+		}
+		if !hasPredecessorIncomplete(vAfter.(response).Cache.Issues) {
+			t.Fatalf("follow-up run after Run A did not detect widened key gap: %#v", vAfter)
+		}
+	})
+
+	t.Run("without all-sources, sources are still read before taking the lock", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		manOffer := filepath.Join(dir, "man-offer.json")
+		reqOld := filepath.Join(dir, "req-old.json")
+		reqBoth := filepath.Join(dir, "req-both.json")
+		writeJSONFile(t, manOffer, []wire.Raw{rec1})
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+
+		if _, err := run([]string{"discover", "--init", reqOld, statePath, manOffer}); err != nil {
+			t.Fatal(err)
+		}
+
+		unlock, err := lockStore(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unlocked := false
+		defer func() {
+			if !unlocked {
+				_ = unlock()
+			}
+		}()
+
+		origRead := readSourceFile
+		readEntered := make(chan struct{})
+		readSourceFile = func(name string, n int) ([]byte, error) {
+			if name == manOffer {
+				close(readEntered)
+			}
+			return origRead(name, n)
+		}
+		defer func() { readSourceFile = origRead }()
+
+		type runRes struct {
+			v   any
+			err error
+		}
+		done := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", reqBoth, statePath, manOffer})
+			done <- runRes{v, err}
+		}()
+
+		select {
+		case <-readEntered:
+		case <-time.After(time.Second):
+			t.Fatal("non---all-sources run blocked on lock before reading source")
+		}
+
+		unlocked = true
+		if err := unlock(); err != nil {
+			t.Fatal(err)
+		}
+		res := <-done
+		if res.err != nil {
+			t.Fatalf("non---all-sources run failed: %v", res.err)
+		}
+		if !hasPredecessorIncomplete(res.v.(response).Cache.Issues) {
+			t.Fatalf("non---all-sources run wrongly ended gap: %#v", res.v)
+		}
+	})
+}
+
+func TestDiscoverSourceReadTimeLimit(t *testing.T) {
+	rec1, _, pin1Seq1, _, _, pinB, _, makeReq := newDiscoverTestFixture(t, 100)
+	hasPredecessorIncomplete := func(issues []discovery.Issue) bool {
+		return slices.Contains(issues, discovery.Issue{Ref: "predecessor", Reason: "INCOMPLETE"})
+	}
+
+	setup := func(t *testing.T) (statePath, reqWide string) {
+		t.Helper()
+		dir := t.TempDir()
+		statePath = filepath.Join(dir, "state.json")
 		manPath := filepath.Join(dir, "man.json")
 		reqOld := filepath.Join(dir, "req-old.json")
-		reqNew := filepath.Join(dir, "req-new.json")
+		reqWide = filepath.Join(dir, "req-wide.json")
 		writeJSONFile(t, manPath, []wire.Raw{rec1})
-		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1}))
-		writeJSONFile(t, reqNew, makeReq(wire.Pins{pin1, pinB}))
-
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqWide, makeReq(wire.Pins{pin1Seq1, pinB}))
 		if _, err := run([]string{"discover", "--init", reqOld, statePath, manPath}); err != nil {
-			t.Fatal(err)
-		}
-		restore := stopAfterSync(t, 1)
-		_, err := run([]string{"discover", reqNew, statePath})
-		restore()
-		if err == nil || err.Error() != "STATE_SYNC" {
-			t.Fatalf("expected STATE_SYNC, got %v", err)
-		}
-
-		// Both continuing with new pins and reverting to old pins must fail closed.
-		for label, req := range map[string]string{"new pins": reqNew, "old pins": reqOld} {
-			cp := copyStore(t, statePath)
-			v, err := run([]string{"discover", req, cp})
-			if err != nil {
-				t.Fatalf("%s: unexpected error %v", label, err)
-			}
-			if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
-				t.Fatalf("%s: failed open after stop between state and pins: %#v", label, v)
-			}
-		}
-	})
-
-	t.Run("widening with all-sources stopped between writes keeps withdrawal and fails closed on retry", func(t *testing.T) {
-		dir := t.TempDir()
-		statePath := filepath.Join(dir, "state.json")
-		manInit := filepath.Join(dir, "man1.json")
-		manW := filepath.Join(dir, "man2.json")
-		reqOld := filepath.Join(dir, "req-old.json")
-		reqNew := filepath.Join(dir, "req-new.json")
-		writeJSONFile(t, manInit, []wire.Raw{rec1})
-		writeJSONFile(t, manW, []wire.Raw{rec1, recW1ByS2})
-		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1}))
-		writeJSONFile(t, reqNew, makeReq(wire.Pins{pin1, pin1Seq2}))
-
-		if _, err := run([]string{"discover", "--init", reqOld, statePath, manInit}); err != nil {
-			t.Fatal(err)
-		}
-		restore := stopAfterSync(t, 1)
-		_, err := run([]string{"discover", "--all-sources", reqNew, statePath, manW})
-		restore()
-		if err == nil || err.Error() != "STATE_SYNC" {
-			t.Fatalf("expected STATE_SYNC, got %v", err)
-		}
-
-		// Retrying with new pins without --all-sources must not resurrect offer 1 as complete.
-		v, err := run([]string{"discover", reqNew, statePath})
-		if err == nil || err.Error() != "NO_MATCH" {
-			t.Fatalf("expected NO_MATCH (withdrawal preserved), got %v (%#v)", err, v)
-		}
-		resp := v.(response)
-		if !hasPredecessorIncomplete(resp.Cache.Issues) {
-			t.Fatalf("retry after interrupted widen+--all-sources did not fail closed: %#v", resp.Cache.Issues)
-		}
-		if len(resp.Cache.Candidates) != 0 {
-			t.Fatalf("offer 1 resurrected after interrupted widen+--all-sources: %#v", resp.Cache.Candidates)
-		}
-	})
-
-	t.Run("narrowing with all-sources stopped between writes keeps gap and records narrowed pins", func(t *testing.T) {
-		dir := t.TempDir()
-		statePath := filepath.Join(dir, "state.json")
-		manPath := filepath.Join(dir, "man.json")
-		reqWide := filepath.Join(dir, "req-wide.json")
-		reqNarrow := filepath.Join(dir, "req-narrow.json")
-		writeJSONFile(t, manPath, []wire.Raw{rec1})
-		writeJSONFile(t, reqWide, makeReq(wire.Pins{pin1, pinA, pinB}))
-		writeJSONFile(t, reqNarrow, makeReq(wire.Pins{pin1, pinA}))
-
-		// Open a gap (init with pin1+pinA, widen to pin1+pinA+pinB).
-		if _, err := run([]string{"discover", "--init", reqNarrow, statePath, manPath}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := run([]string{"discover", reqWide, statePath}); err != nil {
 			t.Fatal(err)
 		}
+		return statePath, reqWide
+	}
 
-		// Narrow back to pin1+pinA with --all-sources, stopping after the first write.
-		restore := stopAfterSync(t, 1)
-		_, err := run([]string{"discover", "--all-sources", reqNarrow, statePath, manPath})
-		restore()
-		if err == nil || err.Error() != "STATE_SYNC" {
-			t.Fatalf("expected STATE_SYNC, got %v", err)
+	t.Run("http header hang times out and unblocks waiting run", func(t *testing.T) {
+		statePath, reqWide := setup(t)
+		origTimeout := fetchTimeout
+		origTransport := newHTTPTransport
+		fetchTimeout = 120 * time.Millisecond
+		defer func() {
+			fetchTimeout = origTimeout
+			newHTTPTransport = origTransport
+		}()
+
+		var wg sync.WaitGroup
+		dialStarted := make(chan struct{})
+		releaseSrv := make(chan struct{})
+		newHTTPTransport = func() *http.Transport {
+			return &http.Transport{
+				DisableCompression:     true,
+				DisableKeepAlives:      true,
+				MaxResponseHeaderBytes: 16384,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					c, s := net.Pipe()
+					close(dialStarted)
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer s.Close()
+						<-releaseSrv
+					}()
+					return c, nil
+				},
+			}
 		}
 
-		// Both continuing with narrowed pins and re-accepting wide pins without --all-sources must stay incomplete.
-		for label, req := range map[string]string{"narrow pins": reqNarrow, "wide pins": reqWide} {
-			cp := copyStore(t, statePath)
-			v, err := run([]string{"discover", req, cp})
-			if err != nil {
-				t.Fatalf("%s: unexpected error %v", label, err)
+		type runRes struct {
+			v   any
+			err error
+		}
+		slowDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", "--all-sources", reqWide, statePath, "http://127.0.0.1/wwap/manifest"})
+			slowDone <- runRes{v, err}
+		}()
+
+		<-dialStarted
+
+		waitDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", reqWide, statePath})
+			waitDone <- runRes{v, err}
+		}()
+
+		select {
+		case res := <-slowDone:
+			if res.err == nil || res.err.Error() != "UNRESOLVED" {
+				t.Fatalf("expected UNRESOLVED on header timeout, got %v", res.err)
 			}
-			if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
-				t.Fatalf("%s: failed open after interrupted narrowing+--all-sources: %#v", label, v)
+			resp := res.v.(response)
+			if len(resp.Coverage) != 1 || resp.Coverage[0].Status != "unreachable" {
+				t.Fatalf("unexpected coverage on header timeout: %#v", resp.Coverage)
 			}
+			if !hasPredecessorIncomplete(resp.Cache.Issues) {
+				t.Fatalf("timed-out source wrongly ended gap: %#v", resp.Cache.Issues)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseSrv)
+			wg.Wait()
+			t.Fatal("discover --all-sources did not time out on hanging HTTP headers")
+		}
+
+		select {
+		case wres := <-waitDone:
+			if wres.err != nil {
+				t.Fatalf("waiting run failed after timeout: %v", wres.err)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseSrv)
+			wg.Wait()
+			t.Fatal("waiting run stayed blocked after timed-out --all-sources run")
+		}
+
+		close(releaseSrv)
+		wg.Wait()
+	})
+
+	t.Run("http body hang times out and unblocks waiting run", func(t *testing.T) {
+		statePath, reqWide := setup(t)
+		origTimeout := fetchTimeout
+		origTransport := newHTTPTransport
+		fetchTimeout = 120 * time.Millisecond
+		defer func() {
+			fetchTimeout = origTimeout
+			newHTTPTransport = origTransport
+		}()
+
+		var wg sync.WaitGroup
+		bodyStarted := make(chan struct{})
+		releaseSrv := make(chan struct{})
+		newHTTPTransport = func() *http.Transport {
+			return &http.Transport{
+				DisableCompression:     true,
+				DisableKeepAlives:      true,
+				MaxResponseHeaderBytes: 16384,
+				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					c, s := net.Pipe()
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						defer s.Close()
+						buf := make([]byte, 4096)
+						_, _ = s.Read(buf)
+						_, _ = s.Write([]byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"service_catalog\":["))
+						close(bodyStarted)
+						<-releaseSrv
+					}()
+					return c, nil
+				},
+			}
+		}
+
+		type runRes struct {
+			v   any
+			err error
+		}
+		slowDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", "--all-sources", reqWide, statePath, "http://127.0.0.1/wwap/manifest"})
+			slowDone <- runRes{v, err}
+		}()
+
+		<-bodyStarted
+
+		waitDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", reqWide, statePath})
+			waitDone <- runRes{v, err}
+		}()
+
+		select {
+		case res := <-slowDone:
+			if res.err == nil || res.err.Error() != "UNRESOLVED" {
+				t.Fatalf("expected UNRESOLVED on body timeout, got %v", res.err)
+			}
+			resp := res.v.(response)
+			if len(resp.Coverage) != 1 || resp.Coverage[0].Status != "incomplete" {
+				t.Fatalf("unexpected coverage on body timeout: %#v", resp.Coverage)
+			}
+			if !hasPredecessorIncomplete(resp.Cache.Issues) {
+				t.Fatalf("timed-out body wrongly ended gap: %#v", resp.Cache.Issues)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseSrv)
+			wg.Wait()
+			t.Fatal("discover --all-sources did not time out on hanging HTTP body")
+		}
+
+		select {
+		case wres := <-waitDone:
+			if wres.err != nil {
+				t.Fatalf("waiting run failed after body timeout: %v", wres.err)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseSrv)
+			wg.Wait()
+			t.Fatal("waiting run stayed blocked after body timeout")
+		}
+
+		close(releaseSrv)
+		wg.Wait()
+	})
+
+	t.Run("local file source stall times out and unblocks waiting run", func(t *testing.T) {
+		statePath, reqWide := setup(t)
+		origTimeout := fetchTimeout
+		origRead := readSourceFile
+		fetchTimeout = 120 * time.Millisecond
+		defer func() {
+			fetchTimeout = origTimeout
+			readSourceFile = origRead
+		}()
+
+		readStarted := make(chan struct{})
+		releaseRead := make(chan struct{})
+		readFinished := make(chan struct{})
+		readSourceFile = func(name string, n int) ([]byte, error) {
+			close(readStarted)
+			<-releaseRead
+			close(readFinished)
+			return nil, wire.Err("READ")
+		}
+
+		type runRes struct {
+			v   any
+			err error
+		}
+		slowDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", "--all-sources", reqWide, statePath, "stalled-file.json"})
+			slowDone <- runRes{v, err}
+		}()
+
+		<-readStarted
+
+		waitDone := make(chan runRes, 1)
+		go func() {
+			v, err := run([]string{"discover", reqWide, statePath})
+			waitDone <- runRes{v, err}
+		}()
+
+		select {
+		case res := <-slowDone:
+			if res.err == nil || res.err.Error() != "UNRESOLVED" {
+				t.Fatalf("expected UNRESOLVED on file read timeout, got %v", res.err)
+			}
+			resp := res.v.(response)
+			if len(resp.Coverage) != 1 || resp.Coverage[0].Status != "incomplete" {
+				t.Fatalf("unexpected coverage on file read timeout: %#v", resp.Coverage)
+			}
+			if !hasPredecessorIncomplete(resp.Cache.Issues) {
+				t.Fatalf("timed-out file read wrongly ended gap: %#v", resp.Cache.Issues)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseRead)
+			<-readFinished
+			t.Fatal("discover --all-sources did not time out on stalled local file source")
+		}
+
+		select {
+		case wres := <-waitDone:
+			if wres.err != nil {
+				t.Fatalf("waiting run failed after file timeout: %v", wres.err)
+			}
+		case <-time.After(2 * time.Second):
+			close(releaseRead)
+			<-readFinished
+			t.Fatal("waiting run stayed blocked after file timeout")
+		}
+
+		close(releaseRead)
+		<-readFinished
+	})
+}
+
+func TestDiscoverSingleFileState(t *testing.T) {
+	rec1, recW1ByS2, pin1Seq1, pin1Seq2, _, _, _, makeReq := newDiscoverTestFixture(t, 103)
+	hasPredecessorIncomplete := func(issues []discovery.Issue) bool {
+		return slices.Contains(issues, discovery.Issue{Ref: "predecessor", Reason: "INCOMPLETE"})
+	}
+
+	t.Run("single file holds both journal and keys and writes no .pins file", func(t *testing.T) {
+		dir := t.TempDir()
+		storeDir := filepath.Join(dir, "store")
+		if err := os.Mkdir(storeDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		statePath := filepath.Join(storeDir, "state.json")
+		manPath := filepath.Join(dir, "man.json")
+		reqPath := filepath.Join(dir, "req.json")
+		writeJSONFile(t, manPath, []wire.Raw{rec1})
+		writeJSONFile(t, reqPath, makeReq(wire.Pins{pin1Seq1}))
+
+		if _, err := run([]string{"discover", "--init", reqPath, statePath, manPath}); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(storeDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		slices.Sort(names)
+		want := []string{".state.json.lock", "state.json"}
+		if !slices.Equal(names, want) {
+			t.Fatalf("unexpected files in store dir: got %v, want %v", names, want)
+		}
+		b, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var top map[string]wire.Raw
+		if err := wire.Decode(b, &top); err != nil {
+			t.Fatalf("stored state invalid JSON: %v", err)
+		}
+		if len(top) != 3 || string(top["version"]) != `"`+storeVersion+`"` {
+			t.Fatalf("unexpected stored state top-level fields: %v", top)
+		}
+		j, pins, hasPins, err := loadStore(b, wire.Pins{pin1Seq1})
+		if err != nil || !hasPins || len(pins) != 1 || pins[0].Public != pin1Seq1.Public || j.Statement().RefusedKey {
+			t.Fatalf("loadStore mismatch: err=%v hasPins=%v pins=%#v st=%#v", err, hasPins, pins, j.Statement())
 		}
 	})
 
-	t.Run("simultaneous widen and narrow with all-sources fails closed when stopped after write 1 or write 2", func(t *testing.T) {
+	t.Run("deleted state with leftover wider .pins file cannot mask gap", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		leftoverPins := filepath.Join(dir, ".state.json.pins")
+		manPath := filepath.Join(dir, "man.json")
+		reqOld := filepath.Join(dir, "req-old.json")
+		reqBoth := filepath.Join(dir, "req-both.json")
+		writeJSONFile(t, manPath, []wire.Raw{rec1})
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+
+		// Simulate a deleted state with an old, wider .pins file left behind.
+		writeJSONFile(t, leftoverPins, wire.Pins{pin1Seq1, pin1Seq2})
+
+		if _, err := run([]string{"discover", "--init", reqOld, statePath, manPath}); err != nil {
+			t.Fatal(err)
+		}
+		v, err := run([]string{"discover", reqBoth, statePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
+			t.Fatalf("leftover wider .pins file masked key widening gap: %#v", v)
+		}
+	})
+
+	t.Run("older local-discovery/2 state without keys is readable and opens gap even with leftover .pins", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		leftoverPins := filepath.Join(dir, ".state.json.pins")
+		reqPath := filepath.Join(dir, "req.json")
+		writeJSONFile(t, reqPath, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, leftoverPins, wire.Pins{pin1Seq1})
+
+		var j discovery.Journal
+		if err := j.Add(wire.Pins{pin1Seq1}, "origin", 1, rec1); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := j.Save()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, saved, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		v, err := run([]string{"discover", reqPath, statePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
+			t.Fatalf("older state without keys failed to open gap: %#v", v)
+		}
+		// Saved file is upgraded to single-file format carrying pins and refused_key=true.
+		upgraded, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j2, pins, hasPins, err := loadStore(upgraded, wire.Pins{pin1Seq1})
+		if err != nil || !hasPins || len(pins) != 1 || !j2.Statement().RefusedKey {
+			t.Fatalf("upgraded state mismatch: err=%v hasPins=%v pins=%#v st=%#v", err, hasPins, pins, j2.Statement())
+		}
+	})
+
+	t.Run("restoring an older copy of the state file carries its own narrower keys and opens gap", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		backupPath := filepath.Join(dir, "backup.json")
+		manOffer := filepath.Join(dir, "man-offer.json")
+		manW := filepath.Join(dir, "man-w.json")
+		reqOld := filepath.Join(dir, "req-old.json")
+		reqBoth := filepath.Join(dir, "req-both.json")
+		writeJSONFile(t, manOffer, []wire.Raw{rec1})
+		writeJSONFile(t, manW, []wire.Raw{rec1, recW1ByS2})
+		writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+		writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+
+		if _, err := run([]string{"discover", "--init", reqOld, statePath, manOffer}); err != nil {
+			t.Fatal(err)
+		}
+		backup, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(backupPath, backup, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Advance state with wider keys and --all-sources (ingesting withdrawal).
+		if _, err := run([]string{"discover", "--all-sources", reqBoth, statePath, manW}); err == nil || err.Error() != "NO_MATCH" {
+			t.Fatalf("expected NO_MATCH, got %v", err)
+		}
+
+		// Put the older state file back.
+		if err := os.WriteFile(statePath, backup, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Next run with wider keys MUST open the gap (cannot show offer 1 as complete).
+		v, err := run([]string{"discover", reqBoth, statePath})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
+			t.Fatalf("putting back older state file did not open gap: %#v", v)
+		}
+	})
+}
+
+func TestDiscoverStopAtEachWrite(t *testing.T) {
+	rec1, recW1ByS2, pin1Seq1, pin1Seq2, pinA, pinB, pinC, makeReq := newDiscoverTestFixture(t, 106)
+	hasPredecessorIncomplete := func(issues []discovery.Issue) bool {
+		return slices.Contains(issues, discovery.Issue{Ref: "predecessor", Reason: "INCOMPLETE"})
+	}
+	copyState := func(t *testing.T, src string) string {
+		t.Helper()
+		dst := filepath.Join(t.TempDir(), "state.json")
+		if b, err := os.ReadFile(src); err == nil {
+			if err := os.WriteFile(dst, b, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dst
+	}
+
+	// Simulate a stop at each write step of save().
+	withWriteStop := func(t *testing.T, step string) (wantErr string, restore func()) {
+		t.Helper()
+		origSyncFile := syncFile
+		origLink := linkFile
+		origRemove := removeFile
+		origRename := renameFile
+		origSyncDir := syncDirectory
+		restore = func() {
+			syncFile = origSyncFile
+			linkFile = origLink
+			removeFile = origRemove
+			renameFile = origRename
+			syncDirectory = origSyncDir
+		}
+		switch step {
+		case "temp_sync":
+			syncFile = func(*os.File) error { return errors.New("stop at temp sync") }
+			return "STATE_WRITE", restore
+		case "link":
+			linkFile = func(string, string) error { return errors.New("stop before link") }
+			return "STATE_INSTALL", restore
+		case "unlink_temp":
+			removeFile = func(string) error { return errors.New("stop after link before unlink temp") }
+			return "STATE_INSTALL", restore
+		case "rename":
+			renameFile = func(string, string) error { return errors.New("stop before rename") }
+			return "STATE_INSTALL", restore
+		case "dir_sync":
+			syncDirectory = func(string) error { return errors.New("stop after install before dir sync") }
+			return "STATE_SYNC", restore
+		default:
+			t.Fatalf("unknown stop step %q", step)
+			return "", restore
+		}
+	}
+
+	t.Run("init with leftover wider .pins stopped at each write", func(t *testing.T) {
+		for _, step := range []string{"temp_sync", "link", "unlink_temp", "dir_sync"} {
+			t.Run(step, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				leftoverPins := filepath.Join(dir, ".state.json.pins")
+				manPath := filepath.Join(dir, "man.json")
+				reqOld := filepath.Join(dir, "req-old.json")
+				reqBoth := filepath.Join(dir, "req-both.json")
+				writeJSONFile(t, manPath, []wire.Raw{rec1})
+				writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+				writeJSONFile(t, reqBoth, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+				writeJSONFile(t, leftoverPins, wire.Pins{pin1Seq1, pin1Seq2})
+
+				wantErr, restore := withWriteStop(t, step)
+				_, err := run([]string{"discover", "--init", reqOld, statePath, manPath})
+				restore()
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("%s: got %v, want %s", step, err, wantErr)
+				}
+
+				if step == "temp_sync" || step == "link" {
+					// State file was not installed yet; --init can be retried cleanly.
+					if _, err := os.Lstat(statePath); !os.IsNotExist(err) {
+						t.Fatalf("%s: state file unexpectedly exists: %v", step, err)
+					}
+					if _, err := run([]string{"discover", "--init", reqOld, statePath, manPath}); err != nil {
+						t.Fatalf("%s: retry --init failed: %v", step, err)
+					}
+				} else {
+					// State file was installed atomically with both journal and narrower pins.
+					if _, err := run([]string{"discover", "--init", reqOld, statePath, manPath}); err == nil || err.Error() != "STATE_EXISTS" {
+						t.Fatalf("%s: expected STATE_EXISTS on second --init, got %v", step, err)
+					}
+				}
+				// Next run with wider pins MUST open row-1 gap despite leftover wider .pins.
+				v, err := run([]string{"discover", reqBoth, statePath})
+				if err != nil {
+					t.Fatalf("%s: next run with wider pins failed: %v", step, err)
+				}
+				if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
+					t.Fatalf("%s: failed open after stop on --init: %#v", step, v)
+				}
+			})
+		}
+	})
+
+	t.Run("widening without all-sources stopped at each write", func(t *testing.T) {
+		for _, step := range []string{"temp_sync", "rename", "dir_sync"} {
+			t.Run(step, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				manPath := filepath.Join(dir, "man.json")
+				reqOld := filepath.Join(dir, "req-old.json")
+				reqNew := filepath.Join(dir, "req-new.json")
+				writeJSONFile(t, manPath, []wire.Raw{rec1})
+				writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+				writeJSONFile(t, reqNew, makeReq(wire.Pins{pin1Seq1, pinB}))
+
+				if _, err := run([]string{"discover", "--init", reqOld, statePath, manPath}); err != nil {
+					t.Fatal(err)
+				}
+				wantErr, restore := withWriteStop(t, step)
+				_, err := run([]string{"discover", reqNew, statePath})
+				restore()
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("%s: got %v, want %s", step, err, wantErr)
+				}
+
+				// Continuing with new pins MUST fail closed at every stop point.
+				vNew, err := run([]string{"discover", reqNew, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("%s (new pins): unexpected error %v", step, err)
+				}
+				if !hasPredecessorIncomplete(vNew.(response).Cache.Issues) {
+					t.Fatalf("%s (new pins): failed open: %#v", step, vNew)
+				}
+				// With old pins: before rename, old state with old pins is unchanged (no widening happened yet);
+				// after rename, new state already has refused_key=true so old pins stay incomplete.
+				vOld, err := run([]string{"discover", reqOld, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("%s (old pins): unexpected error %v", step, err)
+				}
+				if step == "dir_sync" && !hasPredecessorIncomplete(vOld.(response).Cache.Issues) {
+					t.Fatalf("%s (old pins): lost refused_key after rename: %#v", step, vOld)
+				}
+			})
+		}
+	})
+
+	t.Run("widening with all-sources and withdrawal stopped at each write never shows withdrawn offer complete", func(t *testing.T) {
+		for _, step := range []string{"temp_sync", "rename", "dir_sync"} {
+			t.Run(step, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				manOffer := filepath.Join(dir, "man-offer.json")
+				manW := filepath.Join(dir, "man-w.json")
+				reqOld := filepath.Join(dir, "req-old.json")
+				reqNew := filepath.Join(dir, "req-new.json")
+				writeJSONFile(t, manOffer, []wire.Raw{rec1})
+				writeJSONFile(t, manW, []wire.Raw{rec1, recW1ByS2})
+				writeJSONFile(t, reqOld, makeReq(wire.Pins{pin1Seq1}))
+				writeJSONFile(t, reqNew, makeReq(wire.Pins{pin1Seq1, pin1Seq2}))
+
+				if _, err := run([]string{"discover", "--init", reqOld, statePath, manOffer}); err != nil {
+					t.Fatal(err)
+				}
+				wantErr, restore := withWriteStop(t, step)
+				_, err := run([]string{"discover", "--all-sources", reqNew, statePath, manW})
+				restore()
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("%s: got %v, want %s", step, err, wantErr)
+				}
+
+				v, err := run([]string{"discover", reqNew, statePath})
+				if step == "dir_sync" {
+					// After rename: withdrawal was atomically persisted with new pins.
+					if err == nil || err.Error() != "NO_MATCH" {
+						t.Fatalf("%s: expected NO_MATCH after rename, got %v (%#v)", step, err, v)
+					}
+					if len(v.(response).Cache.Candidates) != 0 {
+						t.Fatalf("%s: offer 1 resurrected after rename: %#v", step, v)
+					}
+				} else {
+					// Before rename: old state still has old pins, so new pins open row-1 gap.
+					if err != nil {
+						t.Fatalf("%s: unexpected error %v", step, err)
+					}
+					if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
+						t.Fatalf("%s: showed withdrawn offer as complete before rename: %#v", step, v)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("narrowing with all-sources stopped at each write", func(t *testing.T) {
+		for _, step := range []string{"temp_sync", "rename", "dir_sync"} {
+			t.Run(step, func(t *testing.T) {
+				dir := t.TempDir()
+				statePath := filepath.Join(dir, "state.json")
+				manPath := filepath.Join(dir, "man.json")
+				reqWide := filepath.Join(dir, "req-wide.json")
+				reqNarrow := filepath.Join(dir, "req-narrow.json")
+				writeJSONFile(t, manPath, []wire.Raw{rec1})
+				writeJSONFile(t, reqWide, makeReq(wire.Pins{pin1Seq1, pinA, pinB}))
+				writeJSONFile(t, reqNarrow, makeReq(wire.Pins{pin1Seq1, pinA}))
+
+				if _, err := run([]string{"discover", "--init", reqNarrow, statePath, manPath}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := run([]string{"discover", reqWide, statePath}); err != nil {
+					t.Fatal(err)
+				}
+
+				wantErr, restore := withWriteStop(t, step)
+				_, err := run([]string{"discover", "--all-sources", reqNarrow, statePath, manPath})
+				restore()
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("%s: got %v, want %s", step, err, wantErr)
+				}
+
+				// Re-accepting wide pins MUST ALWAYS be incomplete (before rename: old gap stays;
+				// after rename: stored pins are narrow so wide pins open row-1 gap).
+				vWide, err := run([]string{"discover", reqWide, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("%s (wide): unexpected error %v", step, err)
+				}
+				if !hasPredecessorIncomplete(vWide.(response).Cache.Issues) {
+					t.Fatalf("%s (wide): failed open: %#v", step, vWide)
+				}
+				// Continuing with narrow pins: before rename old gap stays; after rename
+				// the complete --all-sources reading was atomically installed with narrow pins.
+				vNarrow, err := run([]string{"discover", reqNarrow, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("%s (narrow): unexpected error %v", step, err)
+				}
+				if step != "dir_sync" && !hasPredecessorIncomplete(vNarrow.(response).Cache.Issues) {
+					t.Fatalf("%s (narrow): gap disappeared before rename: %#v", step, vNarrow)
+				}
+			})
+		}
+	})
+
+	t.Run("simultaneous widen and narrow with all-sources stopped at each write", func(t *testing.T) {
 		for _, priorGap := range []bool{false, true} {
-			for _, stopStep := range []int{1, 2} {
+			for _, step := range []string{"temp_sync", "rename", "dir_sync"} {
 				dir := t.TempDir()
 				statePath := filepath.Join(dir, "state.json")
 				manPath := filepath.Join(dir, "man.json")
@@ -1143,12 +1899,11 @@ func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
 				reqAC := filepath.Join(dir, "req-ac.json")
 				reqBC := filepath.Join(dir, "req-bc.json")
 				writeJSONFile(t, manPath, []wire.Raw{rec1})
-				writeJSONFile(t, reqInit, makeReq(wire.Pins{pin1, pinC}))
-				writeJSONFile(t, reqAC, makeReq(wire.Pins{pin1, pinA, pinC}))
-				writeJSONFile(t, reqBC, makeReq(wire.Pins{pin1, pinB, pinC}))
+				writeJSONFile(t, reqInit, makeReq(wire.Pins{pin1Seq1, pinC}))
+				writeJSONFile(t, reqAC, makeReq(wire.Pins{pin1Seq1, pinA, pinC}))
+				writeJSONFile(t, reqBC, makeReq(wire.Pins{pin1Seq1, pinB, pinC}))
 
 				if priorGap {
-					// Start with pin1+pinC, widen to pin1+pinA+pinC so a prior gap is open.
 					if _, err := run([]string{"discover", "--init", reqInit, statePath, manPath}); err != nil {
 						t.Fatal(err)
 					}
@@ -1156,32 +1911,83 @@ func TestDiscoverWriteOrderCrashSafety(t *testing.T) {
 						t.Fatal(err)
 					}
 				} else {
-					// Start cleanly with pin1+pinA+pinC (no prior gap).
 					if _, err := run([]string{"discover", "--init", reqAC, statePath, manPath}); err != nil {
 						t.Fatal(err)
 					}
 				}
 
-				// Replace pinA with pinB (both widens and narrows) with --all-sources, stopping at stopStep.
-				restore := stopAfterSync(t, stopStep)
+				wantErr, restore := withWriteStop(t, step)
 				_, err := run([]string{"discover", "--all-sources", reqBC, statePath, manPath})
 				restore()
-				if err == nil || err.Error() != "STATE_SYNC" {
-					t.Fatalf("priorGap=%v stopStep=%d: expected STATE_SYNC, got %v", priorGap, stopStep, err)
+				if err == nil || err.Error() != wantErr {
+					t.Fatalf("priorGap=%v %s: got %v, want %s", priorGap, step, err, wantErr)
 				}
 
-				// Next run with EITHER the old key set (AC) OR the new key set (BC) without --all-sources MUST fail closed.
-				for label, req := range map[string]string{"old AC": reqAC, "new BC": reqBC} {
-					cp := copyStore(t, statePath)
-					v, err := run([]string{"discover", req, cp})
-					if err != nil {
-						t.Fatalf("priorGap=%v stopStep=%d (%s): unexpected error %v", priorGap, stopStep, label, err)
+				// Before rename: old (journal, AC) is intact -> BC widens and opens gap; AC keeps priorGap.
+				// After rename: new (journal, BC) is intact (complete under BC) -> AC widens (re-accepts A) and opens gap.
+				vAC, err := run([]string{"discover", reqAC, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("priorGap=%v %s (AC): %v", priorGap, step, err)
+				}
+				vBC, err := run([]string{"discover", reqBC, copyState(t, statePath)})
+				if err != nil {
+					t.Fatalf("priorGap=%v %s (BC): %v", priorGap, step, err)
+				}
+				if step == "dir_sync" {
+					if !hasPredecessorIncomplete(vAC.(response).Cache.Issues) {
+						t.Fatalf("priorGap=%v %s (AC): failed open after rename: %#v", priorGap, step, vAC)
 					}
-					if !hasPredecessorIncomplete(v.(response).Cache.Issues) {
-						t.Fatalf("priorGap=%v stopStep=%d (%s): failed open after stop between writes: %#v", priorGap, stopStep, label, v)
+				} else {
+					if !hasPredecessorIncomplete(vBC.(response).Cache.Issues) {
+						t.Fatalf("priorGap=%v %s (BC): failed open before rename: %#v", priorGap, step, vBC)
+					}
+					if priorGap && !hasPredecessorIncomplete(vAC.(response).Cache.Issues) {
+						t.Fatalf("priorGap=%v %s (AC): lost prior gap before rename: %#v", priorGap, step, vAC)
 					}
 				}
 			}
+		}
+	})
+}
+
+func TestDiscoverAuditGuards(t *testing.T) {
+	rec1, _, pin1Seq1, _, _, _, _, makeReq := newDiscoverTestFixture(t, 109)
+
+	t.Run("leftover temp file and lock file do not interfere", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		manPath := filepath.Join(dir, "man.json")
+		reqPath := filepath.Join(dir, "req.json")
+		writeJSONFile(t, manPath, []wire.Raw{rec1})
+		writeJSONFile(t, reqPath, makeReq(wire.Pins{pin1Seq1}))
+
+		if err := os.WriteFile(filepath.Join(dir, ".journal-leftover"), []byte("{broken"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".state.json.lock"), []byte{}, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := run([]string{"discover", "--init", reqPath, statePath, manPath}); err != nil {
+			t.Fatalf("init failed with leftover temp/lock: %v", err)
+		}
+		if _, err := run([]string{"discover", reqPath, statePath}); err != nil {
+			t.Fatalf("discover failed with leftover temp/lock: %v", err)
+		}
+	})
+
+	t.Run("malformed single-file state with missing pins is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		statePath := filepath.Join(dir, "state.json")
+		reqPath := filepath.Join(dir, "req.json")
+		writeJSONFile(t, reqPath, makeReq(wire.Pins{pin1Seq1}))
+
+		bad := `{"version":"` + storeVersion + `","journal":{"version":"local-discovery/2","events":[]}}`
+		if err := os.WriteFile(statePath, []byte(bad), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := run([]string{"discover", reqPath, statePath}); err == nil || !strings.HasPrefix(err.Error(), "STATE_") {
+			t.Fatalf("expected STATE_ error for missing pins field, got %v", err)
 		}
 	})
 }

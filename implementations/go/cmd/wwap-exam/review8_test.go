@@ -3,6 +3,8 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json/v2"
+	"strings"
 	"testing"
 
 	"github.com/worldwideagent/wwaa/implementations/go/discovery"
@@ -512,5 +514,141 @@ func TestTrustStepNoGapWhenNothingNewAccepted(t *testing.T) {
 				t.Fatalf("%s export: got refused=true, want false (%#v)", tc.name, st)
 			}
 		})
+	}
+}
+
+func TestTrustPublicKeyForm(t *testing.T) {
+	seed := examSeed(209)
+	pub := examPub(seed)
+	o := examOffer()
+	rec := mustSignExam(t, o, seed)
+	q := map[string]any{"role": "service", "capability": "cap-a", "audience": "demo"}
+	validEntry := map[string]any{
+		"issuer":     o.Issuer,
+		"public_key": pub,
+		"roles":      []string{o.Role},
+		"audiences":  []string{o.Audience},
+	}
+
+	// Baseline: 64 lowercase hexadecimal digits are accepted across all trust-taking operations.
+	mustCallOK(t, "offer.verify", map[string]any{
+		"record": rec,
+		"trust":  []map[string]any{validEntry},
+	})
+	mustCallOK(t, "directory.run", map[string]any{
+		"now":   1999999000,
+		"trust": []map[string]any{validEntry},
+		"steps": []map[string]any{{"trust": []map[string]any{validEntry}}},
+		"query": q,
+	})
+	mustCallOK(t, "directory.export", map[string]any{
+		"now":   1999999000,
+		"trust": []map[string]any{validEntry},
+		"steps": []map[string]any{{"trust": []map[string]any{validEntry}}},
+	})
+
+	// Construct a single-uppercase-hex variant of the valid key.
+	oneUpper := pub
+	for i := 0; i < len(pub); i++ {
+		if pub[i] >= 'a' && pub[i] <= 'f' {
+			oneUpper = pub[:i] + strings.ToUpper(pub[i:i+1]) + pub[i+1:]
+			break
+		}
+	}
+	if oneUpper == pub {
+		oneUpper = "A" + pub[1:]
+	}
+
+	badKeys := []struct {
+		name string
+		val  any
+	}{
+		{"empty", ""},
+		{"63 hex chars", pub[:63]},
+		{"65 hex chars", pub + "0"},
+		{"all uppercase hex", strings.ToUpper(pub)},
+		{"single uppercase hex", oneUpper},
+		{"non-hex letter", "g" + pub[1:]},
+		{"whitespace in key", " " + pub[1:]},
+		{"hyphen in key", "-" + pub[1:]},
+		{"number", 12345},
+		{"null", nil},
+	}
+
+	for _, tc := range badKeys {
+		badEntry := map[string]any{
+			"issuer":     o.Issuer,
+			"public_key": tc.val,
+			"roles":      []string{o.Role},
+			"audiences":  []string{o.Audience},
+		}
+		calls := []struct {
+			label string
+			op    string
+			input map[string]any
+		}{
+			{
+				label: "offer.verify",
+				op:    "offer.verify",
+				input: map[string]any{
+					"record": rec,
+					"trust":  []map[string]any{badEntry},
+				},
+			},
+			{
+				label: "directory.run top-level trust",
+				op:    "directory.run",
+				input: map[string]any{
+					"now":   1999999000,
+					"trust": []map[string]any{badEntry},
+					"steps": []map[string]any{},
+					"query": q,
+				},
+			},
+			{
+				label: "directory.run trust step",
+				op:    "directory.run",
+				input: map[string]any{
+					"now":   1999999000,
+					"trust": []map[string]any{validEntry},
+					"steps": []map[string]any{{"trust": []map[string]any{badEntry}}},
+					"query": q,
+				},
+			},
+			{
+				label: "directory.export top-level trust",
+				op:    "directory.export",
+				input: map[string]any{
+					"now":   1999999000,
+					"trust": []map[string]any{badEntry},
+					"steps": []map[string]any{},
+				},
+			},
+			{
+				label: "directory.export trust step",
+				op:    "directory.export",
+				input: map[string]any{
+					"now":   1999999000,
+					"trust": []map[string]any{validEntry},
+					"steps": []map[string]any{{"trust": []map[string]any{badEntry}}},
+				},
+			},
+		}
+		for _, call := range calls {
+			t.Run(tc.name+"/"+call.label, func(t *testing.T) {
+				req, err := json.Marshal(map[string]any{
+					"id":    "pk-1",
+					"op":    call.op,
+					"input": call.input,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ans := handle(req)
+				if ans.Status != "refused" || ans.Class != "MALFORMED" || ans.ID != "pk-1" {
+					t.Fatalf("%s (%s): got %#v, want refused MALFORMED id=pk-1", call.label, tc.name, ans)
+				}
+			})
+		}
 	}
 }
