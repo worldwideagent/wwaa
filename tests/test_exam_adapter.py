@@ -227,8 +227,23 @@ def test_malformed_queries_and_unknown_input_members_get_answers():
     malformed = exam.answer({"op": "directory.run", "input": base | {"query": {
         "role": "service", "capability": "c", "audience": "demo", "scope": "private", "effect": "other"}}})
     assert malformed["status"] == "refused" and malformed["class"] == "MALFORMED"
-    nameless = exam.answer({"op": "case.evaluate", "input": {"slug": "no-such-case", "raw": "{} {}"}})
-    assert nameless["status"] == "refused" and nameless["class"] == "UNSUPPORTED"
+    for facts in ({"raw": "{} {}"}, {}, {"raw": 7}, {"facts": {}, "raw": "{}"}, {"extra": 1}):
+        nameless = exam.answer({"op": "case.evaluate", "input": {"slug": "no-such-case"} | facts})
+        assert nameless["status"] == "refused" and nameless["class"] == "UNSUPPORTED"
+
+
+def test_a_list_that_would_be_cut_is_unsupported(monkeypatch):
+    held = [offer(issuer=f"demo:s{n}", sponsored=False) for n in range(3)]
+    monkeypatch.setattr(exam, "Trust", lambda entries: lambda *_: True)
+    steps = [{"ingest": exam.json.dumps(body | {"signature": "ok"}), "source": "a"} for body in held]
+    asked = {"op": "directory.run", "input": {"now": NOW, "trust": [], "steps": steps, "query": {
+        "role": "service", "capability": "demo.examine", "audience": "demo"}}}
+    assert len(exam.answer(asked)["value"]["candidates"]) == 3
+    search = exam.services.Directory.search
+    monkeypatch.setattr(exam.services.Directory, "search", lambda self, *a, **k: search(self, *a, **k | {"limit": 2}))
+    assert exam.answer(asked)["status"] == "unsupported"
+    monkeypatch.setattr(exam.services, "MAX_CANDIDATES", 2)
+    assert exam.answer(asked)["status"] == "unsupported"
 
 
 def test_malformed_trust_and_steps_are_refused_without_a_traceback():

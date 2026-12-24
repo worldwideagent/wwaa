@@ -220,10 +220,14 @@ def directory_run(now, trust, steps, query):
         result = directory.search(capability, audience=audience, now=now, scope="exam", observer="exam",
                                   role=role, trials=True, limit=256,
                                   **{k: v for k, v in options.items() if k in SEARCH})
+    except services.OverBudget as e:
+        raise Unsupported(e) from None
     except (KeyError, TypeError, ValueError) as e:
         raise Refused("MALFORMED", e) from None
     if missing:  # A malformed need is refused first.
         raise Unsupported("search has no option for " + ", ".join(missing))
+    if result.truncated:
+        raise Unsupported("more candidates than one page of the library")
     found = []
     for m in result.matches:
         offer = directory.offer(m.offer_id, audience=audience, now=now)
@@ -341,11 +345,14 @@ def evidence_assess(observer, scope, now, rows=None, raw=None):
              "funders": t.knc_backers, "net": str(t.knc_micro)} for s, t in tracks.items()]
 
 
-def case_evaluate(slug, facts=None, raw=None):
+def known_case(slug):
     if type(slug) is not str:
         raise Refused("MALFORMED", "case slug must be text")
     if slug not in verticals.PROFILES:
         raise Refused("UNSUPPORTED", f"unknown case {slug}")
+
+
+def case_evaluate(slug, facts=None, raw=None):
     if (facts is None) == (raw is None):
         raise Refused("MALFORMED", "supply exactly one of facts and raw")
     if raw is not None:
@@ -401,6 +408,8 @@ def answer(request):
             inputs = {}
         if type(inputs) is not dict or any(type(k) is not str for k in inputs):
             raise Refused("MALFORMED", "input must be an object")
+        if operation == "case.evaluate":  # Names come before everything else in the request.
+            known_case(inputs.get("slug"))
         parameters = inspect.signature(OPERATIONS[operation]).parameters
         unknown = sorted(set(inputs) - set(parameters))
         missing = sorted(name for name, parameter in parameters.items()

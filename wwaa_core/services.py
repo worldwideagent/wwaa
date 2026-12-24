@@ -42,6 +42,10 @@ class Unauthentic(ValueError):
     """The record has a signature, and none that the authentication profile accepts."""
 
 
+class OverBudget(ValueError):
+    """The query is valid and has more candidates than one search holds."""
+
+
 def _check(condition, message):
     if not condition:
         raise ValueError(message)
@@ -677,7 +681,8 @@ class Directory:
                 state = "TRIAL"
             else:
                 return
-            _check(len(matches) < MAX_CANDIDATES, "candidate budget exceeded, narrow the query")
+            if len(matches) >= MAX_CANDIDATES:
+                raise OverBudget("candidate budget exceeded, narrow the query")
             matches.append(Match(provider, settler, ref, sid, rail, state, track, other, sponsored))
 
         no_payment_filter = (asset_id is None and rail_id is None and exponent is None
