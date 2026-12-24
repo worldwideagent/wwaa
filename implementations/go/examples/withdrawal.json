@@ -1,0 +1,18 @@
+{
+  "issuer": "demo:service",
+  "profiles": [
+    "WWAP-SERVICE/0.1"
+  ],
+  "service_catalog": [
+    {
+      "audience": "demo",
+      "capability": "temporal-standing.examine",
+      "issuer": "demo:service",
+      "profile": "WWAP-SERVICE/0.1",
+      "role": "service",
+      "sequence": 2,
+      "signature": "d4dF9Cnqx7hmRqBxe0yfHG3qT-AzlubeV5LtlyUIQFiOXtAq9yo6iaRoWiGc5znuw2yTF8FvPYfjx4DBmsB8DA",
+      "withdrawn": true
+    }
+  ]
+}

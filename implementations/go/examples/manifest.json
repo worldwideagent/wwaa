@@ -1,0 +1,26 @@
+{
+  "issuer": "demo:service",
+  "profiles": [
+    "WWAP-SERVICE/0.1"
+  ],
+  "service_catalog": [
+    {
+      "audience": "demo",
+      "capability": "temporal-standing.examine",
+      "effect": "observe",
+      "endpoint": "https://service.example/api",
+      "expires": 2000000000,
+      "issuer": "demo:service",
+      "profile": "WWAP-SERVICE/0.1",
+      "proof": "proof-v1",
+      "rails": [],
+      "release": "v1",
+      "role": "service",
+      "sequence": 1,
+      "signature": "26XxMzVI2ZxrNqaCBFfN-VMQmt7qbOFI1VgUSMiW9UIqYwGJJ_xif4F9qhq1lWffoPYQ-z0AW5vnUpJj9SC6BQ",
+      "sponsored": false,
+      "terms": "terms-v1",
+      "transport": "HTTPS"
+    }
+  ]
+}

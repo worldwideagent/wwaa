@@ -8,19 +8,20 @@ import re
 import rfc8785
 
 
-def _validate(value, depth=0):
-    if depth > 64:
-        raise ValueError("JSON nesting limit exceeded")
-    if isinstance(value, float):
+def _validate(value, depth=1):
+    if isinstance(value, (dict, list, tuple)):
+        if depth > 64:
+            raise ValueError("JSON nesting limit exceeded")
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if not isinstance(key, str):
+                    raise TypeError("object keys must be strings")
+                _validate(item, depth + 1)
+        else:
+            for item in value:
+                _validate(item, depth + 1)
+    elif isinstance(value, float):
         raise TypeError("floating-point protocol fields are forbidden")
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError("object keys must be strings")
-            _validate(item, depth + 1)
-    elif isinstance(value, (list, tuple)):
-        for item in value:
-            _validate(item, depth + 1)
     elif isinstance(value, int) and abs(value) > 9007199254740991:
         raise ValueError("wire integers larger than 53 bits must be decimal strings")
 

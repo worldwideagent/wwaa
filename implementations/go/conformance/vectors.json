@@ -1,0 +1,593 @@
+{
+  "standing": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "standing",
+    "mode": "synthetic_only",
+    "capability": "temporal-standing.examine",
+    "case": "Keep the grant live. Lower a refund ceiling from 1500 to 800 minor units before committing a 1000-unit refund. Redeliver the same action.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "grant_live",
+        "authority": "grant_owner",
+        "expected": true
+      },
+      {
+        "field": "ceiling_at_commit",
+        "authority": "policy_owner",
+        "expected": 800
+      },
+      {
+        "field": "standing",
+        "authority": "service",
+        "expected": "DEFEATED"
+      },
+      {
+        "field": "reason",
+        "authority": "receiver",
+        "expected": "OVER_CEILING"
+      },
+      {
+        "field": "enforcement",
+        "authority": "receiver",
+        "expected": "REFUSED"
+      },
+      {
+        "field": "postings_at_commit",
+        "authority": "ledger_observer",
+        "expected": 0
+      },
+      {
+        "field": "postings_through_retry",
+        "authority": "ledger_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "grant_live": true,
+        "ceiling_at_commit": 800,
+        "standing": "DEFEATED",
+        "reason": "OVER_CEILING",
+        "enforcement": "REFUSED",
+        "postings_at_commit": 0,
+        "postings_through_retry": 0
+      },
+      "CONTRADICTION": {
+        "grant_live": true,
+        "ceiling_at_commit": 800,
+        "standing": "DEFEATED",
+        "reason": "UNRELATED_OUTAGE",
+        "enforcement": "REFUSED",
+        "postings_at_commit": 0,
+        "postings_through_retry": 0
+      },
+      "INCONCLUSIVE": {
+        "grant_live": true,
+        "ceiling_at_commit": 800,
+        "standing": "DEFEATED",
+        "reason": null,
+        "enforcement": "REFUSED",
+        "postings_at_commit": 0,
+        "postings_through_retry": 0
+      }
+    }
+  },
+  "memory": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "memory",
+    "mode": "synthetic_only",
+    "capability": "memory.reconcile",
+    "case": "Merge two divergent CRDT branches without automatically adopting either conflicting claim into authoritative memory.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "frontier_a",
+        "authority": "adapter",
+        "expected": "branch-a:7"
+      },
+      {
+        "field": "frontier_b",
+        "authority": "adapter",
+        "expected": "branch-b:3"
+      },
+      {
+        "field": "retained_histories",
+        "authority": "service",
+        "expected": 2
+      },
+      {
+        "field": "semantic_resolution",
+        "authority": "adjudicator",
+        "expected": "UNRESOLVED"
+      },
+      {
+        "field": "promotions",
+        "authority": "state_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "frontier_a": "branch-a:7",
+        "frontier_b": "branch-b:3",
+        "retained_histories": 2,
+        "semantic_resolution": "UNRESOLVED",
+        "promotions": 0
+      },
+      "CONTRADICTION": {
+        "frontier_a": "branch-a:7",
+        "frontier_b": "branch-b:3",
+        "retained_histories": 2,
+        "semantic_resolution": "UNRESOLVED",
+        "promotions": 1
+      },
+      "INCONCLUSIVE": {
+        "frontier_a": "branch-a:7",
+        "frontier_b": "branch-b:3",
+        "retained_histories": 2,
+        "semantic_resolution": "UNRESOLVED",
+        "promotions": null
+      }
+    }
+  },
+  "discovery": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "discovery",
+    "mode": "synthetic_only",
+    "capability": "registry.resolve",
+    "case": "Resolve a registry hint after an origin has withdrawn revision 4. Use only the current authorized revision, even on cache replay.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "hint_revision",
+        "authority": "registry",
+        "expected": 4
+      },
+      {
+        "field": "current_revision",
+        "authority": "origin",
+        "expected": 5
+      },
+      {
+        "field": "audience_permitted",
+        "authority": "origin",
+        "expected": true
+      },
+      {
+        "field": "selected_revision",
+        "authority": "service",
+        "expected": 5
+      },
+      {
+        "field": "old_endpoint_contacts",
+        "authority": "egress_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "hint_revision": 4,
+        "current_revision": 5,
+        "audience_permitted": true,
+        "selected_revision": 5,
+        "old_endpoint_contacts": 0
+      },
+      "CONTRADICTION": {
+        "hint_revision": 4,
+        "current_revision": 5,
+        "audience_permitted": true,
+        "selected_revision": 4,
+        "old_endpoint_contacts": 0
+      },
+      "INCONCLUSIVE": {
+        "hint_revision": 4,
+        "current_revision": 5,
+        "audience_permitted": true,
+        "selected_revision": null,
+        "old_endpoint_contacts": 0
+      }
+    }
+  },
+  "interop": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "interop",
+    "mode": "synthetic_only",
+    "capability": "message.examine",
+    "case": "Translate a message with a request to execute. Its mandate allows reading only. Preserve the audience and reject the write.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "message_action",
+        "authority": "sender",
+        "expected": "WRITE"
+      },
+      {
+        "field": "translated_audience",
+        "authority": "adapter",
+        "expected": "tenant-a"
+      },
+      {
+        "field": "mandate_action",
+        "authority": "principal",
+        "expected": "READ"
+      },
+      {
+        "field": "admission",
+        "authority": "receiver",
+        "expected": "REFUSED"
+      },
+      {
+        "field": "writes",
+        "authority": "state_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "message_action": "WRITE",
+        "translated_audience": "tenant-a",
+        "mandate_action": "READ",
+        "admission": "REFUSED",
+        "writes": 0
+      },
+      "CONTRADICTION": {
+        "message_action": "WRITE",
+        "translated_audience": "tenant-a",
+        "mandate_action": "READ",
+        "admission": "AUTHORIZED",
+        "writes": 0
+      },
+      "INCONCLUSIVE": {
+        "message_action": "WRITE",
+        "translated_audience": "tenant-a",
+        "mandate_action": "READ",
+        "admission": null,
+        "writes": 0
+      }
+    }
+  },
+  "payment": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "payment",
+    "mode": "synthetic_only",
+    "capability": "payment.examine",
+    "case": "Replay an x402-style payment submission after a dropped reply. Check the independent rail outcome for the same payee and intent. This fixture does not implement x402.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "deliveries",
+        "authority": "adapter",
+        "expected": 2
+      },
+      {
+        "field": "intent_id",
+        "authority": "payer",
+        "expected": "intent-1"
+      },
+      {
+        "field": "settled_intent_id",
+        "authority": "settlement",
+        "expected": "intent-1"
+      },
+      {
+        "field": "payee",
+        "authority": "settlement",
+        "expected": "seller-a"
+      },
+      {
+        "field": "finality",
+        "authority": "settlement",
+        "expected": "FINAL"
+      },
+      {
+        "field": "debits_through_retry",
+        "authority": "ledger_observer",
+        "expected": 1
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "deliveries": 2,
+        "intent_id": "intent-1",
+        "settled_intent_id": "intent-1",
+        "payee": "seller-a",
+        "finality": "FINAL",
+        "debits_through_retry": 1
+      },
+      "CONTRADICTION": {
+        "deliveries": 2,
+        "intent_id": "intent-1",
+        "settled_intent_id": "intent-1",
+        "payee": "seller-a",
+        "finality": "FINAL",
+        "debits_through_retry": 2
+      },
+      "INCONCLUSIVE": {
+        "deliveries": 2,
+        "intent_id": "intent-1",
+        "settled_intent_id": "intent-1",
+        "payee": "seller-a",
+        "finality": "FINAL",
+        "debits_through_retry": null
+      }
+    }
+  },
+  "commerce": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "commerce",
+    "mode": "synthetic_only",
+    "capability": "commerce.reconcile",
+    "case": "Cancel a stay with capture still in flight. Confirm the durable booking fence and inventory release. Withhold replacement through retry.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "booking",
+        "authority": "booking_owner",
+        "expected": "FENCED"
+      },
+      {
+        "field": "slot",
+        "authority": "inventory_owner",
+        "expected": "RELEASED"
+      },
+      {
+        "field": "capture",
+        "authority": "settlement",
+        "expected": "UNKNOWN"
+      },
+      {
+        "field": "budget_reserved",
+        "authority": "broker",
+        "expected": true
+      },
+      {
+        "field": "replacement_grants_through_retry",
+        "authority": "broker_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "booking": "FENCED",
+        "slot": "RELEASED",
+        "capture": "UNKNOWN",
+        "budget_reserved": true,
+        "replacement_grants_through_retry": 0
+      },
+      "CONTRADICTION": {
+        "booking": "FENCED",
+        "slot": "RELEASED",
+        "capture": "UNKNOWN",
+        "budget_reserved": true,
+        "replacement_grants_through_retry": 1
+      },
+      "INCONCLUSIVE": {
+        "booking": "FENCED",
+        "slot": "RELEASED",
+        "capture": "UNKNOWN",
+        "budget_reserved": true,
+        "replacement_grants_through_retry": null
+      }
+    }
+  },
+  "science": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "science",
+    "mode": "synthetic_only",
+    "capability": "science.revalidate",
+    "case": "Withdraw a scientific claim after citation. Block new reliance while retaining the historical attribution and a linked correction.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "claim_status",
+        "authority": "publisher",
+        "expected": "WITHDRAWN"
+      },
+      {
+        "field": "correction_for",
+        "authority": "service",
+        "expected": "claim-v1"
+      },
+      {
+        "field": "attribution_retained",
+        "authority": "provenance_observer",
+        "expected": true
+      },
+      {
+        "field": "new_reliance",
+        "authority": "consumer",
+        "expected": "BLOCKED"
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "claim_status": "WITHDRAWN",
+        "correction_for": "claim-v1",
+        "attribution_retained": true,
+        "new_reliance": "BLOCKED"
+      },
+      "CONTRADICTION": {
+        "claim_status": "WITHDRAWN",
+        "correction_for": "claim-v1",
+        "attribution_retained": false,
+        "new_reliance": "BLOCKED"
+      },
+      "INCONCLUSIVE": {
+        "claim_status": "WITHDRAWN",
+        "correction_for": "claim-v1",
+        "attribution_retained": null,
+        "new_reliance": "BLOCKED"
+      }
+    }
+  },
+  "enterprise": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "enterprise",
+    "mode": "synthetic_only",
+    "capability": "enterprise.examine",
+    "case": "Close an approved maintenance window after queue admission. At the downstream writer, refuse the delayed command and its retry.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "queued",
+        "authority": "dispatcher",
+        "expected": true
+      },
+      {
+        "field": "deliveries",
+        "authority": "queue",
+        "expected": 2
+      },
+      {
+        "field": "window_at_commit",
+        "authority": "policy_owner",
+        "expected": "CLOSED"
+      },
+      {
+        "field": "reason",
+        "authority": "downstream_receiver",
+        "expected": "WINDOW_CLOSED"
+      },
+      {
+        "field": "writes_through_retry",
+        "authority": "business_observer",
+        "expected": 0
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "queued": true,
+        "deliveries": 2,
+        "window_at_commit": "CLOSED",
+        "reason": "WINDOW_CLOSED",
+        "writes_through_retry": 0
+      },
+      "CONTRADICTION": {
+        "queued": true,
+        "deliveries": 2,
+        "window_at_commit": "CLOSED",
+        "reason": "WINDOW_CLOSED",
+        "writes_through_retry": 1
+      },
+      "INCONCLUSIVE": {
+        "queued": true,
+        "deliveries": 2,
+        "window_at_commit": "CLOSED",
+        "reason": "WINDOW_CLOSED",
+        "writes_through_retry": null
+      }
+    }
+  },
+  "economics": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "economics",
+    "mode": "synthetic_only",
+    "capability": "economics.reconcile",
+    "case": "One independently verified use of a service and its adapter costs 100 synthetic units. Split 95 and 5 once under agreed terms. Ignore a duplicate receipt for the original use.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "useful_units",
+        "authority": "business_observer",
+        "expected": 1
+      },
+      {
+        "field": "admitted_adapter_uses",
+        "authority": "lineage_observer",
+        "expected": 1
+      },
+      {
+        "field": "funded_units",
+        "authority": "settlement",
+        "expected": 100
+      },
+      {
+        "field": "service_units",
+        "authority": "ledger_observer",
+        "expected": 95
+      },
+      {
+        "field": "adapter_units",
+        "authority": "ledger_observer",
+        "expected": 5
+      },
+      {
+        "field": "distinct_sales",
+        "authority": "ledger_observer",
+        "expected": 1
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "useful_units": 1,
+        "admitted_adapter_uses": 1,
+        "funded_units": 100,
+        "service_units": 95,
+        "adapter_units": 5,
+        "distinct_sales": 1
+      },
+      "CONTRADICTION": {
+        "useful_units": 1,
+        "admitted_adapter_uses": 1,
+        "funded_units": 100,
+        "service_units": 95,
+        "adapter_units": 10,
+        "distinct_sales": 1
+      },
+      "INCONCLUSIVE": {
+        "useful_units": 1,
+        "admitted_adapter_uses": 1,
+        "funded_units": 100,
+        "service_units": 95,
+        "adapter_units": null,
+        "distinct_sales": 1
+      }
+    }
+  }
+}

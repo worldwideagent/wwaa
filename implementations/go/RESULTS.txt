@@ -1,0 +1,70 @@
+Final checks
+
+Run inside the module directory:
+
+$ gofmt -l .
+exit 0
+(no output)
+
+$ go build -buildvcs=false ./...
+exit 0
+
+$ GOOS=linux go build -buildvcs=false ./...
+exit 0
+
+$ GOOS=windows go build -buildvcs=false ./...
+exit 0
+
+$ go vet ./...
+exit 0
+
+$ GOOS=linux go vet ./...
+exit 0
+
+$ GOOS=windows go vet ./...
+exit 0
+
+$ go test -count=1 ./...
+exit 0
+?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	0.381s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	3.651s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	2.054s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	1.686s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	1.371s
+?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	1.781s
+
+$ go test -race -count=1 ./...
+exit 0
+?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	1.664s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	5.539s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	1.781s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	8.343s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	2.448s
+?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	3.576s
+
+$ go build -buildvcs=false -trimpath -o ../wwap-exam ./cmd/wwap-exam
+exit 0
+
+Run from the parent directory:
+
+$ python3 suite/runners/run.py --impl go=./wwap-exam --signer all --expect-open 0 --out exam-result.json
+exit 0
+Directions:
+Signer/From    Consumer/To     Pass  Fail Unsup  Open HO-Ok HO-Fl HO-Un
+-----------------------------------------------------------------------
+(unsigned)     go               413     0     0     0     0     0     0
+go             go               171     0     0     0     0     0     0
+
+Summary: cases=584 pass=584 fail=0 unsupported=0 open=0 (open_cases=0) skipped=0 disagreements=0 (open=0) handover_pass=0 handover_fail=0 handover_unsupported=0 exit=0
+
+Untested (unsupported) by program:
+  go: operations=none; query_options=none
+Result written to exam-result.json
+
+Rule-removal checks
+
+Each new or corrected rule was temporarily reversed in a separate copy and verified to fail its named test. The tests and observed failures are listed in RESULT-6.md.

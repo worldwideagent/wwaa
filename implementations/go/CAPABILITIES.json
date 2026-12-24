@@ -1,0 +1,74 @@
+{
+  "profile": "WWAP-SERVICE/0.1",
+  "status": "independent local review of the corrected text",
+  "supported": [
+    {
+      "clause": "PROFILE 2",
+      "feature": "profile reading rules in every version (UTF-8, no BOM, no lone surrogates, nesting up to 64, duplicate-free keys, digits-only safe integers, no trailing data), RFC 8785 JSON, closed offer and withdrawal schemas, exact endpoints, 1048576-byte received limit, 131072-byte canonical limit, exact profile version grammar, and ordered refusal classes"
+    },
+    {
+      "clause": "PROFILE 2 updates and portable state",
+      "feature": "authenticated sequence fencing with the record's own profile value, authentic canonical-oversized and malformed-body suppression, held conflicts surviving retirement of all keys before and after restart, deduplicated and bounded journal storage, eight retained signatures per body with refused-signature replacement, held unaccepted records and sequence floors on restart and handover, dropped signatures with sequence, and accepted-signature export"
+    },
+    {
+      "clause": "PROFILE 3 and examination directory.run",
+      "feature": "service, adapter, and settlement queries; all declared hard filters including exponent, proof_policy, and finality; section-2 need validation; empty operations, issuer, and settler lists; paid joins with settlement-operation checks; free offers; separate sponsored selection; duplicate-looking candidates from distinct settlement records; closed list of impossible needs returning complete empty answers; and query-scoped completeness"
+    },
+    {
+      "clause": "PROFILE 4 and examination evidence.assess",
+      "feature": "rows or raw JSON input under reading rules, censored outcomes counted as unknown, histories by nonempty unit and role, one subject, local revision names and unambiguous cross-history digest references, permanent correction damage, correction limits, expired broken histories, multi-fee withholding, permanent parties, start-allocation exclusions, KNC-GENESIS circles with mixed-expiry broken rows, rows up to the assessment time, per-unit history conflicts, and exact decimal totals"
+    },
+    {
+      "clause": "PROFILE 4 evidence scope",
+      "feature": "portable basis references for paid and free offers, checked against both published vectors"
+    },
+    {
+      "clause": "CONFORMANCE comparison rule",
+      "feature": "embedded published cases, profile reading rules for facts or raw JSON, strict observation types, space-only text as an established value, missing facts, and contradiction precedence"
+    },
+    {
+      "clause": "examination interface",
+      "feature": "all ten operations, trust capabilities, trust steps in directory.run and directory.export, all declared query options, raw inputs, verbatim id handling, and no unsupported examination option"
+    }
+  ],
+  "partial": [
+    {
+      "clause": "PROFILE 1",
+      "feature": "named manifest sources and a demonstration publisher; peer discovery and delegated signing require external agreements"
+    },
+    {
+      "clause": "SD-03 and PROFILE 4 illustrative selection",
+      "feature": "local observed, trial, expired, and sponsored selection with caller-supplied mappings and history"
+    },
+    {
+      "clause": "PROFILE 3 adapters",
+      "feature": "direct adapter queries and paid joins in the examination resolver; the higher-level command selects one free adapter only"
+    },
+    {
+      "clause": "SD-05 through SD-08",
+      "feature": "caller-authenticated private observations and corrections; independence, ownership, continuity, and finality need outside evidence"
+    }
+  ],
+  "unsupported": [
+    {
+      "clause": "PROFILE 1 and PROFILE 2",
+      "feature": "unapproved origins, Interest-Consult, delegated signing, and invented live key status",
+      "reason": "the profile supplies no such record or authority"
+    },
+    {
+      "clause": "SD-04 and PROFILE 3 commitment",
+      "feature": "quotes, reservations, commitments, execution, settlement, and remote PAYMENT_UNKNOWN recovery",
+      "reason": "these remain with their separate contracts and authorities"
+    },
+    {
+      "clause": "PROFILE 4 accounting",
+      "feature": "invented partitions of ambiguous multi-fee units",
+      "reason": "paid support is withheld until an explicit partition is available"
+    },
+    {
+      "clause": "PROFILE 1 and SD-03",
+      "feature": "MCP or A2A execution and remote ranked NET-013 responses",
+      "reason": "discovery does not establish runtime permission or disclosure authority"
+    }
+  ]
+}

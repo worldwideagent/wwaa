@@ -1,0 +1,11 @@
+{
+  "local": [
+    "WWAP-SERVICE/0.1"
+  ],
+  "remote": [
+    "WWAP-SERVICE/0.1"
+  ],
+  "required": [
+    "WWAP-SERVICE/0.1"
+  ]
+}

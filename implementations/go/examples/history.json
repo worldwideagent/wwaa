@@ -1,0 +1,46 @@
+{
+  "version": "local-evidence/2",
+  "scope": {
+    "observer": "demo:observer",
+    "domain": "refunds",
+    "policy": "private-1",
+    "cohort": "demo-1",
+    "use": "review",
+    "audience": "demo"
+  },
+  "as_of": 1700000000,
+  "valid_until": 2000000000,
+  "complete": true,
+  "revisions": [
+    {
+      "series": "review",
+      "authority": "demo:owner",
+      "operation": "op1",
+      "delivered": "report1",
+      "number": 1,
+      "from": 1700000000,
+      "until": 2000000000,
+      "exposure": 0,
+      "basis_source": "demo:observer",
+      "challenge": "demo:appeal",
+      "work": [
+        {
+          "basis": "sha256:8277bd64b94c8b4b6b1a6a42ca730a174777f0080a69f046b9e711238d9fd9f2",
+          "control": "demo:control",
+          "role": "service",
+          "attribution": "demo:author",
+          "grant": "grant-1",
+          "release": "v1",
+          "source": "demo:reader",
+          "predicate": "refusal-and-preservation",
+          "outcome": "CORRECT_REFUSAL",
+          "used": true,
+          "independent": true,
+          "preserving": true,
+          "complete": true
+        }
+      ],
+      "fees": []
+    }
+  ]
+}

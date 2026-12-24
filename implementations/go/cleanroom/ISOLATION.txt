@@ -1,0 +1,7 @@
+home folder listing: blocked
+parent folder listing: blocked
+github over https: blocked
+go module proxy: blocked
+python package wwaa_core: blocked
+error acquiring upload taken: statting token file: stat /Users/USER/Library/Application Support/go/telemetry/local/upload.token: operation not permitted
+go version go1.27.1 darwin/amd64

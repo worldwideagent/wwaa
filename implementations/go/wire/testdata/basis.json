@@ -1,0 +1,89 @@
+{
+  "schema": "WWAA-IMPL-BASIS-VECTORS/0.1",
+  "profile": "WWAP-SERVICE/0.1",
+  "clause": "PROFILE.md section 4, Evidence scope",
+  "quote": "Its portable reference is `sha256:` and the lowercase hexadecimal SHA-256 of the ASCII text `WWAP-SERVICE/0.1/basis`, one zero byte, and the canonical form of the array `[offer without sequence and expires, rail]`, where `rail` is an object with the five members or `null`.",
+  "vectors": [
+    {
+      "id": "BAS-001",
+      "description": "Paid service offer from PROFILE.md section 2 with its KNC-GENESIS clearing rail.",
+      "clause": "PROFILE.md section 4, Evidence scope",
+      "quote": "Its portable reference is `sha256:` and the lowercase hexadecimal SHA-256 of the ASCII text `WWAP-SERVICE/0.1/basis`, one zero byte, and the canonical form of the array `[offer without sequence and expires, rail]`, where `rail` is an object with the five members or `null`.",
+      "input": {
+        "offer": {
+          "profile": "WWAP-SERVICE/0.1",
+          "issuer": "demo:service",
+          "role": "service",
+          "capability": "temporal-standing.examine",
+          "release": "v1",
+          "audience": "demo",
+          "sequence": 1,
+          "expires": 2000000000,
+          "transport": "HTTPS",
+          "endpoint": "https://service.example/api",
+          "terms": "terms-v1",
+          "proof": "proof-v1",
+          "effect": "observe",
+          "sponsored": false,
+          "rails": [
+            {
+              "rail_id": "clearing",
+              "asset_id": "KNC-GENESIS",
+              "exponent": 6,
+              "proof_policy": "book-v1",
+              "finality": "booked",
+              "operations": [
+                "reserve",
+                "status",
+                "reconcile",
+                "refund"
+              ],
+              "allowed_issuers": [
+                "demo:settlement"
+              ]
+            }
+          ]
+        },
+        "rail": {
+          "rail_id": "clearing",
+          "asset_id": "KNC-GENESIS",
+          "exponent": 6,
+          "proof_policy": "book-v1",
+          "finality": "booked"
+        }
+      },
+      "canonical_payload": "[{\"audience\":\"demo\",\"capability\":\"temporal-standing.examine\",\"effect\":\"observe\",\"endpoint\":\"https://service.example/api\",\"issuer\":\"demo:service\",\"profile\":\"WWAP-SERVICE/0.1\",\"proof\":\"proof-v1\",\"rails\":[{\"allowed_issuers\":[\"demo:settlement\"],\"asset_id\":\"KNC-GENESIS\",\"exponent\":6,\"finality\":\"booked\",\"operations\":[\"reserve\",\"status\",\"reconcile\",\"refund\"],\"proof_policy\":\"book-v1\",\"rail_id\":\"clearing\"}],\"release\":\"v1\",\"role\":\"service\",\"sponsored\":false,\"terms\":\"terms-v1\",\"transport\":\"HTTPS\"},{\"asset_id\":\"KNC-GENESIS\",\"exponent\":6,\"finality\":\"booked\",\"proof_policy\":\"book-v1\",\"rail_id\":\"clearing\"}]",
+      "bytes_hex": "575741502d534552564943452f302e312f6261736973005b7b2261756469656e6365223a2264656d6f222c226361706162696c697479223a2274656d706f72616c2d7374616e64696e672e6578616d696e65222c22656666656374223a226f627365727665222c22656e64706f696e74223a2268747470733a2f2f736572766963652e6578616d706c652f617069222c22697373756572223a2264656d6f3a73657276696365222c2270726f66696c65223a22575741502d534552564943452f302e31222c2270726f6f66223a2270726f6f662d7631222c227261696c73223a5b7b22616c6c6f7765645f69737375657273223a5b2264656d6f3a736574746c656d656e74225d2c2261737365745f6964223a224b4e432d47454e45534953222c226578706f6e656e74223a362c2266696e616c697479223a22626f6f6b6564222c226f7065726174696f6e73223a5b2272657365727665222c22737461747573222c227265636f6e63696c65222c22726566756e64225d2c2270726f6f665f706f6c696379223a22626f6f6b2d7631222c227261696c5f6964223a22636c656172696e67227d5d2c2272656c65617365223a227631222c22726f6c65223a2273657276696365222c2273706f6e736f726564223a66616c73652c227465726d73223a227465726d732d7631222c227472616e73706f7274223a224854545053227d2c7b2261737365745f6964223a224b4e432d47454e45534953222c226578706f6e656e74223a362c2266696e616c697479223a22626f6f6b6564222c2270726f6f665f706f6c696379223a22626f6f6b2d7631222c227261696c5f6964223a22636c656172696e67227d5d",
+      "basis": "sha256:03ead5b5ac6f7043f672e3230cd5339837691493b0b8047e1f2f8266530de2f1"
+    },
+    {
+      "id": "BAS-002",
+      "description": "Free service offer (empty rails list) with null selected rail.",
+      "clause": "PROFILE.md section 4, Evidence scope",
+      "quote": "Its portable reference is `sha256:` and the lowercase hexadecimal SHA-256 of the ASCII text `WWAP-SERVICE/0.1/basis`, one zero byte, and the canonical form of the array `[offer without sequence and expires, rail]`, where `rail` is an object with the five members or `null`.",
+      "input": {
+        "offer": {
+          "profile": "WWAP-SERVICE/0.1",
+          "issuer": "demo:service",
+          "role": "service",
+          "capability": "temporal-standing.examine",
+          "release": "v1",
+          "audience": "demo",
+          "sequence": 1,
+          "expires": 2000000000,
+          "transport": "HTTPS",
+          "endpoint": "https://service.example/api",
+          "terms": "terms-v1",
+          "proof": "proof-v1",
+          "effect": "observe",
+          "sponsored": false,
+          "rails": []
+        },
+        "rail": null
+      },
+      "canonical_payload": "[{\"audience\":\"demo\",\"capability\":\"temporal-standing.examine\",\"effect\":\"observe\",\"endpoint\":\"https://service.example/api\",\"issuer\":\"demo:service\",\"profile\":\"WWAP-SERVICE/0.1\",\"proof\":\"proof-v1\",\"rails\":[],\"release\":\"v1\",\"role\":\"service\",\"sponsored\":false,\"terms\":\"terms-v1\",\"transport\":\"HTTPS\"},null]",
+      "bytes_hex": "575741502d534552564943452f302e312f6261736973005b7b2261756469656e6365223a2264656d6f222c226361706162696c697479223a2274656d706f72616c2d7374616e64696e672e6578616d696e65222c22656666656374223a226f627365727665222c22656e64706f696e74223a2268747470733a2f2f736572766963652e6578616d706c652f617069222c22697373756572223a2264656d6f3a73657276696365222c2270726f66696c65223a22575741502d534552564943452f302e31222c2270726f6f66223a2270726f6f662d7631222c227261696c73223a5b5d2c2272656c65617365223a227631222c22726f6c65223a2273657276696365222c2273706f6e736f726564223a66616c73652c227465726d73223a227465726d732d7631222c227472616e73706f7274223a224854545053227d2c6e756c6c5d",
+      "basis": "sha256:8277bd64b94c8b4b6b1a6a42ca730a174777f0080a69f046b9e711238d9fd9f2"
+    }
+  ]
+}
