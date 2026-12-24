@@ -121,9 +121,17 @@ def offer_sign(raw, secret_key):
     return {"record": services.publish(body, lambda message: key.sign(message).hex()).decode()}
 
 
+def bounded(record):
+    """The library reads no longer text, so it has no class for one."""
+    raw = record.encode()
+    if len(raw) > services.MANIFEST_LIMIT:
+        raise Unsupported("longer than this program reads")
+    return raw
+
+
 def offer_verify(record, trust):
     try:
-        services.Directory(Trust(trust)).ingest(record.encode())
+        services.Directory(Trust(trust)).ingest(bounded(record))
     except (KeyError, TypeError, ValueError, UnicodeError) as e:
         raise refusal(parsed(record), e, signed=True) from None
     body = {k: v for k, v in parsed(record).items() if k != "signature"}
@@ -140,7 +148,7 @@ def played(now, trust, steps):
             directory = services.Directory.restore(directory.snapshot(), trust, incomplete=directory.incomplete,
                                                    dropped=directory.dropped)
         else:
-            keep(directory, step["ingest"].encode())
+            keep(directory, bounded(step["ingest"]))
     return directory, now
 
 

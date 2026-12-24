@@ -104,3 +104,10 @@ def test_the_first_class_that_fits_decides(change, signature, wanted):
     with pytest.raises(exam.Refused) as refused:
         exam.offer_verify(exam.json.dumps(head | {"withdrawn": True} | change | {"signature": signature}), [])
     assert refused.value.answer["class"] == wanted
+
+
+def test_a_text_that_is_too_long_to_read_has_no_class():
+    record = '{"signature":"' + "a" * exam.services.MANIFEST_LIMIT + '"}'
+    for op, given in (("offer.verify", {"record": record, "trust": []}),
+                      ("directory.run", {"now": NOW, "trust": [], "steps": [{"ingest": record}], "query": {}})):
+        assert exam.answer({"op": op, "input": given})["status"] == "unsupported"
