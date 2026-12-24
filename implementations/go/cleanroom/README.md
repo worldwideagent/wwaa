@@ -35,6 +35,6 @@ All of them were made by outside coding agents in a folder of their own, from th
 | Seventh | The changed sentences about what a successor can miss, the interface with the form for this state, what follows from them in words, the 584 older cases | The SDK, every newer case, every generated input |
 | Two more steps of the seventh | The same, and two sentences that had become exact since. The second step only added tests and documents | The same |
 
-A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/integration/core-104-independent-conformance/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
+A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/main/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
 
 `inputs.sha256` lists the digests of the first task, the digest list and the isolation check as they were before the start.
