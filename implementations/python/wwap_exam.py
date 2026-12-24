@@ -19,7 +19,7 @@ from wwaa_core.service_evidence import Subject, Use, assess
 SEARCH = inspect.signature(services.Directory.search).parameters
 RENAMED = {"operations": "required"}
 OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "exponent",
-           "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations")
+           "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations", "paid")
 
 
 class Refused(Exception):
@@ -65,8 +65,16 @@ def kind_of(body):
     return "withdrawal" if body.get("withdrawn") is True else "offer"
 
 
+def named(value):
+    try:
+        services._name(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def refusal(data, error):
-    other = type(data) is dict and type(data.get("profile")) is str and data["profile"] != services.PROFILE
+    other = type(data) is dict and named(data.get("profile")) and data["profile"] != services.PROFILE
     return Refused("UNSUPPORTED" if other else "MALFORMED", error)
 
 
@@ -129,14 +137,11 @@ def keep(directory, raw):
 def directory_run(now, trust, steps, query):
     directory, now = played(now, trust, steps)
     query = dict(query)
-    paid = query.pop("paid", None)
     options = {RENAMED.get(k, k): query.pop(k) for k in OPTIONS if k in query}
     role, capability, audience = (query.pop(k) for k in ("role", "capability", "audience"))
     missing = sorted(query) + [k for k in options if k not in SEARCH]
-    if missing or (paid and "accept" not in SEARCH):
-        raise Unsupported("search has no option for " + ", ".join(missing or ["paid"]))
-    if paid:
-        options["accept"] = lambda provider, settler, rail: (rail is None) == (paid == "free")
+    if missing:
+        raise Unsupported("search has no option for " + ", ".join(missing))
     result = directory.search(capability, audience=audience, now=now, scope="exam", observer="exam",
                               role=role, trials=True, limit=256, **options)
     found = []
@@ -171,6 +176,10 @@ def linked(rows):
     def key(r, revision):
         return (r["observer"], r["scope"], r["series"], r["authority"], r["operation"], r["unit"],
                 r["subject"]["role"], revision)
+
+    for r in rows:
+        if not named(r["revision"]) or r["corrects"] is not None and not named(r["corrects"]):
+            raise ValueError("a revision needs a name")
 
     while waiting:
         ready = [r for r in waiting if r["corrects"] is None or key(r, r["corrects"]) in made]

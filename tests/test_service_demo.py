@@ -33,3 +33,8 @@ def test_offline_cli_reproducible():
     raw = subprocess.check_output([sys.executable, "-B", "-m", "wwaa_core.service_demo"],
                                   timeout=15)
     assert json.loads(raw) == run()
+
+
+def test_the_demo_refuses_options_that_it_does_not_have():
+    done = subprocess.run([sys.executable, "-B", "-m", "wwaa_core.service_demo", "--stage", "2"], capture_output=True, text=True)
+    assert done.returncode == 2 and not done.stdout and "usage" in done.stderr

@@ -221,7 +221,11 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
         reconciled = {role: resolved[(key, role)] for role in roles}
         parties = {r.subject for history in roles.values() for r in history}
         # One fee across this sale, even when several components deserve credit.
-        claims = sum(any(r.net_micro for r in history) for history in roles.values())
+        # A fee that a valid correction reduced to zero is no second fee.
+        claims = sum(
+            any(r.net_micro for r in ((reconciled[role][0],) if reconciled[role][0] else history))
+            for role, history in roles.items()
+        )
         unresolved = any(head is None and not is_exp for head, is_exp in reconciled.values())
         related = {p.issuer for p in parties} | _EXCLUDED
         accounted = set()

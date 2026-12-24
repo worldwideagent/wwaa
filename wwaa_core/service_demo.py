@@ -5,6 +5,7 @@ In particular, the settlement operator correctly reports pending status before
 the fee finalizes. This fixture exercises projection, not the actual checks.
 """
 
+import argparse
 from dataclasses import asdict
 import json
 
@@ -98,4 +99,5 @@ def run():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description="Offline walk through a synthetic service. Takes no options.").parse_args()
     print(json.dumps(run(), indent=2))

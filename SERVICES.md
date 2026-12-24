@@ -61,11 +61,15 @@ The following is integration pseudocode. The application supplies the named call
 from wwaa_core.canonical import strict_loads
 from wwaa_core.services import Directory, basis, publish, withdraw
 
+# isolated_signer(message) takes one argument. The generated kits have sign(issuer, message):
+# publish(approved_offer, lambda message: sign(approved_offer["issuer"], message)).
 # Service operator. Serve this section in your existing GET /wwap/manifest.
 record = publish(approved_offer, isolated_signer)
 section = {"service_catalog": [strict_loads(record)]}
 
 # Relying client. No URL from a returned service descriptor is fetched here.
+# Origins are bare, for example ["https://refunddesk.example"]. The SDK asks the
+# callback for https://refunddesk.example/wwap/manifest.
 directory = Directory(verify_scoped_issuer, eligible=local_offer_policy)
 report = directory.refresh(approved_origins, bounded_get_bytes, max_contacts=4)
 page = directory.search(
@@ -74,7 +78,7 @@ page = directory.search(
     required=["refund", "status"], effect="observe", proof="proof-v1",
     terms="terms-v1", release="v1", rail_id="clearing", exponent=6,
     proof_policy="book-v1", finality="booked",
-    accept=local_pair_policy, trials=True, rows=admitted_local_history,
+    paid="paid", accept=local_pair_policy, trials=True, rows=admitted_local_history,
 )
 for match in page.matches:
     offer = directory.offer(match.offer_id, audience="demo", now=now)
@@ -95,9 +99,9 @@ for match in page.matches:
 
 - `bounded_get_bytes(url) -> bytes` uses caller-approved origins only. Enforce access, network policy, redirects, authentication, timeouts, limits and privacy independently.
 - `directory.refresh(...)` processes each origin and each catalog entry on its own. One malformed or rejected entry does not stop other entries or valid withdrawals in the same manifest. It returns a `Refresh` tuple of outcomes with `.errors`, `.sources` and `.complete`.
-- `Search` reports `complete` (`True` or `False`), `reasons`, `status` and `sources`. `complete` is `False` whenever a failed source, a relevant conflict, a relevant authentic unsupported head, a catalog key overflow or a relevant witness overflow could hide a candidate for the query. An unrelated capability, role or audience does not make `complete` false, and neither does an expired, withdrawn or policy-declined record. A source failure stays visible in `Search.complete` and `Search.sources` until a later refresh of that origin succeeds.
+- `Search` reports `complete` (`True` or `False`), `reasons`, `status` and `sources`. `complete` is `False` whenever a failed source, a relevant conflict, a relevant authentic unsupported head, a catalog key overflow or a relevant witness overflow could hide a candidate for the query. A settlement record counts for a service or an adapter only when a usable offer meets the query and one of its rails fits and allows that settler. An unrelated capability, role or audience does not make `complete` false, and neither does an expired, withdrawn or policy-declined record. A source failure stays visible in `Search.complete` and `Search.sources` until a later refresh of that origin succeeds.
 - `Search.status` separates `MATCHED`, `NOTHING_SEARCHED` (no held records and no origin searched), `IN_CONFLICT`, `EXPIRED_ONLY` (matching offers exist but all are expired) and `NOTHING_FOUND`.
-- Hard query requirements (`terms`, `release`, `proof`, `effect`, `asset_id`, `rail_id`, `exponent`, `proof_policy`, `finality`, `required`, `issuers`, `settlers`, `settlement_capability` and optional `accept(provider, settler, rail)` over read-only copies) run before counting, ranking and `limit` truncation. `page.eligible` counts only candidates that passed all supplied requirements.
+- Hard query requirements (`terms`, `release`, `proof`, `effect`, `asset_id`, `rail_id`, `exponent`, `proof_policy`, `finality`, `required`, `issuers`, `settlers`, `settlement_capability`, `paid` with `"free"` or `"paid"`, and optional `accept(provider, settler, rail)` over read-only copies) run before counting, ranking and `limit` truncation. `page.eligible` counts only candidates that passed all supplied requirements.
 
 ### State hand-over and local limits
 
@@ -114,7 +118,7 @@ Use `match.provider` and `match.settler` from an authorized selection, or comput
 python -m wwaa_core.service_demo
 ```
 
-The offline exercise joins two origins using the paid example option (its synthetic settlement role is not implemented). Two providers have equal observed utility. One gains an independent backer when its 100 micro-KNC examination fee matures. The 100 KNC customer principal is excluded. A replay adds nothing. A full fee refund removes the backer and preserves the separate finding of useful work. A withdrawal wins over a stale mirror. The service, translator and settlement operator have distinct histories. The demo creates no entitlement or posting.
+The offline exercise joins two origins using the paid example option (its synthetic settlement role is not implemented). Two providers have equal observed utility. One gains an independent backer when its 100 micro-KNC examination fee matures. The 100 KNC customer principal is excluded. A replay adds nothing: the stage `settled` already holds a second delivery of the same payment. A full fee refund removes the backer and preserves the separate finding of useful work. A withdrawal wins over a stale mirror. The service, translator and settlement operator have distinct histories. The demo creates no entitlement or posting.
 
 Supply complete, independently admitted histories. Use the same scope and observer across input and query, and include tenant, authority, domain, cohort, permitted use, policy version and a fixed evidence window in scope. One `Subject` includes the portable `sha256:` basis of the offer semantics and selected rail. Evidence cannot be replayed across changed terms or actions. Bind current operator control separately.
 
@@ -142,7 +146,7 @@ python -m wwaa_core.verticals examine standing < independently-collected-facts.j
 python -m pytest -q tests/test_service*.py tests/test_verticals.py
 ```
 
-Supply a single JSON object using the checklist field names. Missing or null means unknown. The CLI returns 0 for MATCH, 1 for malformed data, 2 for CONTRADICTION and 3 for INCONCLUSIVE. A single decisive contradiction can coexist with missing facts. `examine` compares against the built-in example only. Editing the exported example does not silently change the comparison. Never treat a match as evidence of actual execution. Use a real reader outside the adapter to collect observations.
+The last command needs a checkout of this repository. The installed package has no tests. Supply a single JSON object using the checklist field names. Missing or null means unknown. The CLI returns 0 for MATCH, 1 for malformed data, 2 for CONTRADICTION and 3 for INCONCLUSIVE. A single decisive contradiction can coexist with missing facts. `examine` compares against the built-in example only. Editing the exported example does not silently change the comparison. Never treat a match as evidence of actual execution. Use a real reader outside the adapter to collect observations.
 
 For cross-repository checks, from the SDK root with the companion spec in a sibling checkout named `wwaa-spec`, run the following.
 

@@ -280,6 +280,39 @@ def test_refresh_per_entry_isolation_and_incomplete_search():
     assert conf.status == "IN_CONFLICT" and not conf.complete and "conflict" in conf.reasons
 
 
+def test_a_settlement_conflict_counts_only_where_it_can_hide_a_candidate():
+    d, issue = directory()
+    service, settler = offers()
+    for terms in ("a", "b"):
+        d.ingest(issue(settler | {"terms": terms}))
+
+    def complete(**need):
+        return d.search(CAP, trials=True, **ARGS, **need).complete
+
+    assert complete()  # Nothing on offer needs this settler.
+    d.ingest(issue(service))
+    assert not complete() and not complete(paid="paid")
+    assert complete(paid="free") and complete(asset_id="EUR") and complete(terms="elsewhere")
+    d.ingest(issue(service | {"sequence": service["sequence"] + 1, "sponsored": True}))
+    assert complete() and not complete(include_sponsored=True)
+    d.ingest(issue(service | {"sequence": service["sequence"] + 2, "rails": []}))
+    assert complete() and len(d.find(CAP, trials=True, paid="free", **ARGS)) == 1
+    assert not d.find(CAP, trials=True, paid="paid", **ARGS)
+    with pytest.raises(ValueError):
+        d.search(CAP, paid=True, **ARGS)
+
+
+def test_an_expired_offer_says_so():
+    d, issue = directory()
+    service, _ = offers()
+    d.ingest(issue(service | {"rails": []}))
+    match, = d.find(CAP, trials=True, **ARGS)
+    with pytest.raises(ValueError, match="^offer expired$"):
+        d.offer(match.offer_id, audience="demo", now=service["expires"])
+    with pytest.raises(ValueError, match="superseded"):
+        d.offer(match.offer_id, audience="elsewhere", now=10)
+
+
 def test_search_hard_predicates_before_truncation():
     d, issue = directory()
     s1, t1 = offers()

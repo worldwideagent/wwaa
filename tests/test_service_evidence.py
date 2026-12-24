@@ -176,6 +176,16 @@ def test_expired_and_refunded_edges_do_not_block_current_paid_support():
         assert view(PAID, *edge, now=7)[SERVICE] == Track(useful=1)
 
 
+def test_a_second_fee_that_was_refunded_leaves_one_fee():
+    adapter = replace(PAID, subject=replace(SERVICE, issuer="adapter", role="adapter"), net_micro=5)
+    assert view(PAID, adapter)[SERVICE] == Track(useful=1)
+    assert view(PAID, adapter, adapter.correct(net_micro=0))[SERVICE] == Track(
+        useful=1, knc_backers=1, knc_micro=30
+    )
+    assert view(PAID, replace(adapter, expires=6))[SERVICE] == Track(useful=1)
+    assert view(PAID, replace(adapter, expires=6, prior="missing", revision=2))[SERVICE] == Track(useful=1)
+
+
 def test_expired_conflict_counts_as_expired_once_per_subject():
     old_a = replace(GOOD, root="old-unit", observed=1, mature=2, expires=5)
     old_b = replace(old_a, outcome="adverse")

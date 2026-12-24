@@ -422,21 +422,17 @@ class Directory:
             return "INELIGIBLE", ref, data
         return "ACTIVE", ref, data
 
-    def _active(self, audience, now):
-        for key in self._heads:
-            if key[3] != audience:
-                continue
-            status, ref, data = self._inspect_key(key, now)
-            if status == "ACTIVE":
-                yield ref, data
-
     def offer(self, ref, *, audience, now):
         """Resolve the exact currently advertised body. No implied quote or grant."""
         _nat(now)
         _name(audience)
-        for current, body in self._active(audience, now):
-            if ref == current:
-                return body
+        for key in self._heads:
+            if key[3] == audience:
+                status, current, body = self._inspect_key(key, now)
+                if current == ref and status == "ACTIVE":
+                    return body
+                if current == ref and status == "EXPIRED":
+                    raise ValueError("offer expired")
         raise ValueError("offer unavailable or superseded")
 
     def find(self, capability, **options):
@@ -448,7 +444,7 @@ class Directory:
                effect=None, proof=None, terms=None, release=None,
                asset_id=None, rail_id=None, exponent=None, proof_policy=None, finality=None,
                issuers=None, settlers=None, accept=None,
-               operation_state="NEW", limit=64, settlement_capability=None):
+               operation_state="NEW", limit=64, settlement_capability=None, paid=None):
         """Rank new candidates. Never dispatch, replace, pay, or disclose."""
         _name(capability)
         _name(audience)
@@ -466,6 +462,7 @@ class Directory:
         if exponent is not None:
             _nat(exponent)
             _check(exponent <= 18, "wrong exponent")
+        _check(paid in (None, "free", "paid"), "paid is free, paid or absent")
         if accept is not None:
             _check(callable(accept), "accept must be callable")
         for values in (issuers, settlers):
@@ -576,9 +573,9 @@ class Directory:
                     or (issuers is not None and ad["issuer"] not in issuers)
                     or not _matches_offer_fields(ad)):
                 continue
-            if not ad["rails"] and no_payment_filter:
+            if not ad["rails"] and no_payment_filter and paid != "paid":
                 add(ref, ad)
-            for rail in ad["rails"]:
+            for rail in ad["rails"] if paid != "free" else ():
                 if not _rail_matches(rail):
                     continue
                 key = _rail_key(rail)
@@ -588,7 +585,9 @@ class Directory:
                             and (settlers is None or ad["issuer"] in settlers)):
                         add(ref, ad, key, rail)
                 else:
-                    for allowed in rail["allowed_issuers"]:
+                    # An offer that this need leaves out cannot lose a candidate.
+                    wanted = include_sponsored or not ad["sponsored"]
+                    for allowed in rail["allowed_issuers"] if wanted else ():
                         if allowed in broken_settlers:
                             reasons.update(broken_settlers[allowed])
                     for sid, s, payment in rails.get(key, ()):
