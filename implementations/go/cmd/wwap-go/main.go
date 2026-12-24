@@ -119,30 +119,49 @@ const stateLimit = 32 << 20
 // candidateLimit is a local output cap. It is not a profile constant.
 const candidateLimit = 128
 
+var syncDirectory = syncDir
+
 func save(path string, j *discovery.Journal, init bool) error {
 	b, e := j.Save()
 	if e != nil || len(b) > stateLimit {
 		return wire.Err("STATE_CAPACITY")
 	}
-	f, e := os.CreateTemp(filepath.Dir(path), ".journal-*")
+	dir := filepath.Dir(path)
+	f, e := os.CreateTemp(dir, ".journal-*")
 	if e != nil {
 		return wire.Err("STATE_CREATE")
 	}
-	defer os.Remove(f.Name())
+	tmpName := f.Name()
+	removeTmp := true
+	defer func() {
+		if removeTmp {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	_, e = f.Write(b)
 	if e == nil {
 		e = f.Sync()
 	}
-	if f.Close() != nil || e != nil {
+	closeErr := f.Close()
+	if e != nil || closeErr != nil {
 		return wire.Err("STATE_WRITE")
 	}
 	if init {
-		e = os.Link(f.Name(), path)
+		if e = os.Link(tmpName, path); e != nil {
+			return wire.Err("STATE_INSTALL")
+		}
+		removeTmp = false
+		if e = os.Remove(tmpName); e != nil {
+			return wire.Err("STATE_INSTALL")
+		}
 	} else {
-		e = os.Rename(f.Name(), path)
+		if e = os.Rename(tmpName, path); e != nil {
+			return wire.Err("STATE_INSTALL")
+		}
+		removeTmp = false
 	}
-	if e != nil {
-		return wire.Err("STATE_INSTALL")
+	if syncDirectory(dir) != nil {
+		return wire.Err("STATE_SYNC")
 	}
 	return nil
 }
@@ -158,6 +177,13 @@ type response struct {
 	Truncated bool               `json:"truncated"`
 	Cache     discovery.Snapshot `json:"cache"`
 	Selection discovery.Result   `json:"selection"`
+}
+
+type fetchedSource struct {
+	source   string
+	coverage coverage
+	data     []byte
+	ok       bool
 }
 
 func discover(args []string) (any, error) {
@@ -176,6 +202,48 @@ func discover(args []string) (any, error) {
 		return nil, e
 	}
 	path := args[1]
+
+	var out response
+	left := budget
+	partial := false
+	fetched := make([]fetchedSource, 0, len(args[2:]))
+	for _, source := range args[2:] {
+		c := coverage{Source: source, Status: "unsearched"}
+		if left == 0 {
+			out.Truncated = true
+			partial = true
+			fetched = append(fetched, fetchedSource{source: source, coverage: c})
+			continue
+		}
+		b, e := fetch(source, left)
+		if e != nil {
+			c.Status = "unreachable"
+			partial = true
+			if e.Error() == "BYTE_LIMIT" || e.Error() == "READ" {
+				c.Status = "incomplete"
+				left = 0
+				out.Truncated = true
+			}
+			fetched = append(fetched, fetchedSource{source: source, coverage: c})
+			continue
+		}
+		c.Status = "searched"
+		c.Bytes = len(b)
+		left -= len(b)
+		fetched = append(fetched, fetchedSource{source: source, coverage: c, data: b, ok: true})
+	}
+
+	unlock, e := lockStore(path)
+	if e != nil {
+		return nil, e
+	}
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			_ = unlock()
+		}
+	}()
+
 	j := new(discovery.Journal)
 	if !init {
 		b, e := file(path, stateLimit)
@@ -189,37 +257,17 @@ func discover(args []string) (any, error) {
 	} else if _, e := os.Lstat(path); !os.IsNotExist(e) {
 		return nil, wire.Err("STATE_EXISTS")
 	}
-	var out response
-	left := budget
-	partial := false
-	for _, source := range args[2:] {
-		c := coverage{Source: source, Status: "unsearched"}
-		if left == 0 {
-			out.Coverage = append(out.Coverage, c)
-			out.Truncated = true
-			partial = true
-			continue
-		}
-		b, e := fetch(source, left)
-		if e != nil {
-			c.Status = "unreachable"
-			partial = true
-			if e.Error() == "BYTE_LIMIT" || e.Error() == "READ" {
-				c.Status = "incomplete"
-				left = 0
-				out.Truncated = true
-			}
-		} else {
-			c.Status = "searched"
-			c.Bytes = len(b)
-			left -= len(b)
-			m, e := wire.Extract(b)
+
+	for _, item := range fetched {
+		c := item.coverage
+		if item.ok {
+			m, e := wire.Extract(item.data)
 			if e != nil {
 				c.Status = "incomplete"
 				partial = true
 			}
 			for _, r := range m.Catalog {
-				if err := j.Add(q.Pins, source, now(), r); err != nil {
+				if err := j.Add(q.Pins, item.source, now(), r); err != nil {
 					c.Issues = append(c.Issues, err.Error())
 					if err.Error() != "STALE_SEQUENCE" {
 						partial = true
@@ -228,19 +276,21 @@ func discover(args []string) (any, error) {
 			}
 		}
 		out.Coverage = append(out.Coverage, c)
-		if left == 0 {
-			out.Truncated = true
-			partial = true
-		}
 	}
+
 	if e := save(path, j, init); e != nil {
 		return nil, e
 	}
+	unlocked = true
+	if unlock() != nil {
+		return nil, wire.Err("STATE_LOCK")
+	}
+
 	at := now()
 	out.Cache = j.View(q.Pins, at)
 	if len(out.Cache.Candidates) > candidateLimit {
+		out.Cache.Candidates = out.Cache.Candidates[:candidateLimit]
 		out.Truncated = true
-		partial = true
 	}
 	if partial {
 		return out, wire.Err("UNRESOLVED")
@@ -248,6 +298,18 @@ func discover(args []string) (any, error) {
 	v, e := q.Search(j, at, discovery.Illustrative{})
 	if e != nil {
 		return out, e
+	}
+	if len(v.Alternatives) > candidateLimit {
+		v.Alternatives = v.Alternatives[:candidateLimit]
+		out.Truncated = true
+	}
+	if len(v.Expired) > candidateLimit {
+		v.Expired = v.Expired[:candidateLimit]
+		out.Truncated = true
+	}
+	if len(v.Sponsored) > candidateLimit {
+		v.Sponsored = v.Sponsored[:candidateLimit]
+		out.Truncated = true
 	}
 	out.Selection = v
 	if len(v.Alternatives) == 0 && len(v.Sponsored) == 0 {

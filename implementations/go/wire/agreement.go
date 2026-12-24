@@ -127,11 +127,22 @@ func ReadCatalog(b []byte) (Catalog, error) {
 // Other manifest members, including the Appendix A illustration, are not offer fields.
 // A JSON array is the scoped feed of the same records.
 func Extract(b []byte) (Manifest, error) {
-	var obj Object
-	if json.Unmarshal(b, &obj) == nil {
+	canon, e := validateJSON(b, false, false)
+	if e != nil {
+		return Manifest{}, e
+	}
+	if canon[0] == '{' {
+		var obj Object
+		if json.Unmarshal(b, &obj) != nil || obj == nil {
+			return Manifest{}, Err("JSON")
+		}
 		raw, ok := obj["service_catalog"]
 		if !ok {
 			return Manifest{}, nil
+		}
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			return Manifest{}, Err("CATALOG")
 		}
 		var m Manifest
 		if json.Unmarshal(raw, &m.Catalog) != nil {
@@ -139,11 +150,14 @@ func Extract(b []byte) (Manifest, error) {
 		}
 		return m, nil
 	}
-	var c Catalog
-	if json.Unmarshal(b, &c) != nil {
-		return Manifest{}, Err("JSON")
+	if canon[0] == '[' {
+		var c Catalog
+		if json.Unmarshal(b, &c) != nil {
+			return Manifest{}, Err("JSON")
+		}
+		return Manifest{Catalog: c}, nil
 	}
-	return Manifest{Catalog: c}, nil
+	return Manifest{}, Err("JSON")
 }
 func ReadManifest(b []byte) (Manifest, error) {
 	m, e := Extract(b)

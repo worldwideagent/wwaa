@@ -224,16 +224,21 @@ func TestAcceptedRecordPreventsInferredLoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	portable = sameBody.Portable(remaining)
-	if len(portable) != 1 || portable[0] != string(second) {
-		t.Fatalf("same-body export included a refused signature: %#v", portable)
+	if len(portable) != 2 {
+		t.Fatalf("same-body export dropped a kept unaccepted signature: %#v", portable)
 	}
-	imported, err = ImportState(PortableState{Records: []string{string(first), string(second)}}, remaining, 2)
+	imported, err = ImportState(PortableState{Records: portable}, remaining, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err = ResolveJournal(imported, 2, query, remaining)
 	if err != nil || !got.Complete || len(got.Candidates) != 1 {
 		t.Fatalf("accepted signature over the same body became a lost key: %#v %v", got, err)
+	}
+	// When the previously retired key is accepted again later, the record is usable again.
+	got, err = ResolveJournal(imported, 2, query, keyRing{publicKey(firstSeed)})
+	if err != nil || !got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("re-accepted signature was lost across export/import: %#v %v", got, err)
 	}
 }
 
@@ -271,14 +276,14 @@ func TestConflictStaysConflictWhileAnyBodyAccepted(t *testing.T) {
 		t.Fatalf("conflict with one accepted body became usable or complete: %#v %v", got, err)
 	}
 
-	// Neither body accepted and nothing dropped: no known conflict, UNAUTHENTIC and complete.
+	// Neither body accepted: a held conflict stays a conflict when all keys are retired.
 	view = journal.View(keyRing{}, 2)
-	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "UNAUTHENTIC" {
-		t.Fatalf("unauthenticated conflict did not become unauthentic: %#v", view)
+	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "CONFLICT" {
+		t.Fatalf("retired conflict did not stay a conflict: %#v", view)
 	}
 	got, err = ResolveJournal(&journal, 2, query, keyRing{})
-	if err != nil || !got.Complete || len(got.Candidates) != 0 {
-		t.Fatalf("unauthenticated conflict without drop made answer incomplete: %#v %v", got, err)
+	if err != nil || got.Complete || len(got.Candidates) != 0 {
+		t.Fatalf("retired conflict became complete: %#v %v", got, err)
 	}
 
 	// A third different body is kept: while only the third body is accepted, conflict stays.
@@ -294,8 +299,8 @@ func TestConflictStaysConflictWhileAnyBodyAccepted(t *testing.T) {
 		t.Fatalf("third body alone did not keep conflict: %#v", view)
 	}
 	view = journal.View(keyRing{}, 2)
-	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "UNAUTHENTIC" {
-		t.Fatalf("three unauthenticated kept bodies did not become unauthentic: %#v", view)
+	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "CONFLICT" {
+		t.Fatalf("three retired conflict bodies did not stay conflict: %#v", view)
 	}
 
 	// Positive check: an authentic higher sequence ends the conflict.
@@ -309,8 +314,7 @@ func TestConflictStaysConflictWhileAnyBodyAccepted(t *testing.T) {
 		t.Fatalf("authentic higher sequence did not end conflict: %#v %v", got, err)
 	}
 
-	// When a signature was dropped during a conflict and none of the kept
-	// signatures is accepted, the state is INCOMPLETE rather than UNAUTHENTIC.
+	// A conflict with a dropped signature and no accepted body still stays CONFLICT and incomplete.
 	var droppedConflict Journal
 	seeds := make([]wire.Seed, 9)
 	dropRing := keyRing{}
@@ -330,8 +334,8 @@ func TestConflictStaysConflictWhileAnyBodyAccepted(t *testing.T) {
 		t.Fatalf("conflict with dropped signature and one accepted body: %#v", view)
 	}
 	view = droppedConflict.View(keyRing{}, 2)
-	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "INCOMPLETE" {
-		t.Fatalf("conflict with dropped signature and no accepted body was not incomplete: %#v", view)
+	if len(view.Candidates) != 0 || len(view.Issues) != 1 || view.Issues[0].Reason != "CONFLICT" {
+		t.Fatalf("conflict with dropped signature and no accepted body did not stay conflict: %#v", view)
 	}
 	got, err = ResolveJournal(&droppedConflict, 2, query, keyRing{})
 	if err != nil || got.Complete || len(got.Candidates) != 0 {
@@ -1083,8 +1087,8 @@ func TestCompleteHandoverHasNoStatementAndStaysComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	exported := j.Export(onlySecond)
-	if exported.Statement.Incomplete() || len(exported.Records) != 1 || exported.Records[0] != string(r2) {
-		t.Fatalf("accepted same-body signature reported loss: %#v", exported)
+	if exported.Statement.Incomplete() || len(exported.Records) != 2 {
+		t.Fatalf("accepted same-body signature reported loss or dropped kept signature: %#v", exported)
 	}
 	imp, err := ImportState(roundTripPortable(t, exported), onlySecond, 2)
 	if err != nil {

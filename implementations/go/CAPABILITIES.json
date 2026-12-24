@@ -4,19 +4,19 @@
   "supported": [
     {
       "clause": "PROFILE 2",
-      "feature": "RFC 8785 JSON, closed offer and withdrawal schemas, safe integers, exact endpoints, record limits, and ordered refusal classes"
+      "feature": "profile reading rules in every version (UTF-8, no BOM, no lone surrogates, nesting up to 64, duplicate-free keys, digits-only safe integers, no trailing data), RFC 8785 JSON, closed offer and withdrawal schemas, exact endpoints, 1048576-byte received limit, 131072-byte canonical limit, exact profile version grammar, and ordered refusal classes"
     },
     {
       "clause": "PROFILE 2 updates and portable state",
-      "feature": "authenticated sequence fencing with the record's own profile value, authentic oversized and malformed-body suppression, accepted-signature conflicts, eight retained signatures per body with refused-signature replacement, loss-aware restart, accepted-signature export, and import"
+      "feature": "authenticated sequence fencing with the record's own profile value, authentic canonical-oversized and malformed-body suppression, held conflicts surviving retirement of all keys before and after restart, deduplicated and bounded journal storage, eight retained signatures per body with refused-signature replacement, held unaccepted records and sequence floors on restart and handover, dropped signatures with sequence, and accepted-signature export"
     },
     {
       "clause": "PROFILE 3 and examination directory.run",
-      "feature": "service, adapter, and settlement queries; all declared hard filters; empty issuer and settler lists; paid joins with settlement-operation checks; free offers; separate sponsored selection; duplicate-looking candidates from distinct settlement records; complete empty answers for impossible needs; and query-scoped completeness"
+      "feature": "service, adapter, and settlement queries; all declared hard filters including exponent, proof_policy, and finality; section-2 need validation; empty operations, issuer, and settler lists; paid joins with settlement-operation checks; free offers; separate sponsored selection; duplicate-looking candidates from distinct settlement records; closed list of impossible needs returning complete empty answers; and query-scoped completeness"
     },
     {
       "clause": "PROFILE 4 and examination evidence.assess",
-      "feature": "histories by nonempty unit and role, one subject, local revision names and unambiguous cross-history digest references, permanent correction damage, correction limits, expired broken histories, multi-fee withholding, permanent parties, start-allocation exclusions, KNC-GENESIS circles with mixed-expiry broken rows, rows up to the assessment time, per-unit history conflicts, and exact decimal totals"
+      "feature": "rows or raw JSON input under reading rules, censored outcomes counted as unknown, histories by nonempty unit and role, one subject, local revision names and unambiguous cross-history digest references, permanent correction damage, correction limits, expired broken histories, multi-fee withholding, permanent parties, start-allocation exclusions, KNC-GENESIS circles with mixed-expiry broken rows, rows up to the assessment time, per-unit history conflicts, and exact decimal totals"
     },
     {
       "clause": "PROFILE 4 evidence scope",
@@ -24,11 +24,11 @@
     },
     {
       "clause": "CONFORMANCE comparison rule",
-      "feature": "embedded published cases, strict observation types, space-only text as an established value, missing facts, and contradiction precedence"
+      "feature": "embedded published cases, profile reading rules for facts or raw JSON, strict observation types, space-only text as an established value, missing facts, and contradiction precedence"
     },
     {
       "clause": "examination interface",
-      "feature": "all ten operations, all declared query options, and no unsupported examination option"
+      "feature": "all ten operations, trust capabilities, trust steps in directory.run and directory.export, all declared query options, raw inputs, verbatim id handling, and no unsupported examination option"
     }
   ],
   "partial": [

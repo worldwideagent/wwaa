@@ -58,6 +58,36 @@ func compatible(observed, expected wire.Raw) bool {
 	return a == kind(expected) && (a == '"' || a == 'b' || a == 'n')
 }
 
+// EvaluateCaseJSON resolves a published case by name before reading the
+// observations object under the profile's rules for reading.
+func EvaluateCaseJSON(slug string, raw []byte) (Comparison, error) {
+	var cases map[string]Case
+	if json.Unmarshal(vectors, &cases) != nil {
+		return Comparison{}, wire.Err("VECTORS")
+	}
+	c, ok := cases[slug]
+	if !ok {
+		return Comparison{}, wire.Err("UNSUPPORTED_CASE")
+	}
+	return EvaluateJSON(c, raw)
+}
+
+// EvaluateJSON reads observations under the profile's rules for reading and evaluates the case.
+func EvaluateJSON(c Case, raw []byte) (Comparison, error) {
+	canon, err := wire.Canonical(raw)
+	if err != nil {
+		return Comparison{}, err
+	}
+	if len(canon) == 0 || canon[0] != '{' {
+		return Comparison{}, wire.Err("OBSERVATION_OBJECT")
+	}
+	var facts wire.Object
+	if json.Unmarshal(raw, &facts) != nil || facts == nil {
+		return Comparison{}, wire.Err("OBSERVATION_OBJECT")
+	}
+	return Evaluate(c, facts)
+}
+
 // Evaluate applies the comparison rule. Malformed observations return an error;
 // absent and null observations remain inconclusive.
 func Evaluate(c Case, facts wire.Object) (Comparison, error) {

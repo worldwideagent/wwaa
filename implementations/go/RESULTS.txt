@@ -9,30 +9,42 @@ exit 0
 $ go build -buildvcs=false ./...
 exit 0
 
+$ GOOS=linux go build -buildvcs=false ./...
+exit 0
+
+$ GOOS=windows go build -buildvcs=false ./...
+exit 0
+
 $ go vet ./...
+exit 0
+
+$ GOOS=linux go vet ./...
+exit 0
+
+$ GOOS=windows go vet ./...
 exit 0
 
 $ go test -count=1 ./...
 exit 0
 ?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	0.459s
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.020s
-ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	0.547s
-ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	1.349s
-ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	1.581s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	0.381s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	3.651s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	2.054s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	1.686s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	1.371s
 ?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/wire	1.251s
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	1.781s
 
 $ go test -race -count=1 ./...
 exit 0
 ?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	1.590s
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.758s
-ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	1.991s
-ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	7.685s
-ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	2.610s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	1.664s
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	5.539s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	1.781s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	8.343s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	2.448s
 ?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/wire	3.386s
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	3.576s
 
 $ go build -buildvcs=false -trimpath -o ../wwap-exam ./cmd/wwap-exam
 exit 0
@@ -44,10 +56,10 @@ exit 0
 Directions:
 Signer/From    Consumer/To     Pass  Fail Unsup  Open HO-Ok HO-Fl HO-Un
 -----------------------------------------------------------------------
-(unsigned)     go               368     0     0     0     0     0     0
-go             go               153     0     0     0     0     0     0
+(unsigned)     go               413     0     0     0     0     0     0
+go             go               171     0     0     0     0     0     0
 
-Summary: cases=521 pass=521 fail=0 unsupported=0 open=0 (open_cases=0) skipped=0 disagreements=0 (open=0) handover_pass=0 handover_fail=0 handover_unsupported=0 exit=0
+Summary: cases=584 pass=584 fail=0 unsupported=0 open=0 (open_cases=0) skipped=0 disagreements=0 (open=0) handover_pass=0 handover_fail=0 handover_unsupported=0 exit=0
 
 Untested (unsupported) by program:
   go: operations=none; query_options=none
@@ -55,4 +67,4 @@ Result written to exam-result.json
 
 Rule-removal checks
 
-Each new or corrected rule was temporarily reversed and verified to fail its named test. The tests and observed failures are listed in RESULT-5.md.
+Each new or corrected rule was temporarily reversed in a separate copy and verified to fail its named test. The tests and observed failures are listed in RESULT-6.md.

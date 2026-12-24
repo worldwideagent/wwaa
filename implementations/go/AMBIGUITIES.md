@@ -575,7 +575,7 @@ Checked against the source after the register was saved.
 
 **Ask.** "evaluate(slug, facts) uses only the `required` fields of that slug. A missing key or a JSON null is unavailable. If any required field is unavailable, the result is inconclusive, including when another required field differs. Otherwise, if every required field is equal to its expected value, the result is match. Otherwise the result is contradiction. Extra fields and the `authority` metadata are not inputs. JSON numbers compare equal only when both are integer tokens with the same mathematical value."
 
-**Settled.** “One established field that differs from the expected value gives `CONTRADICTION`, also when others are missing.” Extra fields, cross-type values, unsafe numbers, and empty text are malformed.
+**Settled.** “One established field that differs from the expected value gives `CONTRADICTION`, also when others are missing.” Extra fields, cross-type values, unsafe numbers, and empty text are malformed. “A name that is not in the list of cases MUST be refused as unsupported, whatever the object holds.” So an unknown case name is refused as `UNSUPPORTED` also when the text of the object cannot be read.
 
 ## AMB-030
 
@@ -833,14 +833,38 @@ These are the places where this reading and the earlier code still would not do 
 
 ## AMB-045
 
-**Settled.** A need that no offer can meet has an empty and complete answer. Conflicts and predecessor loss cannot hide a candidate from it. The profile names free settlement needs, incompatible free-service needs, and empty issuer or settler lists.
+**Settled.** A need that no offer can meet has an empty and complete answer. Conflicts and predecessor loss cannot hide a candidate from it. The profile now gives a closed list: a settlement service for free, a free service or adapter together with an asset, a rail, another identifying member of a rail, an operation or a settlement operator, and an empty list of acceptable issuers or settlement operators. For every other need the reader assumes that an offer could meet it.
 
 ## AMB-046
 
-**Settled.** A held record with an accepted signature is the floor of its own key. A refused key can hide a candidate from every need. A dropped signature affects only its key and only while no kept signature over that record is accepted. A higher sequence ends the dropped-signature hold. Reading the sources again ends both holds. Restart follows the same rule. Portable export contains only signatures accepted at export time.
+**Settled.** Portable state consists of the held signed records: for each key the latest record with every signature that the reader kept, also one that is no longer accepted, or the conflicting records, plus what the records do not show: whether a key had to be refused, and the keys of which a signature was dropped with their sequence. A restart follows the same rules. All kept signatures (up to the kept-signature limit per body) go through restart, export, and import, also when none is accepted at that moment and for the bodies of a held conflict. When any of their keys is accepted again later, the record is usable again. A conflict held by the predecessor stays a conflict until an authentic higher sequence arrives, even when the successor accepts one record or none. A record without an accepted signature stays held, offers nothing, and still counts in arrival steps 2 to 4. A sequence without its record is the floor of its key, so a lower sequence is stale. A refused key can hide a candidate from every need. A dropped signature or a held record without an accepted signature can hide only its own key, and only while no signature over that record is accepted; a higher sequence or reading the sources again ends that.
 
-## Other points settled by the second review
+## AMB-048
+
+**Settled.** The rules for reading hold in every version of this profile. A record is JSON in UTF-8. Invalid UTF-8, a byte order mark at the start, an escape for one half of a surrogate pair, a duplicate member name at any depth, arrays and objects nested more than 64 deep (with the outermost object as level 1), a number outside the number rule, and trailing data MUST be refused. The same rules for reading apply to observation objects in `case.evaluate`.
+
+## AMB-049
+
+**Settled.** The endpoint rule is exact. It begins with lowercase `https://`, followed by a host, an optional colon and port, and an optional path starting with `/`. The host consists of letters, digits, `.`, `-` and `_`, or an IPv6 address in square brackets without a zone. The port is 1 to 65535 with digits only and no leading zero. The path has none of `@`, `?`, `#` and `\`, and two hexadecimal digits follow each `%`.
+
+## AMB-050
+
+**Settled.** The text of a single record has at most 1048576 bytes as received. A longer one MUST be refused as malformed without being read, and it changes nothing. This limit holds in every version of this profile. The canonical form limit of 131072 bytes remains a rule of version 0.1 at step 5 of refusal order. A manifest reader has to process at least 1048576 bytes and 32 records and MUST report the source as incompletely read if it stops beyond its limit.
+
+## AMB-051
+
+**Settled.** A `profile` value names a version of this profile if and only if it is `WWAP-SERVICE/` followed by one or more groups of digits 0 to 9 separated by a single dot. Every other valid identifier names no version and is refused as unsupported before authentication. Version equality is exact character equality, so `WWAP-SERVICE/00.1` is another version, not `WWAP-SERVICE/0.1`.
+
+## AMB-052
+
+**Settled.** Each value of a need by itself follows the rule for its member in section 2 (`effect` is `observe`, `execute`, or `settle`; `exponent` is 0 to 18). Whether an offer can have two of them together is no question of the form, so a service with `effect: "settle"` or `KNC-GENESIS` with another exponent than 6 is valid, finds nothing, and becomes incomplete on a known gap. Each list (`operations`, `issuers`, `settlers`) holds at most 32 distinct identifiers. An empty `operations` list asks for nothing. A need that breaks such a rule is malformed, whatever else it asks for, also when it carries an unsupported requirement.
+
+## Other points settled by the second and third reviews
 
 AMB-027 now has a precise empty-member rule. An empty authority, operation, delivered unit, or series is malformed. A missing member still means that the observer holds the amount and passes no row.
 
 AMB-042 now has a precise duplicate-digest rule. Only rows used by the assessment count. Different used rows with the same digest make a correction of that digest lead nowhere. Other global-reference forms remain open.
+
+Section 2 step 4 now settles retired conflicts: a held conflict stays a conflict when the keys of its records are retired later, before and after a restart. Section 2 also settles retired non-conflicting records: a held record whose signatures are no longer accepted offers nothing, still counts in steps 2 to 4, and makes no answer incomplete before a restart, while after a restart or handover it makes matching answers incomplete. Section 1 settles manifest JSON: the manifest is JSON in UTF-8 without a duplicate member name at any depth, and the number rule applies to its records and not to its other members. The examination interface settles `censored` outcomes as unknown, `capabilities` on `trust` entries, the `trust` step, `exponent`, `proof_policy`, and `finality` query options, and `raw` in place of `rows` and `facts`.
+
+No new ambiguity entry after AMB-052 was needed. AMB-033 and AMB-042 remain open.

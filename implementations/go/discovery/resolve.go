@@ -8,10 +8,11 @@ import (
 )
 
 type Step struct {
-	Ingest  *string `json:"ingest"`
-	Source  string  `json:"source"`
-	Restart bool    `json:"restart"`
-	Now     *uint64 `json:"now"`
+	Ingest  *string   `json:"ingest"`
+	Source  string    `json:"source"`
+	Restart bool      `json:"restart"`
+	Now     *uint64   `json:"now"`
+	Auth    wire.Auth `json:"-"`
 }
 
 type Query struct {
@@ -24,6 +25,9 @@ type Query struct {
 	Release          string   `json:"release"`
 	Asset            string   `json:"asset_id"`
 	Rail             string   `json:"rail_id"`
+	Exponent         *uint64  `json:"exponent"`
+	ProofPolicy      string   `json:"proof_policy"`
+	Finality         string   `json:"finality"`
 	Operations       []string `json:"operations"`
 	Issuers          []string `json:"issuers"`
 	Settlers         []string `json:"settlers"`
@@ -55,23 +59,23 @@ func ParseQuery(raw []byte) (Query, error) {
 	if e := wire.Decode(raw, &names); e != nil {
 		return q, e
 	}
-	if json.Unmarshal(raw, &names) != nil {
+	if names == nil {
 		return q, wire.Err("QUERY")
 	}
-	allowed := map[string]bool{}
-	for _, name := range []string{"role", "capability", "audience", "effect", "terms", "proof", "release", "asset_id", "rail_id", "operations", "issuers", "settlers", "include_sponsored", "paid"} {
-		allowed[name] = true
-	}
-	for name := range names {
-		if !allowed[name] {
-			return q, wire.Err("UNSUPPORTED_REQUIREMENT")
-		}
-	}
-	if json.Unmarshal(raw, &q, json.RejectUnknownMembers(true)) != nil {
+	if json.Unmarshal(raw, &q) != nil {
 		return q, wire.Err("QUERY")
 	}
 	if !q.valid(names) {
 		return Query{}, wire.Err("QUERY")
+	}
+	allowed := map[string]bool{}
+	for _, name := range []string{"role", "capability", "audience", "effect", "terms", "proof", "release", "asset_id", "rail_id", "exponent", "proof_policy", "finality", "operations", "issuers", "settlers", "include_sponsored", "paid"} {
+		allowed[name] = true
+	}
+	for name := range names {
+		if !allowed[name] {
+			return Query{}, wire.Err("UNSUPPORTED_REQUIREMENT")
+		}
 	}
 	return q, nil
 }
@@ -83,10 +87,25 @@ func (q Query) valid(names map[string]wire.Raw) bool {
 	if !role || !capability || !audience || !(wire.Key{Issuer: "query", Role: q.Role, Capability: q.Capability, Audience: q.Audience}.Valid()) {
 		return false
 	}
-	for name, value := range map[string]string{"effect": q.Effect, "terms": q.Terms, "proof": q.Proof, "release": q.Release, "asset_id": q.Asset, "rail_id": q.Rail} {
+	for name, value := range map[string]string{
+		"effect":       q.Effect,
+		"terms":        q.Terms,
+		"proof":        q.Proof,
+		"release":      q.Release,
+		"asset_id":     q.Asset,
+		"rail_id":      q.Rail,
+		"proof_policy": q.ProofPolicy,
+		"finality":     q.Finality,
+	} {
 		if _, present := names[name]; present && !wire.IDs(value) {
 			return false
 		}
+	}
+	if _, present := names["effect"]; present && q.Effect != "observe" && q.Effect != "execute" && q.Effect != "settle" {
+		return false
+	}
+	if q.Exponent != nil && *q.Exponent > 18 {
+		return false
 	}
 	if _, present := names["paid"]; present && q.Paid != "free" && q.Paid != "paid" {
 		return false
@@ -94,26 +113,28 @@ func (q Query) valid(names map[string]wire.Raw) bool {
 	return wire.List(q.Operations) && wire.List(q.Issuers) && wire.List(q.Settlers)
 }
 
-func play(now uint64, steps []Step, a wire.Auth) (*Journal, uint64, error) {
+func play(now uint64, steps []Step, a wire.Auth) (*Journal, uint64, wire.Auth, error) {
 	if now > wire.Max || a == nil {
-		return nil, now, wire.Err("RUN_INPUT")
+		return nil, now, a, wire.Err("RUN_INPUT")
 	}
 	j := new(Journal)
 	for _, s := range steps {
 		switch {
+		case s.Auth != nil:
+			a = s.Auth
 		case s.Now != nil:
 			if *s.Now > wire.Max {
-				return nil, now, wire.Err("RUN_INPUT")
+				return nil, now, a, wire.Err("RUN_INPUT")
 			}
 			now = *s.Now
 		case s.Restart:
 			saved, e := j.Save()
 			if e != nil {
-				return nil, now, e
+				return nil, now, a, e
 			}
 			j, e = Restore(saved, a)
 			if e != nil {
-				return nil, now, e
+				return nil, now, a, e
 			}
 		case s.Ingest != nil:
 			source := s.Source
@@ -123,11 +144,11 @@ func play(now uint64, steps []Step, a wire.Auth) (*Journal, uint64, error) {
 			_ = j.Add(a, source, now, []byte(*s.Ingest))
 		}
 	}
-	return j, now, nil
+	return j, now, a, nil
 }
 
 func ExportState(now uint64, steps []Step, a wire.Auth) (PortableState, error) {
-	j, _, e := play(now, steps, a)
+	j, _, a, e := play(now, steps, a)
 	if e != nil {
 		return PortableState{}, e
 	}
@@ -136,11 +157,6 @@ func ExportState(now uint64, steps []Step, a wire.Auth) (PortableState, error) {
 
 // ImportState replays portable held records from a predecessor together with
 // any handover statement carried in state or passed separately.
-// An unauthentic record marks its key refused when no accepted higher sequence
-// is held and no accepted record matches its body at the same sequence. An
-// unaccepted different body at the same sequence preserves the conflict so the
-// remaining body does not become usable. An unrecognizable record marks the
-// handed-over state incomplete. A handover without loss stays complete.
 func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Statement) (*Journal, error) {
 	if a == nil || now > wire.Max || !validStatement(state.Statement) {
 		return nil, wire.Err("RUN_INPUT")
@@ -151,7 +167,7 @@ func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Sta
 		}
 	}
 	j := new(Journal)
-	lost := map[wire.Key][]lostRecord{}
+	entries := make([]lostRecord, 0, len(state.Records))
 	for _, record := range state.Records {
 		raw := []byte(record)
 		r, envelopeErr := wire.Envelope(raw)
@@ -159,13 +175,9 @@ func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Sta
 			j.statement.UnrecognizedRecord = true
 			continue
 		}
-		if a.Verify(r.Key, r.Message(), r.Signature) != nil {
-			lost[r.Key] = append(lost[r.Key], lostRecord{"handover", now, r})
-			continue
-		}
-		_ = j.Add(a, "handover", now, raw)
+		entries = append(entries, lostRecord{"handover", now, r})
 	}
-	j.applyLost(lost)
+	j.replayPredecessor(a, entries)
 	j.NotePredecessor(state.Statement)
 	for _, s := range statements {
 		j.NotePredecessor(s)
@@ -183,7 +195,11 @@ func fields(q Query, o wire.Offer) bool {
 		(q.Proof == "" || q.Proof == o.Proof) && (q.Release == "" || q.Release == o.Release)
 }
 func tupleNeed(q Query, t wire.Tuple) bool {
-	return (q.Asset == "" || q.Asset == t.Asset) && (q.Rail == "" || q.Rail == t.RailID)
+	return (q.Asset == "" || q.Asset == t.Asset) &&
+		(q.Rail == "" || q.Rail == t.RailID) &&
+		(q.Exponent == nil || *q.Exponent == t.Exponent) &&
+		(q.ProofPolicy == "" || q.ProofPolicy == t.ProofPolicy) &&
+		(q.Finality == "" || q.Finality == t.Finality)
 }
 func operations(required []string, available []string) bool {
 	for _, op := range required {
@@ -194,7 +210,9 @@ func operations(required []string, available []string) bool {
 	return true
 }
 func freeExcluded(q Query) bool {
-	return q.Paid == "paid" || q.Asset != "" || q.Rail != "" || len(q.Operations) != 0 || q.Settlers != nil
+	return q.Paid == "paid" || q.Asset != "" || q.Rail != "" ||
+		q.Exponent != nil || q.ProofPolicy != "" || q.Finality != "" ||
+		len(q.Operations) != 0 || q.Settlers != nil
 }
 
 func relevant(q Query, k wire.Key) bool {
@@ -224,7 +242,9 @@ func noOfferCanMeet(q Query) bool {
 	if q.Role == "settlement" && q.Paid == "free" {
 		return true
 	}
-	return q.Paid == "free" && (q.Asset != "" || q.Rail != "" || len(q.Operations) > 0 || q.Settlers != nil)
+	return q.Paid == "free" && (q.Asset != "" || q.Rail != "" ||
+		q.Exponent != nil || q.ProofPolicy != "" || q.Finality != "" ||
+		len(q.Operations) > 0 || q.Settlers != nil)
 }
 
 // settlementCanHide checks only whether a usable offer meets the need and has
@@ -260,7 +280,9 @@ func completeness(j *Journal, snapshot Snapshot, q Query, a wire.Auth) bool {
 		return true
 	}
 	s := j.statement
-	if s.MissingRetiredFloor || s.UnrecognizedRecord || s.RefusedKey && len(s.RefusedKeys) == 0 || s.DroppedSignature && len(s.DroppedKeys) == 0 {
+	if s.MissingRetiredFloor || s.UnrecognizedRecord ||
+		s.RefusedKey && len(s.RefusedKeys) == 0 ||
+		s.DroppedSignature && len(s.DroppedKeys) == 0 && len(s.Dropped) == 0 {
 		return false
 	}
 	keys := map[string]wire.Key{}
@@ -278,11 +300,19 @@ func completeness(j *Journal, snapshot Snapshot, q Query, a wire.Auth) bool {
 	for _, k := range refused {
 		raw, _ := wire.Canon(k)
 		keys[wire.Ref(raw)] = k
+		if h := j.heads[k]; h != nil && !h.conflict && len(acceptedSignatures(a, h)) > 0 {
+			continue
+		}
 		if keyCanHide(q, k, snapshot) {
 			return false
 		}
 	}
 	dropped := slices.Clone(s.DroppedKeys)
+	for _, ds := range s.Dropped {
+		if !slices.Contains(dropped, ds.Key) {
+			dropped = append(dropped, ds.Key)
+		}
+	}
 	for k, h := range j.heads {
 		if h.dropped && !slices.Contains(dropped, k) {
 			dropped = append(dropped, k)
@@ -318,7 +348,7 @@ func Resolve(now uint64, steps []Step, rawQuery []byte, a wire.Auth) (Matches, e
 	if e != nil {
 		return Matches{}, e
 	}
-	j, now, e := play(now, steps, a)
+	j, now, a, e := play(now, steps, a)
 	if e != nil {
 		return Matches{}, e
 	}

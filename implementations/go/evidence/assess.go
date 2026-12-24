@@ -69,45 +69,108 @@ func observationUnit(r Observation) economicUnit {
 	return economicUnit{r.Series, r.Authority, r.Operation, r.Unit}
 }
 
-func validateAssessmentJSON(raw []byte) error {
+func parseAssessmentRows(raw []byte) (assessmentInput, []Observation, error) {
+	canon, err := wire.Canonical(raw)
+	if err != nil {
+		return assessmentInput{}, nil, err
+	}
+	if len(canon) == 0 || canon[0] != '{' {
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+	}
 	var top map[string]wire.Raw
 	if json.Unmarshal(raw, &top) != nil {
-		return wire.Err("EVIDENCE_SCHEMA")
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 	}
-	for _, name := range []string{"observer", "scope", "now", "rows"} {
-		v, ok := top[name]
-		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return wire.Err("EVIDENCE_SCHEMA")
+	for name := range top {
+		switch name {
+		case "observer", "scope", "now", "rows", "raw":
+		default:
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 		}
 	}
+	for _, name := range []string{"observer", "scope", "now"} {
+		v, ok := top[name]
+		if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
+	}
+	rawRowsField, hasRows := top["rows"]
+	rawTextField, hasRaw := top["raw"]
+	if hasRows == hasRaw {
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+	}
+	var rowsBytes []byte
+	if hasRaw {
+		if bytes.Equal(bytes.TrimSpace(rawTextField), []byte("null")) {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
+		var rawText string
+		if json.Unmarshal(rawTextField, &rawText) != nil {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
+		rowsCanon, err := wire.Canonical([]byte(rawText))
+		if err != nil {
+			return assessmentInput{}, nil, err
+		}
+		if len(rowsCanon) == 0 || rowsCanon[0] != '[' {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
+		rowsBytes = []byte(rawText)
+	} else {
+		trimmed := bytes.TrimSpace(rawRowsField)
+		if len(trimmed) == 0 || trimmed[0] != '[' {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
+		rowsBytes = trimmed
+	}
 	var rows []wire.Raw
-	if json.Unmarshal(top["rows"], &rows) != nil {
-		return wire.Err("EVIDENCE_SCHEMA")
+	if json.Unmarshal(rowsBytes, &rows) != nil {
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 	}
 	required := []string{"subject", "observer", "scope", "authority", "operation", "unit", "series", "revision", "corrects", "observed", "mature", "expires", "outcome", "independent", "disputed", "payment_disputed", "funding", "funder", "net", "final"}
 	for _, rawRow := range rows {
+		trimmedRow := bytes.TrimSpace(rawRow)
+		if len(trimmedRow) == 0 || trimmedRow[0] != '{' {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
 		var row map[string]wire.Raw
-		if json.Unmarshal(rawRow, &row) != nil {
-			return wire.Err("EVIDENCE_SCHEMA")
+		if json.Unmarshal(rawRow, &row) != nil || len(row) != len(required) {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 		}
 		for _, name := range required {
 			v, ok := row[name]
 			if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) && name != "corrects" && name != "funder" {
-				return wire.Err("EVIDENCE_SCHEMA")
+				return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 			}
 		}
+		trimmedSub := bytes.TrimSpace(row["subject"])
+		if len(trimmedSub) == 0 || trimmedSub[0] != '{' {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+		}
 		var subject map[string]wire.Raw
-		if json.Unmarshal(row["subject"], &subject) != nil {
-			return wire.Err("EVIDENCE_SCHEMA")
+		if json.Unmarshal(row["subject"], &subject) != nil || len(subject) != 5 {
+			return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 		}
 		for _, name := range []string{"issuer", "role", "capability", "release", "basis"} {
 			v, ok := subject[name]
 			if !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-				return wire.Err("EVIDENCE_SCHEMA")
+				return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
 			}
 		}
 	}
-	return nil
+	var in struct {
+		Observer string `json:"observer"`
+		Scope    string `json:"scope"`
+		Now      uint64 `json:"now"`
+	}
+	if json.Unmarshal(raw, &in) != nil || !wire.IDs(in.Observer, in.Scope) || in.Now > wire.Max {
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+	}
+	var obs []Observation
+	if json.Unmarshal(rowsBytes, &obs, json.RejectUnknownMembers(true)) != nil {
+		return assessmentInput{}, nil, wire.Err("EVIDENCE_SCHEMA")
+	}
+	return assessmentInput{Observer: in.Observer, Scope: in.Scope, Now: in.Now}, obs, nil
 }
 
 func validObservation(r Observation) bool {
@@ -118,7 +181,7 @@ func validObservation(r Observation) bool {
 	if r.Corrects != nil && !wire.IDs(*r.Corrects) || r.Funder != nil && !wire.IDs(*r.Funder) {
 		return false
 	}
-	if r.Outcome != "useful" && r.Outcome != "adverse" && r.Outcome != "unknown" {
+	if r.Outcome != "useful" && r.Outcome != "adverse" && r.Outcome != "unknown" && r.Outcome != "censored" {
 		return false
 	}
 	switch r.Funding {
@@ -339,7 +402,7 @@ func classifyObservation(r Observation, now uint64) string {
 	if rowExpired(r, now) {
 		return "expired"
 	}
-	if r.Disputed || !r.Independent {
+	if r.Disputed || !r.Independent || r.Outcome == "censored" {
 		return "unknown"
 	}
 	return r.Outcome
@@ -459,21 +522,15 @@ func addCount(t *total, kind string) {
 }
 
 func Assess(raw []byte) ([]Assessment, error) {
-	if _, e := wire.Canonical(raw); e != nil {
-		return nil, e
-	}
-	if e := validateAssessmentJSON(raw); e != nil {
-		return nil, e
-	}
-	var in assessmentInput
-	if json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)) != nil || !wire.IDs(in.Observer, in.Scope) || in.Now > wire.Max {
-		return nil, wire.Err("EVIDENCE_SCHEMA")
+	in, rows, err := parseAssessmentRows(raw)
+	if err != nil {
+		return nil, err
 	}
 	groups := map[histKey]*history{}
 	order := []histKey{}
 	subjects := map[FindingSubject]bool{}
 	heldBy := map[string][]histKey{}
-	for _, r := range in.Rows {
+	for _, r := range rows {
 		if !validObservation(r) {
 			return nil, wire.Err("EVIDENCE_SCHEMA")
 		}

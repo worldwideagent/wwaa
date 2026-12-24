@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -43,7 +44,7 @@ func classed(err error) error {
 	switch code {
 	case "UNSUPPORTED_REQUIREMENT":
 		return problem{"unsupported", "", code}
-	case "UNSUPPORTED_PROFILE":
+	case "UNSUPPORTED_PROFILE", "UNSUPPORTED_CASE":
 		return problem{"refused", "UNSUPPORTED", code}
 	case "NO_AUTHORITY", "BAD_SIGNATURE", "AMBIGUOUS_AUTHORITY":
 		return problem{"refused", "UNAUTHENTIC", code}
@@ -60,10 +61,11 @@ func classed(err error) error {
 }
 
 type trusted struct {
-	Issuer    string   `json:"issuer"`
-	PublicKey string   `json:"public_key"`
-	Roles     []string `json:"roles"`
-	Audiences []string `json:"audiences"`
+	Issuer       string    `json:"issuer"`
+	PublicKey    string    `json:"public_key"`
+	Roles        []string  `json:"roles"`
+	Audiences    []string  `json:"audiences"`
+	Capabilities *[]string `json:"capabilities,omitempty"`
 }
 type trust []trusted
 
@@ -77,7 +79,8 @@ func (t trust) Verify(k wire.Key, message []byte, signature string) error {
 	for _, x := range t {
 		pub, err := hex.DecodeString(x.PublicKey)
 		if err == nil && len(pub) == ed25519.PublicKeySize && x.Issuer == k.Issuer && slices.Contains(x.Roles, k.Role) &&
-			slices.Contains(x.Audiences, k.Audience) && ed25519.Verify(pub, message, sig) {
+			slices.Contains(x.Audiences, k.Audience) && (x.Capabilities == nil || slices.Contains(*x.Capabilities, k.Capability)) &&
+			ed25519.Verify(pub, message, sig) {
 			return nil
 		}
 	}
@@ -99,11 +102,40 @@ func body(r wire.Record) map[string]any {
 	return map[string]any{"kind": kind, "body": r.Body}
 }
 
+type examStep struct {
+	Ingest  *string `json:"ingest"`
+	Source  string  `json:"source"`
+	Restart bool    `json:"restart"`
+	Now     *uint64 `json:"now"`
+	Trust   *trust  `json:"trust"`
+}
+
 type run struct {
-	Now   uint64           `json:"now"`
-	Trust trust            `json:"trust"`
-	Steps []discovery.Step `json:"steps"`
-	Query wire.Raw         `json:"query"`
+	Now   uint64     `json:"now"`
+	Trust trust      `json:"trust"`
+	Steps []examStep `json:"steps"`
+	Query wire.Raw   `json:"query"`
+}
+
+func toSteps(in []examStep) []discovery.Step {
+	out := make([]discovery.Step, 0, len(in))
+	for _, s := range in {
+		step := discovery.Step{
+			Ingest:  s.Ingest,
+			Source:  s.Source,
+			Restart: s.Restart,
+			Now:     s.Now,
+		}
+		if s.Trust != nil {
+			t := *s.Trust
+			if t == nil {
+				t = trust{}
+			}
+			step.Auth = t
+		}
+		out = append(out, step)
+	}
+	return out
 }
 
 func capabilities() any {
@@ -113,48 +145,118 @@ func capabilities() any {
 		"interface": "WWAA-IMPL-EXAM/0.1", "profiles": []string{wire.Profile}, "auth_profiles": []string{"EXAM-ED25519/0.1"},
 		"operations":         []string{"canonical", "capabilities", "case.evaluate", "directory.export", "directory.run", "evidence.assess", "offer.check", "offer.sign", "offer.signing_input", "offer.verify"},
 		"roles":              []string{"service", "adapter", "settlement"},
-		"query_requirements": []string{"role", "capability", "audience", "effect", "terms", "proof", "release", "asset_id", "rail_id", "operations", "issuers", "settlers", "include_sponsored", "paid"},
+		"query_requirements": []string{"role", "capability", "audience", "effect", "terms", "proof", "release", "asset_id", "rail_id", "exponent", "proof_policy", "finality", "operations", "issuers", "settlers", "include_sponsored", "paid"},
 		"limits":             []string{}}
+}
+
+func isJSONObject(raw wire.Raw) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 func do(op string, raw wire.Raw) (any, error) {
 	if op == "capabilities" {
 		return capabilities(), nil
 	}
+	if !isJSONObject(raw) {
+		return nil, wire.Err("SCHEMA")
+	}
 	if op == "directory.run" || op == "directory.export" {
 		var r run
-		if json.Unmarshal(raw, &r, json.RejectUnknownMembers(true)) != nil {
+		if wire.Decode(raw, &r) != nil {
+			if op == "directory.run" {
+				var obj map[string]wire.Raw
+				if json.Unmarshal(raw, &obj) == nil {
+					if q, ok := obj["query"]; ok {
+						if _, err := discovery.ParseQuery(q); err != nil {
+							return nil, err
+						}
+					}
+				}
+			}
 			return nil, wire.Err("SCHEMA")
 		}
+		steps := toSteps(r.Steps)
 		if op == "directory.export" {
-			state, err := discovery.ExportState(r.Now, r.Steps, r.Trust)
+			state, err := discovery.ExportState(r.Now, steps, r.Trust)
 			return map[string]any{"records": state.Records}, err
 		}
 		if len(r.Query) == 0 {
 			return nil, wire.Err("QUERY")
 		}
-		return discovery.Resolve(r.Now, r.Steps, r.Query, r.Trust)
+		return discovery.Resolve(r.Now, steps, r.Query, r.Trust)
 	}
 	if op == "evidence.assess" {
 		return evidence.Assess(raw)
 	}
-	var in struct {
-		Raw       string      `json:"raw"`
-		SecretKey string      `json:"secret_key"`
-		Record    string      `json:"record"`
-		Trust     trust       `json:"trust"`
-		Slug      string      `json:"slug"`
-		Facts     wire.Object `json:"facts"`
+	if op == "case.evaluate" {
+		var top map[string]wire.Raw
+		if json.Unmarshal(raw, &top) != nil {
+			return nil, wire.Err("SCHEMA")
+		}
+		for name := range top {
+			if name != "slug" && name != "facts" && name != "raw" {
+				return nil, wire.Err("SCHEMA")
+			}
+		}
+		slugRaw, okSlug := top["slug"]
+		if !okSlug || bytes.Equal(bytes.TrimSpace(slugRaw), []byte("null")) {
+			return nil, wire.Err("SCHEMA")
+		}
+		var slug string
+		if json.Unmarshal(slugRaw, &slug) != nil {
+			return nil, wire.Err("SCHEMA")
+		}
+		factsRawField, hasFacts := top["facts"]
+		rawTextField, hasRaw := top["raw"]
+		if hasFacts == hasRaw {
+			return nil, wire.Err("SCHEMA")
+		}
+		var factsBytes []byte
+		if hasRaw {
+			if bytes.Equal(bytes.TrimSpace(rawTextField), []byte("null")) {
+				return nil, wire.Err("SCHEMA")
+			}
+			var rawText string
+			if json.Unmarshal(rawTextField, &rawText) != nil {
+				return nil, wire.Err("SCHEMA")
+			}
+			factsBytes = []byte(rawText)
+		} else {
+			factsBytes = factsRawField
+		}
+		comparison, err := conformance.EvaluateCaseJSON(slug, factsBytes)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"result": comparison.Result}, nil
 	}
-	if json.Unmarshal(raw, &in, json.RejectUnknownMembers(true)) != nil {
+	switch op {
+	case "canonical", "offer.check", "offer.signing_input", "offer.sign", "offer.verify":
+	default:
+		return nil, unsupported("unknown operation")
+	}
+	var in struct {
+		Raw       *string `json:"raw"`
+		SecretKey *string `json:"secret_key"`
+		Record    *string `json:"record"`
+		Trust     trust   `json:"trust"`
+	}
+	if wire.Decode(raw, &in) != nil {
 		return nil, wire.Err("SCHEMA")
 	}
 	switch op {
 	case "canonical":
-		b, err := wire.Canonical([]byte(in.Raw))
+		if in.Raw == nil {
+			return nil, wire.Err("SCHEMA")
+		}
+		b, err := wire.Canonical([]byte(*in.Raw))
 		return map[string]any{"bytes": hex.EncodeToString(b)}, err
 	case "offer.check", "offer.signing_input", "offer.sign":
-		r, err := wire.ParseBody([]byte(in.Raw))
+		if in.Raw == nil {
+			return nil, wire.Err("SCHEMA")
+		}
+		r, err := wire.ParseBody([]byte(*in.Raw))
 		if err != nil {
 			return nil, err
 		}
@@ -164,7 +266,10 @@ func do(op string, raw wire.Raw) (any, error) {
 		case "offer.signing_input":
 			return map[string]any{"bytes": hex.EncodeToString(r.Message())}, nil
 		default:
-			seed, err := hex.DecodeString(in.SecretKey)
+			if in.SecretKey == nil {
+				return nil, wire.Err("SEED")
+			}
+			seed, err := hex.DecodeString(*in.SecretKey)
 			if err != nil || len(seed) != ed25519.SeedSize {
 				return nil, wire.Err("SEED")
 			}
@@ -176,25 +281,14 @@ func do(op string, raw wire.Raw) (any, error) {
 			return map[string]any{"record": string(signed)}, err
 		}
 	case "offer.verify":
-		r, err := wire.Authenticate([]byte(in.Record), in.Trust)
+		if in.Record == nil {
+			return nil, wire.Err("SCHEMA")
+		}
+		r, err := wire.Authenticate([]byte(*in.Record), in.Trust)
 		if err != nil {
 			return nil, err
 		}
 		return body(r), nil
-	case "case.evaluate":
-		var cases map[string]conformance.Case
-		if json.Unmarshal(conformance.Published(), &cases) != nil {
-			return nil, wire.Err("VECTORS")
-		}
-		c, ok := cases[in.Slug]
-		if !ok {
-			return nil, problem{"refused", "UNSUPPORTED", "unknown case"}
-		}
-		comparison, err := conformance.Evaluate(c, in.Facts)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"result": comparison.Result}, nil
 	}
 	return nil, unsupported("unknown operation")
 }

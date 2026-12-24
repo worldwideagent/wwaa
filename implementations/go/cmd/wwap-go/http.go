@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 )
@@ -27,9 +26,9 @@ func read(r io.Reader, n int) ([]byte, error) {
 	return b, nil
 }
 func file(name string, n int) ([]byte, error) {
-	f, e := os.Open(name)
+	f, e := openRegular(name)
 	if e != nil {
-		return nil, wire.Err("OPEN")
+		return nil, e
 	}
 	defer f.Close()
 	return read(f, n)

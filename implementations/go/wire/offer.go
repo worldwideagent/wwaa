@@ -2,7 +2,7 @@ package wire
 
 import (
 	"encoding/json/v2"
-	"net/url"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,30 +83,86 @@ func List(ss []string) bool {
 func (k Key) Valid() bool {
 	return IDs(k.Issuer, k.Capability, k.Audience) && (k.Role == "service" || k.Role == "adapter" || k.Role == "settlement")
 }
-func HTTPS(s string) bool {
-	if !IDs(s) || !strings.HasPrefix(s, "https://") || strings.ContainsAny(s, "@?#\\") {
+func isHexByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+func validPort(p string) bool {
+	if p == "" || len(p) > 5 || p[0] == '0' {
 		return false
 	}
-	rest := s[len("https://"):]
-	slash := strings.IndexByte(rest, '/')
-	authority := rest
-	if slash >= 0 {
-		authority = rest[:slash]
-	}
-	if authority == "" || strings.Contains(authority, "%") {
-		return false
-	}
-	u, e := url.Parse(s)
-	if e != nil || u.Scheme != "https" || u.Opaque != "" || u.Hostname() == "" || u.User != nil || strings.HasSuffix(u.Host, ":") {
-		return false
-	}
-	if p := u.Port(); p != "" {
-		n, e := strconv.ParseUint(p, 10, 16)
-		if e != nil || n == 0 {
+	for _, c := range []byte(p) {
+		if c < '0' || c > '9' {
 			return false
 		}
 	}
-	return u.Path == "" || strings.HasPrefix(u.Path, "/")
+	n, e := strconv.ParseUint(p, 10, 16)
+	return e == nil && n >= 1 && n <= 65535
+}
+
+func HTTPS(s string) bool {
+	if !IDs(s) || !strings.HasPrefix(s, "https://") {
+		return false
+	}
+	rest := s[len("https://"):]
+	authority, path := rest, ""
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		authority, path = rest[:slash], rest[slash:]
+	}
+	if authority == "" {
+		return false
+	}
+	if authority[0] == '[' {
+		close := strings.IndexByte(authority, ']')
+		if close < 0 {
+			return false
+		}
+		ipStr := authority[1:close]
+		if strings.Contains(ipStr, "%") {
+			return false
+		}
+		addr, err := netip.ParseAddr(ipStr)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return false
+		}
+		after := authority[close+1:]
+		if after != "" {
+			if after[0] != ':' || !validPort(after[1:]) {
+				return false
+			}
+		}
+	} else {
+		host, port := authority, ""
+		hasColon := false
+		if colon := strings.IndexByte(authority, ':'); colon >= 0 {
+			host, port = authority[:colon], authority[colon+1:]
+			hasColon = true
+		}
+		if host == "" {
+			return false
+		}
+		for _, c := range []byte(host) {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+				return false
+			}
+		}
+		if hasColon && !validPort(port) {
+			return false
+		}
+	}
+	if path != "" {
+		if strings.ContainsAny(path, "@?#\\") {
+			return false
+		}
+		for i := 0; i < len(path); i++ {
+			if path[i] == '%' {
+				if i+2 >= len(path) || !isHexByte(path[i+1]) || !isHexByte(path[i+2]) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 func (t Tuple) Valid() bool {
 	return IDs(t.RailID, t.Asset, t.ProofPolicy, t.Finality) && t.Exponent <= 18 && (t.Asset != "KNC-GENESIS" || t.Exponent == 6)
@@ -192,9 +248,15 @@ func profileVersion(p string) bool {
 // later profile version so admission can fence an older record.
 func Envelope(b []byte) (Record, error) {
 	var r Record
+	if len(b) > MaxReceivedRecordBytes {
+		return r, Err("RECEIVED_SIZE")
+	}
 	signed, e := Canonical(b)
 	if e != nil {
 		return r, e
+	}
+	if len(signed) == 0 || signed[0] != '{' {
+		return r, Err("JSON")
 	}
 	var m Object
 	if json.Unmarshal(b, &m) != nil || m == nil {
@@ -266,9 +328,15 @@ func Parse(b []byte) (Record, error) {
 
 // ParseBody reads an unsigned offer or withdrawal for local signing and inspection.
 func ParseBody(b []byte) (Record, error) {
+	if len(b) > MaxReceivedRecordBytes {
+		return Record{}, Err("RECEIVED_SIZE")
+	}
 	body, e := Canonical(b)
 	if e != nil {
 		return Record{}, e
+	}
+	if len(body) == 0 || body[0] != '{' {
+		return Record{}, Err("JSON")
 	}
 	var m Object
 	if json.Unmarshal(body, &m) != nil || m == nil {
