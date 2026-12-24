@@ -113,10 +113,10 @@ def test_a_text_that_is_too_long_to_read_is_malformed():
     record = '{"signature":"' + "a" * exam.services.RECORD_LIMIT + '"}'
     for op, given in (("offer.verify", {"record": record, "trust": []}), ("offer.check", {"raw": record}),
                       ("offer.signing_input", {"raw": record})):
-        response = exam.answer({"op": op, "input": given})
+        response = exam.answer({"id": "t", "op": op, "input": given})
         assert response["status"] == "refused" and response["class"] == "MALFORMED"
     # In a directory it is one refused record. It does not end the run.
-    response = exam.answer({"op": "directory.run", "input": {
+    response = exam.answer({"id": "t", "op": "directory.run", "input": {
         "now": NOW, "trust": [], "steps": [{"ingest": record, "source": "mirror"}],
         "query": {"role": "service", "capability": "c", "audience": "demo"}}})
     assert response["value"] == {"candidates": [], "complete": True}
@@ -214,21 +214,21 @@ def test_malformed_queries_and_unknown_input_members_get_answers():
                   {"role": "service", "capability": "c", "audience": "demo", "operations": ["a", "a"]},
                   {"role": "service", "capability": "c", "audience": "demo", "exponent": 19},
                   {"role": "service", "capability": "c"}):
-        response = exam.answer({"op": "directory.run", "input": base | {"query": query}})
+        response = exam.answer({"id": "t", "op": "directory.run", "input": base | {"query": query}})
         assert response["status"] == "refused" and response["class"] == "MALFORMED"
-    unknown = exam.answer({"op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "extra": 1}})
+    unknown = exam.answer({"id": "t", "op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "extra": 1}})
     assert unknown["status"] == "refused" and unknown["class"] == "MALFORMED"
-    both = exam.answer({"op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "raw": "{}"}})
+    both = exam.answer({"id": "t", "op": "case.evaluate", "input": {"slug": "standing", "facts": {}, "raw": "{}"}})
     assert both["status"] == "refused" and both["class"] == "MALFORMED"
-    unsupported = exam.answer({"op": "directory.run", "input": base | {"query": {
+    unsupported = exam.answer({"id": "t", "op": "directory.run", "input": base | {"query": {
         "role": "service", "capability": "c", "audience": "demo", "scope": "private"}}})
     assert unsupported["status"] == "unsupported"
     # The form of the need comes first, and an unknown case name comes before its facts.
-    malformed = exam.answer({"op": "directory.run", "input": base | {"query": {
+    malformed = exam.answer({"id": "t", "op": "directory.run", "input": base | {"query": {
         "role": "service", "capability": "c", "audience": "demo", "scope": "private", "effect": "other"}}})
     assert malformed["status"] == "refused" and malformed["class"] == "MALFORMED"
     for facts in ({"raw": "{} {}"}, {}, {"raw": 7}, {"facts": {}, "raw": "{}"}, {"extra": 1}):
-        nameless = exam.answer({"op": "case.evaluate", "input": {"slug": "no-such-case"} | facts})
+        nameless = exam.answer({"id": "t", "op": "case.evaluate", "input": {"slug": "no-such-case"} | facts})
         assert nameless["status"] == "refused" and nameless["class"] == "UNSUPPORTED"
 
 
@@ -236,7 +236,7 @@ def test_a_list_that_would_be_cut_is_unsupported(monkeypatch):
     held = [offer(issuer=f"demo:s{n}", sponsored=False) for n in range(3)]
     monkeypatch.setattr(exam, "Trust", lambda entries: lambda *_: True)
     steps = [{"ingest": exam.json.dumps(body | {"signature": "ok"}), "source": "a"} for body in held]
-    asked = {"op": "directory.run", "input": {"now": NOW, "trust": [], "steps": steps, "query": {
+    asked = {"id": "t", "op": "directory.run", "input": {"now": NOW, "trust": [], "steps": steps, "query": {
         "role": "service", "capability": "demo.examine", "audience": "demo"}}}
     assert len(exam.answer(asked)["value"]["candidates"]) == 3
     search = exam.services.Directory.search
@@ -250,7 +250,7 @@ def test_malformed_trust_and_steps_are_refused_without_a_traceback():
     query = {"role": "service", "capability": "c", "audience": "demo"}
     for trust, steps in (([{}], []), ([], [{}]), ([], [{"restart": 1}]),
                          ([], [{"now": True}]), ([], [{"trust": [], "extra": True}])):
-        response = exam.answer({"op": "directory.run", "input": {
+        response = exam.answer({"id": "t", "op": "directory.run", "input": {
             "now": NOW, "trust": trust, "steps": steps, "query": query}})
         assert response["status"] == "refused" and response["class"] == "MALFORMED"
 
@@ -274,7 +274,7 @@ def test_process_answers_malformed_lines_and_input_without_ending():
     answers = [exam.json.loads(line) for line in process.stdout.splitlines()]
     assert [a["status"] for a in answers] == ["refused"] * 5
     assert [a["class"] for a in answers] == ["MALFORMED"] * 5
-    assert [a["id"] for a in answers] == ["unknown-member", "bad-query", "negative-fact", "negative-zero", None]
+    assert [a["id"] for a in answers] == ["unknown-member", "bad-query", "negative-fact", "negative-zero", ""]
 
 
 def test_program_faults_are_not_disguised_as_refusals(monkeypatch):
@@ -283,7 +283,7 @@ def test_program_faults_are_not_disguised_as_refusals(monkeypatch):
 
     monkeypatch.setitem(exam.OPERATIONS, "broken", broken)
     with pytest.raises(RuntimeError, match="program fault"):
-        exam.answer({"op": "broken"})
+        exam.answer({"id": "t", "op": "broken", "input": {}})
 
 
 def test_oversized_verification_is_refused_before_json_reading(monkeypatch):
@@ -294,3 +294,40 @@ def test_oversized_verification_is_refused_before_json_reading(monkeypatch):
     with pytest.raises(exam.Refused) as refused:
         exam.offer_verify('{"signature":"' + "a" * exam.services.RECORD_LIMIT + '"}', [])
     assert refused.value.answer["class"] == "MALFORMED"
+
+
+def test_the_state_for_a_successor_carries_what_the_records_do_not_show():
+    trust = [trust_entry("01" * 32, issuer=f"demo:{n}") for n in range(257)]
+    record = lambda n: signed(offer(issuer=f"demo:{n}"), "01" * 32)
+    full = exam.directory_export(2, trust, [{"ingest": record(n), "source": "s"} for n in range(257)])
+    assert len(full["records"]) == 256 and full["refused"] and not full["unreadable"]
+
+    key = {name: offer(issuer="demo:0")[name] for name in ("issuer", "role", "capability", "audience")}
+    need = {k: v for k, v in key.items() if k != "issuer"}
+    empty = {"records": [], "refused": False, "dropped": [], "floors": [], "unreadable": False}
+    state = empty | {"records": [record(1), "{"], "floors": [key | {"sequence": 9}]}
+    steps = [{"handover": state}, {"all_sources": [record(0)]}]
+    assert exam.directory_export(2, trust, steps) == state | {"records": [record(1)], "unreadable": True}
+    for state, complete in ((state, False), (state | {"records": [record(1)]}, False), (empty | {"records": [record(1)]}, True)):
+        answer = exam.directory_run(2, trust, [{"handover": state}], need)
+        assert [c["issuer"] for c in answer["candidates"]] == ["demo:1"] and answer["complete"] is complete
+    assert exam.directory_run(2, trust, [{"handover": steps[0]["handover"] | {"records": []}}], need | {"issuers": ["demo:1"]})["complete"]
+
+    for bad in ([{"now": 2}, {"handover": empty}], [{"handover": empty | {"more": 1}}], [{"handover": {"records": []}}],
+                [{"handover": empty | {"refused": 0}}], [{"handover": empty | {"unreadable": None}}], [{"handover": empty | {"records": [1]}}],
+                [{"handover": empty | {"floors": [key]}}], [{"handover": empty | {"dropped": [key | {"sequence": 0}]}}],
+                [{"handover": empty | {"floors": [key | {"sequence": "1"}]}}], [{"all_sources": "x"}]):
+        with pytest.raises(exam.Refused) as refused:
+            exam.directory_run(2, trust, bad, need)
+        assert refused.value.answer["class"] == "MALFORMED", bad
+
+
+def test_requests_are_checked_after_their_names():
+    status = lambda request: (lambda a: (a["status"], a.get("class")))(exam.answer(request))
+    assert status({"id": 1, "op": "none"}) == ("unsupported", None)
+    assert status({"id": 1, "op": "case.evaluate", "input": {"slug": "none"}}) == ("refused", "UNSUPPORTED")
+    assert status({"id": 1, "op": "directory.export", "input": {"now": 1, "trust": [], "steps": []}}) == ("refused", "MALFORMED")
+    assert status({"id": "1", "op": "capabilities", "input": 123})[0] == "ok"
+    assert status({"op": "capabilities"}) == status({"id": "1", "op": "capabilities", "more": 1}) == ("refused", "MALFORMED")
+    assert status({"id": "1", "op": "directory.export", "input": {}}) == ("refused", "MALFORMED")
+    assert status({"id": "1", "op": "offer.verify", "input": {"record": "{}"}}) == ("refused", "MALFORMED")

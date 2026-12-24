@@ -19,6 +19,7 @@ from wwaa_core.canonical import canonical_bytes
 from wwaa_core.service_evidence import Subject, Use, assess
 
 SEARCH = inspect.signature(services.Directory.search).parameters
+KEY = ("issuer", "role", "capability", "audience")
 RENAMED = {"operations": "required"}
 OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "exponent",
            "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations", "paid")
@@ -180,7 +181,7 @@ def played(now, trust, steps):
     directory = services.Directory(authenticator)
     if type(steps) is not list:
         raise ValueError("steps must be a list")
-    for step in steps:
+    for place, step in enumerate(steps):
         if type(step) is not dict:
             raise ValueError("each step must be an object")
         if set(step) == {"now"}:
@@ -188,7 +189,11 @@ def played(now, trust, steps):
             now = step["now"]
         elif set(step) == {"restart"} and step["restart"] is True:
             directory = services.Directory.restore(directory.snapshot(), authenticator, incomplete=directory.incomplete,
-                                                   dropped=directory.dropped)
+                                                   dropped=directory.dropped, unreadable=directory.unreadable)
+        elif set(step) == {"handover"} and place == 0:
+            directory = successor(step["handover"], authenticator)
+        elif set(step) == {"all_sources"}:
+            reread(directory, step["all_sources"])
         elif set(step) == {"trust"}:
             authenticator.entries = Trust(step["trust"]).entries
         elif set(step) == {"ingest", "source"}:
@@ -199,6 +204,43 @@ def played(now, trust, steps):
         else:
             raise ValueError("unknown or malformed directory step")
     return directory, now
+
+
+def successor(state, authenticator):
+    if type(state) is not dict or set(state) != {"records", "refused", "dropped", "floors", "unreadable"}:
+        raise ValueError("a state has exactly five members")
+    if type(state["records"]) is not list or any(type(r) is not str for r in state["records"]):
+        raise ValueError("records are JSON texts")
+    missing = []
+    for name in ("dropped", "floors"):
+        if type(state[name]) is not list:
+            raise ValueError(f"{name} is a list")
+        for entry in state[name]:
+            if type(entry) is not dict or set(entry) != {*KEY, "sequence"} or entry["role"] not in services.ROLES:
+                raise ValueError(f"an entry of {name} names a key and a sequence")
+            missing.append((name, tuple(entry[part] for part in KEY), entry["sequence"]))
+    held = services.Directory.restore([r.encode() for r in state["records"]], authenticator).snapshot()
+    top = {}
+    for raw in held:
+        body = json.loads(raw)
+        top[tuple(body[part] for part in KEY)] = body["sequence"]
+    # The library has one list. A floor whose record is there is none any more.
+    kept = [(key, sequence) for name, key, sequence in missing
+            if name == "dropped" or type(sequence) is not int or sequence != top.get(key)]
+    return services.Directory.restore([r.encode() for r in state["records"]], authenticator,
+                                      incomplete=state["refused"], dropped=kept, unreadable=state["unreadable"])
+
+
+def reread(directory, records):
+    if type(records) is not list or any(type(r) is not str for r in records):
+        raise ValueError("all_sources is a list of JSON texts")
+    pages = [records[n:n + services.MAX_CATALOG] for n in range(0, max(len(records), 1), services.MAX_CATALOG)]
+    if len(pages) > services.MAX_ORIGINS:
+        raise Unsupported("more records than the library reads at once")
+    manifests = {f"https://source-{n}.example": page for n, page in enumerate(pages)}
+    directory.refresh(tuple(manifests), lambda url: services.canonical_bytes(
+        {"service_catalog": [json.loads(r) for r in manifests[url.removesuffix("/wwap/manifest")]]}),
+        max_contacts=len(manifests), all_sources=True)
 
 
 def keep(directory, raw):
@@ -245,7 +287,12 @@ def directory_export(now, trust, steps):
         directory, _ = played(now, trust, steps)
     except (KeyError, TypeError, ValueError) as e:
         raise Refused("MALFORMED", e) from None
-    return {"records": [raw.decode() for raw in directory.snapshot()]}
+    held = {services._key(body): body["sequence"] for body in map(json.loads, directory.snapshot())}
+    state = {"records": [raw.decode() for raw in directory.snapshot()], "refused": directory.incomplete,
+             "dropped": [], "floors": [], "unreadable": directory.unreadable}
+    for key, sequence in directory.dropped:
+        state["dropped" if held.get(key) == sequence else "floors"].append(dict(zip(KEY, key)) | {"sequence": sequence})
+    return state
 
 
 def validate_row(r):
@@ -403,13 +450,13 @@ def answer(request):
             raise Refused("MALFORMED", "operation name must be text")
         if operation not in OPERATIONS:
             raise Unsupported("unknown operation")
-        inputs = request.get("input")
-        if inputs is None:
-            inputs = {}
+        inputs = {} if operation == "capabilities" else request.get("input")
         if type(inputs) is not dict or any(type(k) is not str for k in inputs):
             raise Refused("MALFORMED", "input must be an object")
         if operation == "case.evaluate":  # Names come before everything else in the request.
             known_case(inputs.get("slug"))
+        if type(request.get("id")) is not str or not request.keys() <= {"id", "op", "input"}:
+            raise Refused("MALFORMED", "a request has the members id, op and input, and its id is text")
         parameters = inspect.signature(OPERATIONS[operation]).parameters
         unknown = sorted(set(inputs) - set(parameters))
         missing = sorted(name for name, parameter in parameters.items()
@@ -439,7 +486,7 @@ def main():
         else:
             response = answer(request)
         identifier = request.get("id") if type(request) is dict else None
-        print(json.dumps({"id": identifier, **response}), flush=True)
+        print(json.dumps({"id": identifier if type(identifier) is str else "", **response}), flush=True)
 
 
 if __name__ == "__main__":

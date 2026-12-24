@@ -315,26 +315,29 @@ def _rank(m):
 class Directory:
     """Local cache of origin statements, including tombstones and contested heads."""
 
-    def __init__(self, verify, eligible=None, *, incomplete=False):
+    def __init__(self, verify, eligible=None, *, incomplete=False, unreadable=False):
         """Pass incomplete=True when a predecessor had to refuse a key. See restore()."""
         _check(eligible is None or callable(eligible), "eligible must be callable")
-        _check(type(incomplete) is bool, "incomplete is a boolean")
+        _check(type(incomplete) is bool and type(unreadable) is bool, "incomplete and unreadable are booleans")
         self._verify = verify
         self._eligible = eligible
         self._heads = {}
         self._sources = {}
         self._overflow = False
         self._inherited = incomplete
+        self._unreadable = unreadable
         self._dropped = {}  # key: the sequence at which a signature or a record is missing
+        self._unseen = set()  # keys whose held record this directory never accepted itself
 
     @classmethod
-    def restore(cls, records, verify, eligible=None, *, incomplete=False, dropped=()):
-        """Continue from snapshot(), incomplete and dropped of a predecessor.
+    def restore(cls, records, verify, eligible=None, *, incomplete=False, dropped=(), unreadable=False):
+        """Continue from snapshot(), incomplete, dropped and unreadable of a predecessor.
 
         Records remain held when their signatures are no longer accepted. Their
         sequences and bodies still govern stale records, repairs and conflicts.
         """
-        directory = cls(verify, eligible, incomplete=incomplete)
+        directory = cls(verify, eligible, incomplete=incomplete, unreadable=unreadable)
+        arrived = []
         for raw in records:
             try:
                 packet = parse_json(_record_bytes(raw))
@@ -344,13 +347,18 @@ class Directory:
                 body = {k: v for k, v in packet.items() if k != "signature"}
                 _recognizable_header(body)
                 _check(type(signature) is str and bool(signature), "missing signature")
-                directory._hold(body, signature, canon)
             except (KeyError, TypeError, ValueError, UnicodeError):
-                directory._inherited = True  # Nobody can say which key this was.
-        for key, (sequence, heads) in directory._heads.items():
-            if not any(directory._accepted(raw) for witnesses in heads.values()
-                       for raw in witnesses.values()):
-                directory._dropped[key] = max(sequence, directory._dropped.get(key, 0))
+                directory._unreadable = True  # Nobody can say which key this was.
+            else:
+                arrived.append((directory._accepted(raw), body, signature, canon))
+        for accepted, body, signature, canon in sorted(arrived, key=lambda r: not r[0]):
+            try:  # Accepted signatures first, so that the order of the records decides nothing.
+                directory._hold(body, signature, canon, accepted)
+            except ValueError:  # No space. What the predecessor held stays the floor of its key.
+                directory._floor(_key(body), body["sequence"])
+        directory._unseen = {key for key, (_, heads) in directory._heads.items()
+                             if not any(directory._accepted(raw) for witnesses in heads.values()
+                                        for raw in witnesses.values())}
         for key, sequence in dropped:
             key = tuple(key)
             _check(len(key) == 4, "a dropped entry names issuer, role, capability and audience")
@@ -358,9 +366,13 @@ class Directory:
                 _name(name)
             _nat(sequence)
             _check(sequence > 0, "a dropped sequence is at least one")
-            if key not in directory._heads or directory._heads[key][0] <= sequence:
-                directory._dropped[key] = max(sequence, directory._dropped.get(key, 0))
+            directory._floor(key, sequence)
         return directory
+
+    def _floor(self, key, sequence):
+        """Something is missing at this sequence. A held higher record has settled it."""
+        if key not in self._heads or self._heads[key][0] <= sequence:
+            self._dropped[key] = max(sequence, self._dropped.get(key, 0))
 
     @property
     def incomplete(self):
@@ -371,6 +383,11 @@ class Directory:
     def dropped(self):
         """Keys with a missing signature or record, each with its sequence. Store it too."""
         return tuple(sorted(self._dropped.items()))
+
+    @property
+    def unreadable(self):
+        """A record of a handover could not be read. Only a new handover settles that. Store it too."""
+        return self._unreadable
 
     def _authenticate(self, packet):
         _check(type(packet) is dict, "expected JSON object")
@@ -385,7 +402,7 @@ class Directory:
             raise Unauthentic("signature or role rejected")
         return body, sig, canon
 
-    def _hold(self, body, sig, canon):
+    def _hold(self, body, sig, canon, accepted=True):
         key, seq = _key(body), body["sequence"]
         prior, heads = self._heads.get(key, (0, {}))
         floor = self._dropped.get(key, 0)
@@ -403,13 +420,13 @@ class Directory:
             if sig not in heads[ref]:
                 if len(heads[ref]) >= MAX_WITNESSES:
                     # A signature that is no longer accepted makes room for one that is.
+                    # Each one that is not kept counts as dropped.
+                    self._dropped[key] = seq
                     old = next((k for k, held in heads[ref].items() if not self._accepted(held)), None)
-                    if old is not None:
+                    if accepted and old is not None:
                         del heads[ref][old]
                 if len(heads[ref]) < MAX_WITNESSES:
                     heads[ref][sig] = canon
-                else:
-                    self._dropped[key] = seq
         elif len(heads) < 2:  # two witnesses suffice to quarantine equivocation
             heads[ref] = {sig: canon}
         else:
@@ -422,6 +439,8 @@ class Directory:
         packet = parse_json(raw)
         body, sig, canon = self._authenticate(packet)
         held = self._hold(body, sig, canon)
+        if held != "STALE":
+            self._unseen.discard(_key(body))
         if held != "HELD":
             return held
         # An authentic higher sequence always suppresses its predecessor first,
@@ -437,8 +456,8 @@ class Directory:
     def snapshot(self):
         """Persist privately with an authenticated, rollback-protected checkpoint.
 
-        Store `incomplete` and `dropped` next to it. The records alone do not show what
-        was refused. restore() reads all three.
+        Store `incomplete`, `dropped` and `unreadable` next to it. The records alone do not
+        show what was refused or lost. restore() reads all four.
         """
         return tuple(raw for key in sorted(self._heads)
                      for _, witnesses in sorted(self._heads[key][1].items())
@@ -448,7 +467,8 @@ class Directory:
         """Fetch an additive manifest section through caller-supplied read-only I/O.
 
         all_sources=True says that these origins are every source there is, also those of
-        a predecessor. When each one was searched, what was missing before is settled.
+        a predecessor. When each one was searched, what was refused or dropped before is
+        settled. A sequence without its record and an unreadable record stay missing.
 
         The caller supplies approved origins and enforces DNS/redirect/egress,
         size, timeout, privacy and total budget rules through the transport.
@@ -460,11 +480,13 @@ class Directory:
         for origin in origins:
             _url(origin, origin=True)
         _check(type(all_sources) is bool and (origins or not all_sources), "name every source")
-        before = self._overflow, self._inherited, dict(self._dropped)
+        before = self._overflow, self._inherited, {}
         if all_sources:
             self._overflow, self._inherited = False, False
             # A sequence without its record stays the floor of its key.
-            self._dropped = {key: seq for key, seq in self._dropped.items() if seq > self._heads.get(key, (0,))[0]}
+            floors = {key: seq for key, seq in self._dropped.items() if seq > self._heads.get(key, (0,))[0]}
+            before[2].update({key: seq for key, seq in self._dropped.items() if key not in floors})
+            self._dropped = floors
         outcomes = []
         errors = []
         for origin in dict.fromkeys(origins):
@@ -496,15 +518,15 @@ class Directory:
                 try:
                     outcomes.append(self.ingest(canonical_bytes(record)))
                 except (KeyError, TypeError, ValueError, UnicodeError) as exc:
-                    errors.append(RefreshError(origin, idx, str(exc)))
-                    origin_ok = False
+                    errors.append(RefreshError(origin, idx, str(exc)))  # Refused, and read all the same.
             self._sources[origin] = "searched" if origin_ok else "incomplete"
-        if all_sources and any(self._sources[origin] != "searched" for origin in origins):
+        if all_sources and all(self._sources[origin] == "searched" for origin in origins):
+            self._unseen.clear()
+        elif all_sources:
             self._overflow |= before[0]
             self._inherited |= before[1]
             for key, sequence in before[2].items():
-                if key not in self._heads or self._heads[key][0] <= sequence:
-                    self._dropped[key] = max(sequence, self._dropped.get(key, 0))
+                self._floor(key, sequence)
         return Refresh(outcomes, errors, self._sources)
 
     def _accepted(self, raw):
@@ -524,7 +546,7 @@ class Directory:
         raw = next((raw for raw in witnesses.values() if self._accepted(raw)), None)
         if raw is None:
             # A signature that did not fit could still be accepted.
-            return "DROPPED" if key in self._dropped else "UNAUTHENTIC", None, None
+            return "DROPPED" if key in self._dropped or key in self._unseen else "UNAUTHENTIC", None, None
         body = {k: v for k, v in parse_json(raw).items() if k != "signature"}
         try:
             _check(len(raw) <= LIMIT, "advertisement too large")
@@ -593,7 +615,7 @@ class Directory:
             reasons.add("failed_source")
         if self._overflow:
             reasons.add("catalog_full")
-        if self._inherited:
+        if self._inherited or self._unreadable:
             reasons.add("handover")
         expired_match = False
         broken_settlers = {}

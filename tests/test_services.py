@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from wwaa_core import crypto
+from wwaa_core import crypto, services
 from wwaa_core.canonical import b64, unb64, canonical_bytes, strict_loads
 from wwaa_core.service_evidence import Use
 from wwaa_core.service_starter import demo_callbacks, template
@@ -259,8 +259,8 @@ def test_refresh_per_entry_isolation_and_incomplete_search():
         # Both orders apply the valid withdrawal of B and suppress A1.
         page = d.search(CAP, trials=True, **ARGS)
         assert not page.matches and not page.complete
-        assert "failed_source" in page.reasons
-        # A subsequent clean refresh of that origin clears failed_source.
+        # The record of a later version concerns its own key. Its source was read.
+        assert page.reasons == ("unsupported_head",)
         clean = canonical_bytes({"service_catalog": [strict_loads(issue(a1 | {"sequence": 3}))]})
         ok_report = d.refresh(["https://a.example"], lambda _: clean)
         assert ok_report.complete and not ok_report.errors
@@ -514,14 +514,96 @@ def test_a_dropped_signature_concerns_its_own_key_only():
     for wrong in ((("a", "service", "c"), 1), (("a", "service", "c", "d"), -1), (("a", "service", "c", 4), 1)):
         with pytest.raises(ValueError):
             Directory.restore((), verify, dropped=(wrong,))
-    assert Directory.restore((b"broken",), verify).incomplete
+    lost = Directory.restore((b"broken",), verify)
+    assert lost.unreadable and not lost.incomplete and not lost.search(CAP, trials=True, **ARGS).complete
+
+
+def test_each_gap_after_a_handover_has_its_own_end():
+    body = offers()[0] | {"rails": []}
+    accepted = set()
+    verify = lambda issuer, message, signature: signature in accepted
+    sealed = lambda n, seq=1: publish(body | {"sequence": seq}, lambda _: str(n))
+    key = tuple(body[k] for k in ("issuer", "role", "capability", "audience"))
+
+    def ask(d):
+        page = d.search(CAP, trials=True, **ARGS)
+        return len(page.matches), page.complete
+
+    def reread(d, *records, broken=False):
+        manifest = json.dumps({"service_catalog": [json.loads(r) for r in records]}).encode()
+        d.refresh(["https://a.example"], lambda _: b"{" if broken else manifest, all_sources=True)
+        d.refresh(["https://a.example"], lambda _: b'{"service_catalog": []}')  # The source itself is well again.
+
+    # The order of nine signatures decides nothing, and what is not kept counts as dropped.
+    for records in ([sealed(n) for n in range(9)], [sealed(n) for n in range(8, -1, -1)]):
+        accepted = {"0"}
+        d = Directory.restore(records, verify)
+        assert ask(d) == (1, True) and d.dropped == ((key, 1),)
+        accepted = set()
+        assert ask(d) == (0, False)
+
+    # A signature that loses its place while the process runs counts too.
+    accepted = set(map(str, range(9)))
+    d = Directory(verify)
+    for n in range(8):
+        d.ingest(sealed(n))
+    accepted.remove("3")
+    d.ingest(sealed(8))
+    assert ask(d) == (1, True)
+    for accepted in (set(), {"3"}):
+        assert ask(d) == (0, False)
+    reread(d, broken=True)
+    assert ask(d) == (0, False)
+    reread(d)
+    assert ask(d) == (0, True)
+
+    # A gap that arises during the reading stays.
+    accepted = set(map(str, range(9)))
+    d = Directory(verify)
+    for n in range(8):
+        d.ingest(sealed(n))
+    reread(d, sealed(8))
+    accepted = set()
+    assert ask(d) == (0, False)
+
+    # A record that the successor never accepted itself. It ends when a signature arrives.
+    d = Directory.restore((sealed(0),), verify)
+    assert ask(d) == (0, False) and not d.dropped
+    accepted = {"0"}
+    assert ask(d) == (1, True)
+    accepted = set()
+    assert ask(d) == (0, False)  # Nothing arrived.
+    accepted = {"1"}
+    d.ingest(sealed(1))
+    accepted = set()
+    assert ask(d) == (0, True)
+    assert ask(Directory.restore(d.snapshot(), verify, dropped=d.dropped)) == (0, False)
+
+    # Reading the sources ends neither a floor nor a record that nobody could read.
+    accepted = {"0"}
+    for state in ({"dropped": ((key, 5),)}, {"unreadable": True}):
+        d = Directory.restore((sealed(0),), verify, **state)
+        reread(d, sealed(0))
+        assert not ask(d)[1]
+        d = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped, unreadable=d.unreadable)
+        assert not ask(d)[1]
+        d.ingest(sealed(0, 5))
+        assert ask(d) == (1, "dropped" in state)
+
+
+def test_a_key_without_space_becomes_a_floor_of_the_successor(monkeypatch):
+    s, t = offers()
+    records = [publish(body | {"rails": []} if body is s else body, lambda _: "ok") for body in (s, t)]
+    monkeypatch.setattr(services, "MAX_KEYS", 1)
+    d = Directory.restore(records, lambda *_: True)
+    assert d.incomplete and len(d.snapshot()) == 1 and [seq for _, seq in d.dropped] == [t["sequence"]]
 
 
 def test_reading_every_source_again_settles_what_was_missing():
     body = offers()[0] | {"rails": []}
     record = json.loads(publish(body, lambda _: "ok"))
     key = tuple(body[k] for k in ("issuer", "role", "capability", "audience"))
-    fetch = lambda url: json.dumps({"service_catalog": [record] if "good" in url else [{}]}).encode()
+    fetch = lambda url: json.dumps({"service_catalog": [record]}).encode() if "good" in url else b"{"
 
     def successor():
         return Directory.restore((), lambda *_: True, incomplete=True, dropped=((key, record["sequence"]),))
@@ -534,7 +616,7 @@ def test_reading_every_source_again_settles_what_was_missing():
     assert not d.incomplete and not d.dropped and d.search(CAP, trials=True, **ARGS).complete
     d = successor()
     d.refresh(["https://good.example", "https://bad.example"], fetch, all_sources=True)
-    assert d.incomplete and d.dropped
+    assert d.incomplete and not d.dropped  # The record of the floor did arrive.
     with pytest.raises(ValueError):
         d.refresh([], fetch, all_sources=True)
 
@@ -898,7 +980,7 @@ def test_received_record_limit_is_separate_and_changes_nothing(monkeypatch):
     monkeypatch.setattr(services, "parse_json", must_not_read)
     with pytest.raises(ValueError, match="record text too long"):
         d.ingest(too_long)
-    assert Directory.restore([too_long], lambda *_: True).incomplete
+    assert Directory.restore([too_long], lambda *_: True).unreadable
     assert d.snapshot() == before
     assert services.RECORD_LIMIT == services.MANIFEST_LIMIT
     assert services.RECORD_LIMIT != services.LIMIT
