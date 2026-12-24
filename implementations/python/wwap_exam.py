@@ -203,7 +203,10 @@ def linked(rows):
 
 def evidence_assess(observer, scope, now, rows):
     try:
-        tracks = assess(linked(rows), observer=observer, scope=scope, now=now)
+        # A row from a later time is not used. Its name must not catch a correction that means another row.
+        later = [r for r in rows if r["observed"] > now]
+        linked_rows = linked([r for r in rows if not r["observed"] > now]) + linked(later)
+        tracks = assess(linked_rows, observer=observer, scope=scope, now=now)
     except (KeyError, TypeError, ValueError) as e:
         raise Refused("MALFORMED", e) from None
     return [{"subject": {"issuer": s.issuer, "role": s.role, "capability": s.capability, "release": s.release,
