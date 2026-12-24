@@ -9,6 +9,7 @@ import json
 import platform
 import re
 import sys
+from collections import defaultdict
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -188,9 +189,17 @@ def linked(rows):
         if not named(r["revision"]) or r["corrects"] is not None and not named(r["corrects"]):
             raise ValueError("a revision needs a name")
 
+    # Exact copies are one row. Two different rows with one name leave open which one a correction means.
+    carriers = defaultdict(set)
+    for r in rows:
+        carriers[key(r, r["revision"])].add(json.dumps(r, sort_keys=True))
+
+    def clear(name):
+        return name in made and len(carriers[name]) == 1
+
     while waiting:
-        ready = [r for r in waiting if r["corrects"] is None or key(r, r["corrects"]) in made]
-        if not ready:  # What remains corrects a revision that nobody supplied, or itself.
+        ready = [r for r in waiting if r["corrects"] is None or clear(key(r, r["corrects"]))]
+        if not ready:  # What remains corrects a revision that nobody supplied, an unclear one, or itself.
             return numbered + [use(r, 2, "unknown-revision") for r in waiting]
         for r in ready:
             before = made.get(key(r, r["corrects"])) if r["corrects"] is not None else None

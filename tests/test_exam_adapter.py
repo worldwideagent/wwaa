@@ -38,6 +38,14 @@ def test_two_current_first_rows_with_one_name_stay_a_contradiction():
     assert assessed(*rows) == {"useful": 0, "unknown": 1, "funders": 0, "net": "0"}
 
 
+def test_a_name_belongs_to_one_row_of_a_history():
+    broken = {"useful": 0, "unknown": 1, "funders": 0, "net": "0"}
+    second = row(revision="r2", corrects="r1", net="20")
+    assert assessed(row(), row(corrects="r1", net="20")) == broken
+    assert assessed(row(), second, row(corrects="r2", net="10")) == broken
+    assert assessed(row(), second, dict(reversed(second.items()))) == {"useful": 1, "unknown": 0, "funders": 1, "net": "20"}
+
+
 @pytest.mark.parametrize("net", ["030", "+30", " 30", "3e1", "", 30, None, True])
 def test_an_amount_is_exact_decimal_text(net):
     with pytest.raises(exam.Refused):
