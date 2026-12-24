@@ -72,12 +72,19 @@ if __name__ == "__main__":
     print(json.dumps(result, indent=2))
 '''
 
+_PAID_NOTE = (
+    "\n# Synthetic paid example only: the settlement function declared in\n"
+    "# settlement.json is not implemented in this kit.\n"
+)
+
 _GUIDE = """# Offline service integration
 
 From a trusted working directory with the SDK installed, run
 `python -m wwaa_core.service_starter check <DIR>`. Supply `--now SECONDS`
 for a synthetic Unix time. Exit 0 means the local offers matched in trial mode.
-The checker reads JSON only. After reviewing the source, run
+The checker treats every top-level `.json` file as an offer and does not
+execute files from that directory. Put non-offer terms and observations in a
+subdirectory such as `examination/`. After reviewing the source, run
 `python <DIR>/integration.py` to exercise the editable callbacks.
 
 ## Checklist for the developer or coding agent
@@ -107,10 +114,20 @@ The checker reads JSON only. After reviewing the source, run
    before claiming funded utility. Never publish private evidence by default.
 
 The offline check neither qualifies a provider nor certifies compliance. It
-does not publish, contact endpoints, call the service, settle, authorize,
-establish ownership or award reputation. Respect existing disclosure rules
-and mandates for any subsequent use.
+does not verify release or terms immutability, compare the offer with the
+implementation, publish, contact endpoints, call the service, settle,
+authorize, establish ownership or award reputation. An execute offer therefore
+needs a separate implementation test. Respect existing disclosure rules and
+mandates for any subsequent use.
 """
+
+_PAID_GUIDE_NOTE = (
+    "\n## Synthetic paid example\n\n"
+    "`settlement.json` is a synthetic placeholder only. The settlement function "
+    "(`settle`, `reserve`, `status`, `reconcile`, `refund`) is not implemented "
+    "in this kit. Replace it with a separately authorized settlement operator's "
+    "verified offer before any paid test.\n"
+)
 
 
 def demo_callbacks():
@@ -128,19 +145,35 @@ def demo_callbacks():
     return sign, verify
 
 
-def template(role, capability):
-    """Build a new, illustrative offer with the default test settlement rail."""
-    rail = dict(
-        rail_id="clearing", asset_id="KNC-GENESIS", exponent=6, proof_policy="book-v1",
-        finality="booked", operations=["reserve", "status", "reconcile", "refund"],
-        allowed_issuers=[] if role == "settlement" else ["demo:settlement"],
-    )
+def template(role, capability, *, paid=False):
+    """Build an illustrative offer. Free (`rails: []`) by default except settlement."""
+    if role == "settlement":
+        rails = [dict(
+            rail_id="clearing", asset_id="KNC-GENESIS", exponent=6, proof_policy="book-v1",
+            finality="booked", operations=["reserve", "status", "reconcile", "refund"],
+            allowed_issuers=[],
+        )]
+        return dict(
+            profile=PROFILE, issuer="demo:settlement", role="settlement",
+            capability=capability, release="settlement-not-implemented-v1", sequence=1,
+            expires=2000000000, audience="demo", transport="HTTPS",
+            endpoint="https://settlement.example/api",
+            terms="settlement-not-implemented-v1", effect="settle",
+            proof="proof-v1", sponsored=False, rails=rails,
+        )
+    rails = []
+    if paid:
+        rails = [dict(
+            rail_id="clearing", asset_id="KNC-GENESIS", exponent=6, proof_policy="book-v1",
+            finality="booked", operations=["reserve", "status", "reconcile", "refund"],
+            allowed_issuers=["demo:settlement"],
+        )]
     return dict(
         profile=PROFILE, issuer=f"demo:{role}", role=role,
         capability=capability, release="v1", sequence=1, expires=2000000000,
         audience="demo", transport="HTTPS", endpoint=f"https://{role}.example/api",
-        terms="terms-v1", effect="settle" if role == "settlement" else "observe",
-        proof="proof-v1", sponsored=False, rails=[rail],
+        terms="settlement-not-implemented-v1" if paid else "terms-v1", effect="observe",
+        proof="proof-v1", sponsored=False, rails=rails,
     )
 
 
@@ -156,8 +189,12 @@ def _offer(body):
     return ad
 
 
-def initialize(folder, adverts=None):
-    """Create a new folder with a manifest per supplied role and editable callbacks."""
+def initialize(folder, adverts=None, *, paid_example=False, integration=None):
+    """Create a new folder with a free observing service by default.
+
+    Pass paid_example=True for the synthetic three-role paid example whose
+    settlement function is not implemented.
+    """
     _reject_links(folder)
     capabilities = {
         "service": "temporal-standing.examine",
@@ -165,10 +202,19 @@ def initialize(folder, adverts=None):
         "settlement": "payment.settle",
     }
     if adverts is None:
-        adverts = {role: template(role, cap) for role, cap in capabilities.items()}
+        if paid_example:
+            adverts = {role: template(role, cap, paid=True)
+                       for role, cap in capabilities.items()}
+        else:
+            adverts = {"service": template("service", capabilities["service"], paid=False)}
     if not adverts or not set(adverts).issubset(capabilities):
         raise ValueError("expected service, adapter or settlement templates")
-    files = {"README.md": _GUIDE, "integration.py": _EXAMPLE}
+    has_settlement = paid_example or "settlement" in adverts
+    guide = _GUIDE + (_PAID_GUIDE_NOTE if has_settlement else "")
+    script = integration if integration is not None else (
+        _EXAMPLE.replace("\npin,", _PAID_NOTE + "\npin,", 1) if has_settlement else _EXAMPLE
+    )
+    files = {"README.md": guide, "integration.py": script}
     for role, ad in adverts.items():
         if _offer(ad)["role"] != role:
             raise ValueError("template role mismatch")
@@ -236,27 +282,54 @@ def inspect_folder(folder, now, sign, verify):
                    and m.provider.release == ad["release"]]
         if not matches:
             raise ValueError(f"{name}: no compatible active offer or settlement")
-        results.append(dict(file=name, role=ad["role"], capability=ad["capability"],
-                            issuer=ad["issuer"], state=matches[0].state,
-                            sponsored=ad["sponsored"],
-                            settlers=sorted({m.settler.issuer for m in matches if m.settler})))
-    return dict(profile=PROFILE, offline_ready=True, active=len(results),
-                now=now, offers=results, mode="local_trial_only")
+        routes = [
+            dict(
+                settler=m.settler.issuer if m.settler else None,
+                rail=list(m.rail) if m.rail else None,
+                sponsored=m.sponsored,
+            )
+            for m in matches
+        ]
+        results.append(dict(
+            file=name,
+            role=ad["role"],
+            capability=ad["capability"],
+            issuer=ad["issuer"],
+            state=matches[0].state,
+            offer_sponsored=ad["sponsored"],
+            sponsored=any(m.sponsored for m in matches),
+            settlers=sorted({m.settler.issuer for m in matches if m.settler}),
+            routes=routes,
+        ))
+    return dict(
+        profile=PROFILE,
+        offline_ready=True,
+        active=len(results),
+        now=now,
+        offers=results,
+        mode="local_trial_only",
+        implementation_verified=False,
+        terms_resolved=False,
+        independently_verified=False,
+    )
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("init", "check"):
-        command = commands.add_parser(action)
-        command.add_argument("directory", type=Path)
-        if action == "check":
-            command.add_argument("--now", type=int, help="Unix seconds for this check")
+    init = commands.add_parser("init")
+    init.add_argument("directory", type=Path)
+    init.add_argument("--paid-example", action="store_true",
+                      help="include synthetic adapter and unimplemented settlement offers")
+    check = commands.add_parser("check")
+    check.add_argument("directory", type=Path)
+    check.add_argument("--now", type=int, help="Unix seconds for this check")
     args = parser.parse_args(argv)
     try:
         if args.action == "init":
-            initialize(args.directory)
-            print(json.dumps(dict(created=str(args.directory), profile=PROFILE)))
+            initialize(args.directory, paid_example=args.paid_example)
+            print(json.dumps(dict(created=str(args.directory), profile=PROFILE,
+                                  paid_example=args.paid_example)))
         else:
             now = args.now if args.now is not None else int(time.time())
             print(json.dumps(inspect_folder(args.directory, now, *demo_callbacks())))

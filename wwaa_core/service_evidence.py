@@ -109,7 +109,14 @@ class Use:
 
     def correct(self, **changes) -> Use:
         """Link a complete successor to this private observation."""
-        return replace(self, revision=self.revision + 1, prior=self.fingerprint(), **changes)
+        successor = replace(self, revision=self.revision + 1, prior=self.fingerprint(), **changes)
+        if _identity(successor) != _identity(self):
+            raise ValueError("reverse original use before reassignment")
+        return successor
+
+
+def _identity(row: Use) -> tuple:
+    return (row.observer, row.scope, row.series, row.authority, row.root, row.unit, row.subject)
 
 
 @dataclass(frozen=True)
@@ -160,7 +167,8 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
     _name(scope)
     _uint(now)
     units = defaultdict(lambda: defaultdict(set))
-    graph = defaultdict(set)
+    admitted = []
+    by_fp = {}
     for row in rows:
         if type(row) is not Use:
             raise ValueError("expected a verified Use")
@@ -168,29 +176,68 @@ def assess(rows: Iterable[Use], *, observer: str, scope: str, now: int) -> dict[
             continue
         key = (row.series, row.authority, row.root, row.unit)
         units[key][row.subject.role].add(row)
-        if row.group and row.net_micro and row.series == "KNC-GENESIS":
-            graph[row.group].add(row.subject.issuer)
+        admitted.append(row)
+        by_fp[row.fingerprint()] = (key, row.subject.role, row)
+    held = set()
+    held_links = defaultdict(set)
+    for row in admitted:
+        if row.prior is not None and row.prior in by_fp:
+            t_key, t_role, target = by_fp[row.prior]
+            if _identity(row) != _identity(target):
+                h1 = ((row.series, row.authority, row.root, row.unit), row.subject.role)
+                h2 = (t_key, t_role)
+                held.add(h1)
+                held.add(h2)
+                held_links[h1].add(h2)
+                held_links[h2].add(h1)
+    resolved = {}
+    graph = defaultdict(set)
+    for key, roles in units.items():
+        for role, history in roles.items():
+            hk = (key, role)
+            head = None if hk in held else _latest(history)
+            if hk in held:
+                linked = {hk} | held_links[hk]
+                is_expired = all(
+                    r.expires <= now for u_key, u_role in linked for r in units[u_key][u_role]
+                )
+            elif head is not None:
+                is_expired = head.expires <= now
+            else:
+                is_expired = all(r.expires <= now for r in history)
+            resolved[hk] = (head, is_expired)
+            if head is not None:
+                if not is_expired and head.group and head.net_micro and head.series == "KNC-GENESIS":
+                    graph[head.group].add(head.subject.issuer)
+            elif not is_expired:
+                for r in history:
+                    if r.group and r.net_micro and r.series == "KNC-GENESIS":
+                        graph[r.group].add(r.subject.issuer)
     components = _components(graph)
     counts = defaultdict(lambda: defaultdict(int))
     backers = defaultdict(set)
-    for roles in units.values():
-        latest = [_latest(history) for history in roles.values()]
+    for key, roles in units.items():
+        reconciled = {role: resolved[(key, role)] for role in roles}
         parties = {r.subject for history in roles.values() for r in history}
         # One fee across this sale, even when several components deserve credit.
         claims = sum(any(r.net_micro for r in history) for history in roles.values())
+        unresolved = any(head is None and not is_exp for head, is_exp in reconciled.values())
         related = {p.issuer for p in parties} | _EXCLUDED
         accounted = set()
-        for row in latest:
-            if row is not None and row.expires <= now:
-                counts[row.subject]["expired"] += 1
-                accounted.add(row.subject)  # Partition history, never add to useful or adverse.
+        for role, history in roles.items():
+            row, is_expired = reconciled[role]
+            if is_expired:
+                targets = (row.subject,) if row is not None else {r.subject for r in history}
+                for subject in targets:
+                    counts[subject]["expired"] += 1
+                    accounted.add(subject)
                 continue
-            if (row is None or row.disputed or not row.independent
-                    or not row.mature <= now < row.expires or row.outcome == "unknown"):
+            if row is None or row.disputed or not row.independent or row.outcome == "unknown":
                 continue
             accounted.add(row.subject)
             counts[row.subject][row.outcome] += 1
-            if (row.outcome == "useful" and claims == 1 and None not in latest
+            if (row.outcome == "useful" and claims == 1 and not unresolved
+                    and row.mature <= now
                     and row.series == "KNC-GENESIS" and row.funding == "independent_knc"
                     and row.kind == "service_fee" and row.final and not row.payment_disputed
                     and row.net_micro

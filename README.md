@@ -8,7 +8,7 @@ Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tr
 
 ## Build a service integration (CORE-104 review)
 
-[Start here](SERVICES.md) to generate an editable service, adapter and settlement offer with a private evidence checklist. Run `python -m wwaa_core.verticals list` or `python -m wwaa_core.verticals demo` from an installed checkout. These offline examples use simulated records. They introduce no live registry, payment driver, new frame or vendor requirement.
+[Start here](SERVICES.md) to generate a free observing service offer, or an optional synthetic paid example with an adapter and unimplemented settlement offer, and a private evidence checklist. Run `python -m wwaa_core.verticals list` or `python -m wwaa_core.verticals demo` from an installed checkout. These offline examples use simulated records. They introduce no live registry, payment driver, new frame or vendor requirement.
 
 ## Read-only economics in SDK 5.6.2
 

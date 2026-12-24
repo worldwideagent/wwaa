@@ -165,8 +165,11 @@ PROFILES = MappingProxyType({
 def evaluate(slug, facts):
     """Compare a single fixture. Null or absent means unknown, never zero."""
     required = PROFILES[slug].required
-    if type(facts) is not dict or facts.keys() - {item.field for item in required}:
+    if type(facts) is not dict:
         raise ValueError("expected a dictionary of declared observations")
+    extra = sorted(facts.keys() - {item.field for item in required})
+    if extra:
+        raise ValueError("unexpected observation fields: " + ", ".join(extra))
     missing, contradicted = [], []
     for item in required:
         actual = facts.get(item.field)
@@ -205,20 +208,71 @@ def checklist(slug):
     )
 
 
+def _vertical_integration(slug):
+    fields = tuple(item.field for item in PROFILES[slug].required)
+    return (
+        '"""Offline vertical exercise. Review every edit before running this file.\n\n'
+        'Synthetic paid example: the settlement function declared in settlement.json\n'
+        'is not implemented in this kit.\n'
+        '"""\n'
+        'import json\n'
+        'from pathlib import Path\n'
+        'import time\n\n'
+        'from wwaa_core.service_starter import demo_callbacks, inspect_folder\n'
+        'from wwaa_core.verticals import evaluate\n\n\n'
+        '# Local fixtures only. Replace both callbacks for an isolated integration test.\n'
+        '# Never attach a live key to an arbitrary folder of advertisements.\n'
+        'pin, recognize = demo_callbacks()\n\n\n'
+        'def sign(issuer, statement):\n'
+        '    return pin(issuer, statement)\n\n\n'
+        'def verify(issuer, statement, signature):\n'
+        '    return recognize(issuer, statement, signature)\n\n\n'
+        f'NATIVE_FIELDS = {fields!r}\n\n\n'
+        'def map_native(row):\n'
+        '    """Map native fields to this vertical. Missing observations remain null."""\n'
+        '    if type(row) is not dict:\n'
+        '        raise ValueError("native record must be one JSON object")\n'
+        '    unknown = set(row) - set(NATIVE_FIELDS)\n'
+        '    if unknown:\n'
+        '        raise ValueError("unknown native fields: " + ", ".join(sorted(unknown)))\n'
+        '    return {field: row.get(field) for field in NATIVE_FIELDS}\n\n\n'
+        'if __name__ == "__main__":\n'
+        '    folder = Path(__file__).resolve().parent\n'
+        '    result = inspect_folder(folder, int(time.time()), sign, verify)\n'
+        '    result["native_controls"] = {\n'
+        f'        case: evaluate({slug!r}, map_native(json.loads(\n'
+        '            (folder / "native" / (case + ".json")).read_bytes()\n'
+        '        )))\n'
+        '        for case in ("correct", "contradicting", "incomplete")\n'
+        '    }\n'
+        '    print(json.dumps(result, indent=2))\n'
+    )
+
+
 def initialize(slug, folder):
-    """Create a fresh starter and a checklist outside the offer scanner's scope."""
+    """Create a paid-example starter, checklist and native control fixtures."""
     profile = PROFILES[slug]
     adverts = {
-        "service": starter.template("service", profile.capability),
-        "adapter": starter.template("adapter", f"{slug}.translate"),
+        "service": starter.template("service", profile.capability, paid=True),
+        "adapter": starter.template("adapter", f"{slug}.translate", paid=True),
         "settlement": starter.template("settlement", "payment.settle"),
     }
-    starter.initialize(folder, adverts=adverts)
+    starter.initialize(folder, adverts=adverts, paid_example=True,
+                       integration=_vertical_integration(slug))
+    data = checklist(slug)
     subdir = folder / "examination"
     subdir.mkdir(mode=0o700)
     with (subdir / "checklist.json").open("x", encoding="utf-8") as handle:
-        json.dump(checklist(slug), handle, indent=2)
+        json.dump(data, handle, indent=2)
         handle.write("\n")
+    native_dir = folder / "native"
+    native_dir.mkdir(mode=0o700)
+    mapping = (("correct", "MATCH"), ("contradicting", "CONTRADICTION"),
+               ("incomplete", "INCONCLUSIVE"))
+    for name, verdict in mapping:
+        with (native_dir / f"{name}.json").open("x", encoding="utf-8") as handle:
+            json.dump(data["examples"][verdict], handle, indent=2)
+            handle.write("\n")
 
 
 def demo():

@@ -21,7 +21,7 @@ def _cli(capsys, *args, expected=0):
 @pytest.fixture
 def kit(tmp_path, capsys):
     folder = tmp_path / "my-kit"
-    assert _cli(capsys, "init", folder)["created"] == str(folder)
+    assert _cli(capsys, "init", folder, "--paid-example")["created"] == str(folder)
     return folder
 
 
@@ -172,3 +172,46 @@ def test_generated_native_mapping(kit):
     assert not observed["independently_verified"]
     with pytest.raises(ValueError):
         adapt(dict(row, decision="unexpected"))
+
+
+def test_default_kit_is_free_and_paid_example_is_opt_in(tmp_path, capsys):
+    free_dir = tmp_path / "free-kit"
+    assert _cli(capsys, "init", free_dir)["created"] == str(free_dir)
+    assert (free_dir / "service.json").exists()
+    assert not (free_dir / "adapter.json").exists()
+    assert not (free_dir / "settlement.json").exists()
+    assert _read(free_dir / "service.json")["rails"] == []
+    checked = _cli(capsys, "check", free_dir)
+    assert checked["active"] == 1
+    assert checked["implementation_verified"] is False
+    assert checked["terms_resolved"] is False
+    assert checked["independently_verified"] is False
+    py_free = tmp_path / "py-free-kit"
+    starter.initialize(py_free)
+    assert (py_free / "service.json").exists() and not (py_free / "settlement.json").exists()
+    assert _read(py_free / "service.json")["rails"] == []
+
+    paid_dir = tmp_path / "paid-kit"
+    assert _cli(capsys, "init", paid_dir, "--paid-example")["created"] == str(paid_dir)
+    assert (paid_dir / "service.json").exists()
+    assert (paid_dir / "adapter.json").exists()
+    assert (paid_dir / "settlement.json").exists()
+    for name in ("service.json", "adapter.json", "settlement.json", "README.md", "integration.py"):
+        text = (paid_dir / name).read_text(encoding="utf-8").lower()
+        assert "not implemented" in text or "not-implemented" in text
+
+
+def test_starter_reports_offer_and_route_sponsorship(tmp_path, capsys):
+    paid_dir = tmp_path / "sponsored-kit"
+    starter.initialize(paid_dir, paid_example=True)
+    settlement = _read(paid_dir / "settlement.json")
+    settlement["sponsored"] = True
+    _write(paid_dir / "settlement.json", settlement)
+    checked = _cli(capsys, "check", paid_dir, "--now", 1900000000)
+    by_role = {row["role"]: row for row in checked["offers"]}
+    assert by_role["settlement"]["offer_sponsored"] is True
+    assert by_role["service"]["offer_sponsored"] is False
+    assert by_role["service"]["routes"][0]["sponsored"] is True
+    assert by_role["adapter"]["offer_sponsored"] is False
+    assert by_role["adapter"]["routes"][0]["sponsored"] is True
+

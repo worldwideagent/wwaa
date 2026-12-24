@@ -65,7 +65,7 @@ The 40 chapters include 14 with a mapped **local** component, 5 with a **client*
 
 ## Optional CORE-104 review
 
-Chapters 7, 11, 17, 20, 35 and 40 also have a [local service discovery exercise](SERVICES.md). The [directory](wwaa_core/services.py) joins verified offers, and the [evidence projection](wwaa_core/service_evidence.py) separates independent work from funded use. [Synthetic profiles](wwaa_core/verticals.py) compare caller-supplied observations. No live discovery transit, source independence check, business execution or settlement is provided by those modules. Existing client and release support levels remain unchanged.
+Chapters 7, 11, 17, 20, 35 and 40 also have a [local service discovery exercise](SERVICES.md). The [directory](wwaa_core/services.py) joins verified offers with separate authentication and local-policy callbacks and explicit incompleteness reporting, and the [evidence projection](wwaa_core/service_evidence.py) separates independent work from funded use. [Synthetic profiles](wwaa_core/verticals.py) compare caller-supplied observations. No live discovery transit, source independence check, business execution or settlement is provided by those modules. Existing client and release support levels remain unchanged.
 
 ## Before enabling a composition
 

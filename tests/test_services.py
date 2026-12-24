@@ -1,5 +1,6 @@
 """Local discovery controls. No network, private identities, or paid trials."""
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -19,7 +20,7 @@ def directory():
 
 
 def offers():
-    return template("service", CAP), template("settlement", "payment.settle")
+    return template("service", CAP, paid=True), template("settlement", "payment.settle")
 
 
 def test_origins_are_contacted_only_by_policy_before_any_business_calls():
@@ -106,7 +107,7 @@ def test_real_issuer_verification_and_rotation():
     d = Directory(verify)
     s = offers()[0] | {"rails": []}
     raw = publish(s, lambda msg: b64(crypto.sign("128f", sk, msg)))
-    for bad in (raw + b" ", raw.replace(b"demo:service", b"other"),
+    for bad in (raw + b" {}", raw.replace(b"demo:service", b"other"),
                 raw.replace(b"proof-v1", b"proof-v2"), b'{"issuer":"a","issuer":"b"}'):
         with pytest.raises(ValueError):
             d.ingest(bad)
@@ -126,8 +127,11 @@ def test_withdrawal_replay_conflicts_and_restart():
     signer = lambda m: sign(s["issuer"], m)
     old = publish(s, signer)
     d.ingest(old)
-    d.ingest(publish(s, signer))
+    d.ingest(old)
     assert len(d.snapshot()) == 1
+    d.ingest(publish(s, signer))
+    assert len(d.snapshot()) == 2
+    assert len(d.find(CAP, trials=True, **ARGS)) == 1
     ref = d.find(CAP, trials=True, **ARGS)[0].offer_id
     assert d.ingest(publish(s | {"terms": "other"}, signer)) == "CONFLICT"
     assert not d.find(CAP, trials=True, **ARGS)
@@ -207,3 +211,388 @@ def test_local_coverage_does_not_imply_mesh_completeness():
     page = d.search(CAP, limit=1, trials=True, **ARGS)
     assert len(page.matches) == 1 and page.eligible == 2
     assert page.truncated and page.coverage == "LOCAL_SNAPSHOT_ONLY"
+
+
+def test_separate_eligibility_callback_and_superseded_sequence():
+    sign, verify = demo_callbacks()
+    allowed_endpoints = {"https://service.example/api"}
+    d = Directory(verify, eligible=lambda body: body["endpoint"] in allowed_endpoints)
+    s = offers()[0] | {"rails": []}
+    issue = lambda body: publish(body, lambda m: sign(body["issuer"], m))
+    assert d.ingest(issue(s)) == "CURRENT"
+    assert len(d.find(CAP, trials=True, **ARGS)) == 1
+    v2 = s | {"sequence": 2, "endpoint": "https://blocked.example/api"}
+    # Unauthenticated v2 never changes anything.
+    bad_v2 = canonical_bytes(dict(v2, signature="forged"))
+    with pytest.raises(ValueError):
+        d.ingest(bad_v2)
+    assert len(d.find(CAP, trials=True, **ARGS)) == 1
+    # Authentic v2 declined by local policy still suppresses v1.
+    assert d.ingest(issue(v2)) == "INELIGIBLE"
+    assert not d.find(CAP, trials=True, **ARGS)
+    # Eligibility is rechecked on every read.
+    allowed_endpoints.add("https://blocked.example/api")
+    found = d.find(CAP, trials=True, **ARGS)
+    assert len(found) == 1 and d.offer(found[0].offer_id, audience="demo", now=10)["sequence"] == 2
+    allowed_endpoints.clear()
+    assert not d.find(CAP, trials=True, **ARGS)
+
+
+def test_refresh_per_entry_isolation_and_incomplete_search():
+    from wwaa_core.services import DOMAIN
+    sign, verify = demo_callbacks()
+    issue = lambda body: publish(body, lambda m: sign(body["issuer"], m))
+    a1 = offers()[0] | {"issuer": "demo:a", "rails": []}
+    b1 = offers()[0] | {"issuer": "demo:b", "rails": []}
+    a2_bad = dict(a1, sequence=2, unsupported=True)
+    a2_pkt = dict(a2_bad, signature=sign("demo:a", DOMAIN + canonical_bytes(a2_bad)))
+    b2_w = strict_loads(withdraw(b1, 2, lambda m: sign("demo:b", m)))
+    for entries in ([a2_pkt, b2_w], [b2_w, a2_pkt]):
+        d = Directory(verify)
+        empty = d.search(CAP, trials=True, **ARGS)
+        assert empty.status == "NOTHING_SEARCHED" and empty.complete
+        d.ingest(issue(a1))
+        d.ingest(issue(b1))
+        manifest = canonical_bytes({"service_catalog": entries})
+        report = d.refresh(["https://a.example"], lambda _: manifest)
+        assert not report.complete and len(report.errors) == 1
+        # Both orders apply the valid withdrawal of B and suppress A1.
+        page = d.search(CAP, trials=True, **ARGS)
+        assert not page.matches and not page.complete
+        assert "failed_source" in page.reasons
+        # A subsequent clean refresh of that origin clears failed_source.
+        clean = canonical_bytes({"service_catalog": [strict_loads(issue(a1 | {"sequence": 3}))]})
+        ok_report = d.refresh(["https://a.example"], lambda _: clean)
+        assert ok_report.complete and not ok_report.errors
+        fixed = d.search(CAP, trials=True, **ARGS)
+        assert fixed.complete and len(fixed.matches) == 1
+    # Separate NOTHING_FOUND, EXPIRED_ONLY and IN_CONFLICT.
+    d2 = Directory(verify)
+    d2.ingest(issue(a1 | {"expires": 5}))
+    exp = d2.search(CAP, trials=True, **ARGS)
+    assert exp.status == "EXPIRED_ONLY" and exp.complete
+    d2.ingest(issue(b1 | {"capability": "other.cap"}))
+    nf = d2.search("missing.cap", trials=True, **ARGS)
+    assert nf.status == "NOTHING_FOUND" and nf.complete
+    d2.ingest(issue(a1 | {"sequence": 2, "release": "r1"}))
+    d2.ingest(issue(a1 | {"sequence": 2, "release": "r2"}))
+    conf = d2.search(CAP, trials=True, **ARGS)
+    assert conf.status == "IN_CONFLICT" and not conf.complete and "conflict" in conf.reasons
+
+
+def test_search_hard_predicates_before_truncation():
+    d, issue = directory()
+    s1, t1 = offers()
+    r1 = s1["rails"][0]
+    t1_r = t1["rails"][0]
+    # Offers that vary one hard predicate at a time so each filter is exercised on its own.
+    s_terms = dict(s1, issuer="demo:terms", terms="terms-v2")
+    s_rel = dict(s1, issuer="demo:rel", release="v2")
+    s_rail = dict(s1, issuer="demo:rail", rails=[dict(r1, rail_id="alt-rail")])
+    t_rail = dict(t1, issuer="demo:t-rail", rails=[dict(t1_r, rail_id="alt-rail")])
+    s_rail["rails"][0]["allowed_issuers"] = ["demo:t-rail"]
+    s_exp = dict(s1, issuer="demo:exp", rails=[dict(r1, asset_id="fiat:USD", exponent=2, allowed_issuers=["demo:t-exp"])])
+    t_exp = dict(t1, issuer="demo:t-exp", rails=[dict(t1_r, asset_id="fiat:USD", exponent=2)])
+    s_pp = dict(s1, issuer="demo:pp", rails=[dict(r1, proof_policy="receipt-v1", allowed_issuers=["demo:t-pp"])])
+    t_pp = dict(t1, issuer="demo:t-pp", rails=[dict(t1_r, proof_policy="receipt-v1")])
+    s_fin = dict(s1, issuer="demo:fin", rails=[dict(r1, finality="final", allowed_issuers=["demo:t-fin"])])
+    t_fin = dict(t1, issuer="demo:t-fin", rails=[dict(t1_r, finality="final")])
+    for ad in (s1, t1, s_terms, s_rel, s_rail, t_rail, s_exp, t_exp, s_pp, t_pp, s_fin, t_fin):
+        d.ingest(issue(ad))
+    for kwargs, expected in (
+        ({"terms": "terms-v2"}, "demo:terms"),
+        ({"release": "v2"}, "demo:rel"),
+        ({"rail_id": "alt-rail"}, "demo:rail"),
+        ({"exponent": 2}, "demo:exp"),
+        ({"proof_policy": "receipt-v1"}, "demo:pp"),
+        ({"finality": "final"}, "demo:fin"),
+    ):
+        page = d.search(CAP, limit=1, trials=True, **kwargs, **ARGS)
+        assert page.eligible == 1 and not page.truncated
+        assert page.matches[0].provider.issuer == expected
+
+    def policy(provider, settler, rail):
+        with pytest.raises(TypeError):
+            provider["terms"] = "mutated"
+        return provider["issuer"] == "demo:rail" and rail["rail_id"] == "alt-rail"
+
+    via_accept = d.search(CAP, accept=policy, limit=1, trials=True, **ARGS)
+    assert via_accept.eligible == 1 and via_accept.matches[0].provider.issuer == "demo:rail"
+    with pytest.raises(ValueError):
+        d.search(CAP, accept="not-callable", trials=True, **ARGS)
+
+
+def test_multiple_witnesses_survive_key_rotation():
+    from wwaa_core.services import MAX_WITNESSES
+    active = {"k1": True, "k2": True}
+    def sign_with(key):
+        return lambda msg: key + ":" + str(len(msg))
+    def verify(issuer, msg, sig):
+        key = sig.split(":", 1)[0]
+        return active.get(key, False) is True and sig == key + ":" + str(len(msg))
+    s = offers()[0] | {"rails": []}
+    r1 = publish(s, sign_with("k1"))
+    r2 = publish(s, sign_with("k2"))
+    for pair in ((r1, r2), (r2, r1)):
+        active["k1"] = active["k2"] = True
+        d = Directory(verify)
+        d.ingest(pair[0])
+        d.ingest(pair[1])
+        assert len(d.find(CAP, trials=True, **ARGS)) == 1
+        assert len(d.snapshot()) == 2
+        active["k1"] = False
+        assert len(d.find(CAP, trials=True, **ARGS)) == 1
+    assert MAX_WITNESSES >= 2
+
+
+def test_expired_evidence_gets_expired_state_even_without_trials():
+    d, issue = directory()
+    s1 = offers()[0] | {"issuer": "demo:old", "rails": []}
+    s2 = offers()[0] | {"issuer": "demo:new", "rails": []}
+    d.ingest(issue(s1))
+    d.ingest(issue(s2))
+    old_sub = d.find(CAP, issuers=["demo:old"], trials=True, **ARGS)[0].provider
+    expired_row = Use(old_sub, ARGS["observer"], ARGS["scope"], "owner", "r", "u",
+                      "KNC-GENESIS", 1, 2, 5, outcome="useful", independent=True)
+    no_trials = d.find(CAP, rows=[expired_row], trials=False, **ARGS)
+    assert len(no_trials) == 1
+    assert no_trials[0].provider == old_sub and no_trials[0].state == "EXPIRED"
+    with_trials = d.find(CAP, rows=[expired_row], trials=True, **ARGS)
+    assert [m.state for m in with_trials] == ["EXPIRED", "TRIAL"]
+
+
+def test_noncanonical_signed_record_accepted_and_strict_numbers():
+    from wwaa_core.services import parse_json
+    d, issue = directory()
+    s = offers()[0] | {"rails": []}
+    canon = issue(s)
+    pretty = json.dumps(strict_loads(canon), indent=2, sort_keys=False).encode()
+    assert pretty != canon
+    assert d.ingest(pretty) == "CURRENT"
+    assert len(d.find(CAP, trials=True, **ARGS)) == 1
+    for bad in ('{"n":-0}', '{"n":-1}', '{"n":1.0}'):
+        with pytest.raises(ValueError):
+            parse_json(bad)
+
+
+def test_manifest_and_direct_feed_apply_the_same_number_rule():
+    d, issue = directory()
+    s = offers()[1]
+    s["rails"][0].update(asset_id="EUR", exponent=0)
+    raw = issue(s)
+    good, bad = raw, raw.replace(b'"exponent":0', b'"exponent":-0')
+    assert good != bad
+    with pytest.raises(ValueError):
+        d.ingest(bad)
+    for record, complete in ((bad, False), (good, True)):
+        page = d.refresh(["https://a.example"],
+                         lambda _: b'{"other":-5.5,"service_catalog":[' + record + b"]}")
+        assert page.complete is complete
+
+
+def test_portable_basis_matches_published_vectors():
+    from wwaa_core.services import basis
+    paid_offer = {
+        "profile": "WWAP-SERVICE/0.1", "issuer": "demo:service", "role": "service",
+        "capability": "temporal-standing.examine", "release": "v1", "audience": "demo",
+        "sequence": 1, "expires": 2000000000, "transport": "HTTPS",
+        "endpoint": "https://service.example/api", "terms": "terms-v1", "proof": "proof-v1",
+        "effect": "observe", "sponsored": False,
+        "rails": [{"rail_id": "clearing", "asset_id": "KNC-GENESIS", "exponent": 6,
+                   "proof_policy": "book-v1", "finality": "booked",
+                   "operations": ["reserve", "status", "reconcile", "refund"],
+                   "allowed_issuers": ["demo:settlement"]}],
+    }
+    rail = {"rail_id": "clearing", "asset_id": "KNC-GENESIS", "exponent": 6,
+            "proof_policy": "book-v1", "finality": "booked"}
+    assert basis(paid_offer, rail) == "sha256:03ead5b5ac6f7043f672e3230cd5339837691493b0b8047e1f2f8266530de2f1"
+    free_offer = dict(paid_offer, rails=[])
+    assert basis(free_offer, None) == "sha256:8277bd64b94c8b4b6b1a6a42ca730a174777f0080a69f046b9e711238d9fd9f2"
+    d, issue = directory()
+    d.ingest(issue(free_offer))
+    m, = d.find("temporal-standing.examine", trials=True, **ARGS)
+    assert m.provider.binding == basis(free_offer, None)
+
+
+def test_wire_limits_and_rail_validation_gaps():
+    from wwaa_core.services import DOMAIN, MAX_KEYS, MAX_WITNESSES
+    s, t = offers()
+    f = dict(s, rails=[])
+    r = s["rails"][0]
+    for change in (
+        {"sequence": 0}, {"terms": "t" * 257}, {"transport": "other"}, {"effect": "settle"},
+        {"rails": [dict(r, rail_id=str(j)) for j in range(17)]}, {"rails": [r, r]},
+    ):
+        with pytest.raises(ValueError):
+            validate(s | change)
+    with pytest.raises(ValueError):
+        validate(dict(t, rails=[]))
+    for change in (
+        {"other": 1}, {"asset_id": "USD", "exponent": 19}, {"exponent": 5},
+        {"allowed_issuers": [str(j) for j in range(33)]},
+        {"operations": ["status", "reconcile", "status"]},
+        {"allowed_issuers": []}, {"operations": ["status"]},
+    ):
+        with pytest.raises(ValueError):
+            validate(dict(s, rails=[r | change]))
+    with pytest.raises(ValueError):
+        validate(dict(t, rails=[dict(t["rails"][0], allowed_issuers=["demo:x"])]))
+    with pytest.raises(ValueError):
+        withdraw(f, 1, lambda _: "token")
+    with pytest.raises(ValueError):
+        publish(f, lambda _: "z" * 131072)
+    with pytest.raises(ValueError):
+        Directory(lambda *_: True).ingest(canonical_bytes(dict(f, signature="z" * 131072)))
+    sign, verify = demo_callbacks()
+    raw = publish(f, lambda m: sign(f["issuer"], m))
+    for bad in (
+        raw + b" {}", raw.replace(b"demo:service", b"other"),
+        raw.replace(b"proof-v1", b"proof-v2"), b'{"issuer":"a","issuer":"b"}',
+    ):
+        with pytest.raises(ValueError):
+            Directory(verify).ingest(bad)
+    with pytest.raises(ValueError):
+        Directory(lambda *_: False).ingest(raw)
+    with pytest.raises(ValueError):
+        Directory(lambda *_: 1).ingest(raw)
+    live = [True]
+    d = Directory(lambda *_: live[0])
+    d.ingest(raw)
+    assert d.find(CAP, trials=True, **ARGS)
+    live[0] = False
+    assert not d.find(CAP, trials=True, **ARGS)
+    # Unsupported authentic successor suppresses old head and marks search incomplete.
+    d2, issue2 = directory()
+    d2.ingest(issue2(f))
+    unsupported_v2 = dict(f, sequence=2, unsupported=True)
+    sign2, verify2 = demo_callbacks()
+    d3 = Directory(verify2)
+    d3.ingest(publish(f, lambda m: sign2(f["issuer"], m)))
+    bad_v2 = canonical_bytes(dict(unsupported_v2, signature=sign2(f["issuer"], DOMAIN + canonical_bytes(unsupported_v2))))
+    with pytest.raises(ValueError):
+        d3.ingest(bad_v2)
+    page = d3.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete and "unsupported_head" in page.reasons
+    # Future profile version WWAP-SERVICE/0.2 suppresses v1 and survives snapshot/restart.
+    d4 = Directory(verify2)
+    d4.ingest(publish(f, lambda m: sign2(f["issuer"], m)))
+    v02 = {"profile": "WWAP-SERVICE/0.2", "issuer": f["issuer"], "role": "service",
+           "capability": CAP, "audience": "demo", "sequence": 2, "future": True}
+    v02_raw = canonical_bytes(dict(v02, signature=sign2(f["issuer"], b"WWAP-SERVICE/0.2\0" + canonical_bytes(v02))))
+    with pytest.raises(ValueError):
+        d4.ingest(v02_raw)
+    d4_re = Directory(verify2)
+    for snap in d4.snapshot():
+        try:
+            d4_re.ingest(snap)
+        except ValueError:
+            pass
+    assert d4_re.ingest(publish(f, lambda m: sign2(f["issuer"], m))) == "STALE"
+    re_page = d4_re.search(CAP, trials=True, **ARGS)
+    assert not re_page.matches and not re_page.complete and "unsupported_head" in re_page.reasons
+    # Oversized manifest and oversized catalog are reported as incomplete; bad origin URL raises.
+    for body in (b"{}" + b" " * 1048576, canonical_bytes({"service_catalog": [dict(f, signature="pin")] * 33})):
+        dm = Directory(lambda *_: True)
+        rep = dm.refresh(["https://a.example"], lambda _: body)
+        assert not rep.complete and rep.errors
+        assert not dm.search(CAP, trials=True, **ARGS).complete
+    with pytest.raises(ValueError):
+        d3.refresh(["https://a.example/path"], lambda _: b"{}")
+    # Witness overflow marks search incomplete until a higher sequence arrives.
+    dw = Directory(verify2)
+    for _ in range(MAX_WITNESSES + 1):
+        dw.ingest(publish(f, lambda m: sign2(f["issuer"], m)))
+    w_page = dw.search(CAP, trials=True, **ARGS)
+    assert len(w_page.matches) == 1 and not w_page.complete and "witness_overflow" in w_page.reasons
+    dw.ingest(publish(f | {"sequence": 2}, lambda m: sign2(f["issuer"], m)))
+    assert dw.search(CAP, trials=True, **ARGS).complete
+    # Catalog key cap (256) rejects key 257 and marks search incomplete.
+    dc = Directory(lambda *_: True)
+    for i in range(MAX_KEYS):
+        dc.ingest(canonical_bytes(dict(f, issuer=str(i), signature="ok")))
+    with pytest.raises(ValueError):
+        dc.ingest(canonical_bytes(dict(f, issuer="overflow", signature="ok")))
+    assert not dc.search(CAP, trials=True, **ARGS).complete
+
+
+def test_matching_ranking_sponsorship_and_candidate_cap_gaps():
+    from wwaa_core.services import _rank
+    from wwaa_core.service_evidence import Track
+    s, t = offers()
+    f = dict(s, rails=[])
+    r = s["rails"][0]
+    # Seller whitelist, exponent mismatch, free-path payment gates, direct settler ops, capability.
+    d, issue = directory()
+    d.ingest(issue(dict(s, rails=[dict(r, allowed_issuers=["another"])])))
+    d.ingest(issue(t))
+    assert not d.find(CAP, trials=True, **ARGS)
+    d2, issue2 = directory()
+    d2.ingest(issue2(dict(s, rails=[dict(r, asset_id="USD", exponent=2)])))
+    d2.ingest(issue2(dict(t, rails=[dict(t["rails"][0], asset_id="USD", exponent=6)])))
+    assert not d2.find(CAP, trials=True, **ARGS)
+    df, issuef = directory()
+    df.ingest(issuef(f))
+    for extra in ({"asset_id": "USD"}, {"settlers": ["x"]}, {"rail_id": "clearing"},
+                  {"exponent": 6}, {"proof_policy": "book-v1"}, {"finality": "booked"}):
+        assert not df.find(CAP, trials=True, **extra, **ARGS)
+    assert not df.find("different", trials=True, **ARGS)
+    dt, issuet = directory()
+    dt.ingest(issuet(t))
+    assert not dt.find("payment.settle", role="settlement", required=["extra"], trials=True, **ARGS)
+    # Joined candidate is sponsored when either offer is sponsored.
+    ds, issues = directory()
+    ds.ingest(issues(s))
+    ds.ingest(issues(dict(t, sponsored=True)))
+    assert not ds.find(CAP, trials=True, **ARGS)
+    joined, = ds.find(CAP, trials=True, include_sponsored=True, **ARGS)
+    assert joined.sponsored is True
+    # Directory key includes capability and role; unrelated conflict does not affect complete.
+    for change in ({"capability": "other"}, {"role": "adapter"}, {"audience": "other-aud"}):
+        dk, issuek = directory()
+        dk.ingest(issuek(f))
+        dk.ingest(issuek(f | change | {"release": "a1"}))
+        dk.ingest(issuek(f | change | {"release": "a2"}))
+        p = dk.search(CAP, trials=True, **ARGS)
+        assert len(p.matches) == 1 and p.complete
+    # Conflicting settlement operator marks a dependent paid service incomplete, not a free service.
+    dcs, issuecs = directory()
+    dcs.ingest(issuecs(s))
+    dcs.ingest(issuecs(t | {"release": "s1"}))
+    dcs.ingest(issuecs(t | {"release": "s2"}))
+    assert not dcs.search(CAP, trials=True, **ARGS).complete
+    dcs_free, issuecsf = directory()
+    dcs_free.ingest(issuecsf(f))
+    dcs_free.ingest(issuecsf(t | {"release": "s1"}))
+    dcs_free.ingest(issuecsf(t | {"release": "s2"}))
+    assert dcs_free.search(CAP, trials=True, **ARGS).complete
+    # Terms and endpoint are bound into Subject.binding; unknown evidence holds TRIAL.
+    m = df.find(CAP, trials=True, **ARGS)[0]
+    for change in ({"terms": "other"}, {"endpoint": "https://new.example"}):
+        d_alt, issue_alt = directory()
+        d_alt.ingest(issue_alt(f | change))
+        assert d_alt.find(CAP, trials=True, **ARGS)[0].provider != m.provider
+    u = Use(m.provider, ARGS["observer"], ARGS["scope"], "owner", "op", "unit", "USD",
+            1, 1, 20, "useful", True)
+    assert df.find(CAP, rows=[u, replace(u, unit="other", outcome="unknown")],
+                   trials=True, **ARGS)[0].state == "TRIAL"
+    # Ranking caps and order.
+    assert _rank(replace(m, track=Track(useful=8))) == _rank(replace(m, track=Track(useful=9)))
+    assert _rank(replace(m, track=Track(knc_backers=3))) == _rank(replace(m, track=Track(knc_backers=4)))
+    assert _rank(replace(m, track=Track(useful=2))) < _rank(replace(m, track=Track(useful=1)))
+    assert _rank(replace(joined, settlement_track=Track(useful=1))) < _rank(joined)
+    assert _rank(m) < _rank(replace(m, sponsored=True))
+    assert _rank(replace(m, state="OBSERVED")) < _rank(replace(m, state="EXPIRED")) < _rank(m)
+    # Candidate cap (4096) raises on overflow.
+    dp = Directory(lambda *_: True)
+    for j in range(32):
+        dp.ingest(canonical_bytes(dict(t, issuer=str(j), signature="ok")))
+    for j in range(129):
+        dp.ingest(canonical_bytes(dict(
+            s, issuer=f"s{j}",
+            rails=[dict(r, allowed_issuers=[str(i) for i in range(32)])],
+            signature="ok",
+        )))
+    with pytest.raises(ValueError):
+        dp.find(CAP, trials=True, **ARGS)
+
+

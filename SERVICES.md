@@ -18,7 +18,11 @@ python -m wwaa_core.service_starter check ./my-examiner
 python ./my-examiner/integration.py
 ```
 
-Use an unused directory. Review generated code before running it. The checker reads bounded JSON and does not execute files from that directory. Replace `standing` with any other example or generate a generic kit with `python -m wwaa_core.service_starter init ./my-kit`. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers. For exact local fixture replay use `check ./my-examiner --now 1900000000`.
+Use an unused directory whose parent already exists. Review generated code before running it. The checker treats every top-level `.json` file as an offer and does not execute files from that directory. Put non-offer terms and observations in a subdirectory such as `examination/`.
+
+A generic kit created with `python -m wwaa_core.service_starter init ./my-kit` writes one free observing service (`rails: []`) with no adapter or settlement role. Pass `--paid-example` to include the synthetic adapter and settlement example; every generated file in that paid example notes that the settlement function is not implemented. The nine vertical starters and `service_demo` use that option. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers. For exact local fixture replay use `check ./my-examiner --now 1900000000`.
+
+The folder check reports `offer_sponsored` for each offer, `routes` with the combined sponsorship of each matched route, and `implementation_verified: false`, `terms_resolved: false` and `independently_verified: false`.
 
 | Starter | Capability in the example | What the negative control changes |
 | --- | --- | --- |
@@ -38,13 +42,14 @@ These are examples of the same open role contract. None is a required vendor, ho
 
 | Generated artifact | What to keep or change |
 | --- | --- |
-| `service.json` | Set your stable scoped issuer, actual immutable release, capability, endpoint, audience, effect, proof and terms references. Use a different offer for execution. |
-| `adapter.json` | Identify the bridge under its own authority. Bind source, target, data rights, transformation, exact version and actual use in its agreed terms. Delete this file if you do not need an adapter. |
-| `settlement.json` | Model a separately authorized provider. The example is synthetic. A real service consumes the provider's verified advertisement. Never sign on its behalf. Match the rail domain, asset, exponent, proof policy, finality and required operations. |
-| `integration.py` | Replace the local pins with approved signing and verification callbacks. Replace the `map_native` field mapping while retaining the exact native bytes privately. A missing list of effects and a reported empty list are different observations. |
-| `examination/checklist.json` | Vertical kits only. Identify the actual source for each observation and preserve unknowns. The expected answer is a fixture for the examiner. Do not put it in the challenge. |
+| `service.json` | Set your stable scoped issuer, actual immutable release, capability, endpoint, audience, effect, proof and terms references. Prefer a content digest (`sha256:...`) for the release and terms. The offline checker does not resolve these references or verify immutability. Use a different offer for execution. |
+| `adapter.json` | Paid example and vertical kits only. Identify the bridge under its own authority. Bind source, target, data rights, transformation, exact version and actual use in its agreed terms. Delete this file if you do not need an adapter. |
+| `settlement.json` | Paid example and vertical kits only. Synthetic placeholder whose settlement function is not implemented. A real service consumes a separately authorized settlement operator's verified offer. Never sign on its behalf. Match the rail domain, asset, exponent, proof policy, finality and required operations. |
+| `integration.py` | Replace the local pins with approved signing and verification callbacks. In vertical kits, `map_native` maps that vertical's declared fields and runs the three fixtures in `native/` through `evaluate`. Keep the original native bytes privately and preserve missing observations as `null`. |
+| `examination/checklist.json` | Vertical kits only. Identify the actual source for each observation and preserve unknowns. The expected answer is a fixture for the examiner. Do not put it in the challenge. The examiner accepts only declared observation keys and rejects extra keys. Collect values independently; copying expected values into declared keys cannot be detected. |
+| `native/*.json` | Vertical kits only. Synthetic `correct.json`, `contradicting.json` and `incomplete.json` observation inputs without expected answers. Replace with independently collected native observations. |
 
-For a free trial set `rails` to an empty array on the service and remove unused roles. For a fiat deployment use the same agreed asset, exponent and settlement profile on both sides. KNC-GENESIS uses integer micro-KNC. Internal credits and external KNC have separate identities.
+For a free service keep `rails: []` and omit `adapter.json` and `settlement.json`. For a fiat deployment use the same agreed asset, exponent and settlement profile on both sides. KNC-GENESIS uses integer micro-KNC. Internal credits and external KNC have separate identities.
 
 For a custom vertical, use a new capability name and own the predicate, evidence mapping and acceptance tests. Existing APIs can remain behind the adapter. A publisher who implements only observation should never advertise execution. An uncooperative downstream writer limits the guarantee your integration can claim.
 
@@ -54,20 +59,22 @@ The following is integration pseudocode. The application supplies the named call
 
 ```python
 from wwaa_core.canonical import strict_loads
-from wwaa_core.services import Directory, publish, withdraw
+from wwaa_core.services import Directory, basis, publish, withdraw
 
 # Service operator. Serve this section in your existing GET /wwap/manifest.
 record = publish(approved_offer, isolated_signer)
 section = {"service_catalog": [strict_loads(record)]}
 
 # Relying client. No URL from a returned service descriptor is fetched here.
-directory = Directory(verify_scoped_issuer)
-directory.refresh(approved_origins, bounded_get_bytes, max_contacts=4)
+directory = Directory(verify_scoped_issuer, eligible=local_offer_policy)
+report = directory.refresh(approved_origins, bounded_get_bytes, max_contacts=4)
 page = directory.search(
     "temporal-standing.examine", audience="demo", observer="my-client",
     scope="tenant-A:refund-review:policy-v1:window-1", now=now,
     required=["refund", "status"], effect="observe", proof="proof-v1",
-    trials=True, rows=admitted_local_history,
+    terms="terms-v1", release="v1", rail_id="clearing", exponent=6,
+    proof_policy="book-v1", finality="booked",
+    accept=local_pair_policy, trials=True, rows=admitted_local_history,
 )
 for match in page.matches:
     offer = directory.offer(match.offer_id, audience="demo", now=now)
@@ -76,28 +83,58 @@ for match in page.matches:
     # Inspect both records and request a separately authorized quote.
 ```
 
-- `isolated_signer(message_bytes) -> str` signs the exact domain-separated body. `verify_scoped_issuer(issuer, message_bytes, signature) -> bool` must return literal True only for an authorized, currently valid issuer, key, role, audience and endpoint policy. Independent key and namespace authorization are application inputs. The generated in-memory pins are test doubles.
-- `bounded_get_bytes(url) -> bytes` uses caller-approved origins only. Enforce access, network policy, redirects, authentication, timeouts, limits and privacy independently. Supply a bounded read of at most 1 MiB. Enforce contact and fee budgets across the whole request tree. A failed or partial refresh never establishes completeness or freshness. Fail closed when a required source is unavailable. Recheck status and signed terms before each real effect.
-- `directory.ingest(record)` supports push feeds and private catalogs. `withdraw(approved_offer, higher_sequence, isolated_signer)` returns a signed tombstone. Checkpoint `directory.snapshot()` and the trusted highest revision privately under rollback protection. Replay signed bytes through ingest before refreshing. Retain verified withdrawal history even after a key changes. A restored snapshot alone is insufficient proof of current authority.
-- Results cover one local cache. The reference limits are 256 issuer-role-capability-audience keys, 32 origins, 32 offers per returned manifest and 4,096 eligible combinations. `page.eligible` and `page.truncated` show selection bounds. Inspect sponsorship separately. There is no completeness claim across the network.
-- `role="adapter"` and `role="settlement"` query those roles directly. `issuers`, `settlers`, `settlement_capability`, `asset_id`, `proof`, `required` and `effect` narrow selection. A direct search does not authenticate every step of a composite path. Pin the matched records, permitted transformations, payee and price before contracting.
-- TRIAL means the caller explicitly requested potential trial candidates. OBSERVED means this local policy found current useful evidence for the roles in that match. Neither grants a mandate. This SDK does not invoke discovered URLs. Use the [existing broker and closure flow](COMMERCE.md). Never supply NEW for an accepted, disputed or uncertain prior operation.
+### Two callbacks: authentication and local eligibility
+
+- `isolated_signer(message_bytes) -> str` signs the exact domain-separated canonical body. `publish` emits canonical UTF-8 JSON bytes. `ingest` accepts a signed record in any valid JSON serialization under the profile's number and duplicate-key rules and computes the canonical form itself.
+- `verify(issuer, message_bytes, signature) -> bool` answers only whether the signer is authorized to update this `(issuer, role, capability, audience)`. It must return literal `True` only for an authorized, currently valid key and scope. Independent key and namespace authorization are application inputs. The generated in-memory pins are test doubles.
+- `eligible(body) -> bool` (optional) answers whether local policy wants to use a valid offer (for example endpoint allow-lists or local release rules). It receives a read-only view of the validated offer body and must return literal `True` to allow use.
+- Authentication runs first and advances the held sequence before local eligibility or 0.1 body validation. An authentic higher sequence always suppresses its predecessor, even when it is withdrawn, expired, unsupported (such as a later profile version) or declined by `eligible`. An unauthenticated record never changes directory state. Both `verify` and `eligible` are called again on every read (`search` and `offer`).
+- Several distinct valid signatures over the same canonical body are retained as witnesses up to `MAX_WITNESSES`. They count as one offer and keep the body usable while at least one retained witness is still accepted by `verify`.
+
+### Partial refresh and incomplete answers
+
+- `bounded_get_bytes(url) -> bytes` uses caller-approved origins only. Enforce access, network policy, redirects, authentication, timeouts, limits and privacy independently.
+- `directory.refresh(...)` processes each origin and each catalog entry on its own. One malformed or rejected entry does not stop other entries or valid withdrawals in the same manifest. It returns a `Refresh` tuple of outcomes with `.errors`, `.sources` and `.complete`.
+- `Search` reports `complete` (`True` or `False`), `reasons`, `status` and `sources`. `complete` is `False` whenever a failed source, a relevant conflict, a relevant authentic unsupported head, a catalog key overflow or a relevant witness overflow could hide a candidate for the query. An unrelated capability, role or audience does not make `complete` false, and neither does an expired, withdrawn or policy-declined record. A source failure stays visible in `Search.complete` and `Search.sources` until a later refresh of that origin succeeds.
+- `Search.status` separates `MATCHED`, `NOTHING_SEARCHED` (no held records and no origin searched), `IN_CONFLICT`, `EXPIRED_ONLY` (matching offers exist but all are expired) and `NOTHING_FOUND`.
+- Hard query requirements (`terms`, `release`, `proof`, `effect`, `asset_id`, `rail_id`, `exponent`, `proof_policy`, `finality`, `required`, `issuers`, `settlers`, `settlement_capability` and optional `accept(provider, settler, rail)` over read-only copies) run before counting, ranking and `limit` truncation. `page.eligible` counts only candidates that passed all supplied requirements.
+
+### State hand-over and local limits
+
+- To hand over directory state to a successor implementation, export `directory.snapshot()`. It contains the held signed records for every key: the latest record with all retained witness signatures, or the conflicting records. The successor replays those bytes through `ingest` in any order under the same authentication profile. If any signing key has retired since, the successor also needs an authenticated checkpoint of the per-key sequence floor from the predecessor; without those floors the successor must treat its answers as incomplete.
+- Profile limits enforced by this SDK: 131,072 bytes per canonical record (`LIMIT`), 256 characters per identifier, 16 rails per offer, 32 identifiers per `operations` or `allowed_issuers` list, exponents 0 to 18 (6 for `KNC-GENESIS`), 1,048,576 bytes per manifest (`MANIFEST_LIMIT`) and 32 records per manifest (`MAX_CATALOG`).
+- Local SDK limits (not wire limits of the profile): `MAX_KEYS = 256` keys per directory, `MAX_WITNESSES = 8` distinct valid signatures per body, `MAX_ORIGINS = 32` origins per refresh (`max_contacts` default 8), `MANIFEST_LIMIT = 1048576` bytes raw input bound on `ingest`, `MAX_CANDIDATES = 4096` combinations per search, `limit <= 256` per page, and starter folder limits of 65,536 bytes per JSON file, 16 top-level JSON offers and 64 directory entries.
+- `OBSERVED` means current independent utility on each selected role. `EXPIRED` means the offer's evidence has run out; it is shown even when `trials=False` and is never labelled like `TRIAL`. `TRIAL` requires `trials=True`. A joined candidate is sponsored when either offer is sponsored. Neither `OBSERVED`, `EXPIRED` nor `TRIAL` grants a mandate. Use the [existing broker and closure flow](COMMERCE.md) and never supply `NEW` for an accepted, disputed or uncertain prior operation.
 
 ## 4. Record contributions and qualify KNC evidence
 
-Use `match.provider` and `match.settler` from an authorized selection. Keep the adapter's subject from its own lookup. [Use and Track](wwaa_core/service_evidence.py) accept evidence after verification by your application. No untrusted provider can designate its own performance or financial independence through a manifest.
+Use `match.provider` and `match.settler` from an authorized selection, or compute the portable evidentiary basis directly with `basis(offer, rail)`. Keep the adapter's subject from its own lookup. [Use and Track](wwaa_core/service_evidence.py) accept evidence after verification by your application. No untrusted provider can designate its own performance or financial independence through a manifest.
 
 ```sh
 python -m wwaa_core.service_demo
 ```
 
-The offline exercise joins two origins. Two providers have equal observed utility. One gains an independent backer when its 100 micro-KNC examination fee matures. The 100 KNC customer principal is excluded. A replay adds nothing. A full fee refund removes the backer and preserves the separate finding of useful work. A withdrawal wins over a stale mirror. The service, translator and settlement operator have distinct histories. The demo creates no entitlement or posting.
+The offline exercise joins two origins using the paid example option (its synthetic settlement role is not implemented). Two providers have equal observed utility. One gains an independent backer when its 100 micro-KNC examination fee matures. The 100 KNC customer principal is excluded. A replay adds nothing. A full fee refund removes the backer and preserves the separate finding of useful work. A withdrawal wins over a stale mirror. The service, translator and settlement operator have distinct histories. The demo creates no entitlement or posting.
 
-Supply complete, independently admitted histories. Use the same scope and observer across input and query, and include tenant, authority, domain, cohort, permitted use, policy version and a fixed evidence window in scope. One Subject includes the offer semantics and selected rail. Evidence cannot be replayed across changed terms or actions. Bind current operator control separately. Retain original observations and append `row.correct(...)` for a permitted successor. Retain negative and incomplete outcomes. Expired rows remain visible without disqualifying fresh work.
+Supply complete, independently admitted histories. Use the same scope and observer across input and query, and include tenant, authority, domain, cohort, permitted use, policy version and a fixed evidence window in scope. One `Subject` includes the portable `sha256:` basis of the offer semantics and selected rail. Evidence cannot be replayed across changed terms or actions. Bind current operator control separately.
 
-Use the same (series, authority, root, unit) for every mirror of one economic unit. Supply `funding="independent_knc"` only after verifying source, independent control, delivery, rights, assignment, net retained fee and fee floor under the chosen policy. A pending row is ineligible until final. `payment_disputed` suspends paid support. `disputed` suspends the underlying evidence. VOUCH remains the only payment owner. Reconcile aggregate accounting with [observatory rules](ECONOMIC-OBSERVATORY.md) before any statistical use. The local projection cannot verify outside control or undisclosed rebates, detect every cycle or reconstruct omitted observations. Do not use it for automatic adverse action.
+Retain original observations and append `row.correct(...)` for a permitted successor. `correct()` refuses to change `observer`, `scope`, `series`, `authority`, `root`, `unit` or `subject`. An imported row whose `prior` names a row of the same observer and scope with a different identity puts both histories on hold as `unknown` without affecting other observers or scopes. Retain negative and incomplete outcomes. An expired conflict whose rows have all expired counts once as `expired` per subject.
 
-## 5. Test a developer's or coding agent's mapping
+Use the same `(series, authority, root, unit)` for every mirror of one economic unit. `funding="independent_knc"` is a statement of the caller after its own independent checks of source, control, delivery, rights, assignment, net retained fee and fee floor. If common control of funders cannot be excluded, do not enter them as `independent_knc`. A payment that is not yet final or not yet mature withholds only paid support while the useful result of the work still counts. `payment_disputed` suspends paid support; `disputed` suspends the underlying evidence. Loop-check payment edges come from the reconciled current state of each history: a fully refunded or expired edge no longer blocks other support, while a disputed, held or unfinalized edge still counts. VOUCH remains the only payment owner. Reconcile aggregate accounting with [observatory rules](ECONOMIC-OBSERVATORY.md) before any statistical use.
+
+## 5. Changes from the earlier CORE-104 review build
+
+If you integrated against the earlier review commit (`bf867c8`), note these changes:
+
+- **Evidentiary basis bindings changed.** `Subject.binding` now uses `basis(offer, rail)` (`sha256:` over `WWAP-SERVICE/0.1/basis\0` and `[offer without sequence and expires, rail_or_null]`). Bindings computed by the earlier review build (`WWAP-SERVICE/0.1/subject`) differ and do not match new subjects; recompute stored subject bindings from the retained offers before replaying old `Use` rows.
+- **Two callbacks on `Directory`.** Split local policy checks out of `verify` into the optional `eligible(body)` callback so authentic higher sequences always suppress older offers even when local policy rejects them.
+- **Multiple witnesses and non-canonical input.** `ingest` accepts any valid JSON serialization under the profile rules and retains up to `MAX_WITNESSES` distinct valid signatures per body in `snapshot()`.
+- **Per-entry refresh and completeness.** `refresh` handles each origin and entry separately and returns a `Refresh` tuple with `.errors`, `.sources` and `.complete`. `Search` adds `complete`, `reasons`, `status` and `sources`, plus hard query filters `terms`, `release`, `rail_id`, `exponent`, `proof_policy`, `finality` and `accept`.
+- **Separate `EXPIRED` state.** Active offers whose evidence has expired appear with `state="EXPIRED"` even when `trials=False`.
+- **Evidence rules.** `Use.correct()` refuses identity changes; cross-identity imported `prior` links hold both histories; immature payments withhold only paid support (useful work counts immediately once observed); fully refunded and expired edges no longer block loop checks; all-expired conflicts count as `expired`.
+- **Safe free default starter.** `service_starter init` now writes a single free observing service (`rails: []`). Use `--paid-example` (or `paid_example=True`) for the synthetic three-role paid example. `inspect_folder` adds `offer_sponsored`, `routes`, `implementation_verified: false`, `terms_resolved: false` and `independently_verified: false`.
+
+## 6. Test a developer's or coding agent's mapping
 
 ```sh
 python -m wwaa_core.verticals demo

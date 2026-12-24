@@ -18,9 +18,9 @@ def run():
     """Show the same observer and comparison cohort before and after finality."""
     sign, verify = demo_callbacks()
     directory = Directory(verify)
-    peer = template("service", "temporal-standing.examine")
-    service = dict(peer, issuer="demo:peer", endpoint="https://peer.example/api")
-    adapter = template("adapter", "record.translate")
+    service = template("service", "temporal-standing.examine", paid=True)
+    peer = dict(service, issuer="demo:peer", endpoint="https://peer.example/api")
+    adapter = template("adapter", "record.translate", paid=True)
     settlement = template("settlement", "payment.settle")
     origins = ["https://offers.example", "https://clearing.example"]
 

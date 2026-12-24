@@ -1,20 +1,25 @@
 """WWAP-SERVICE/0.1 proposal. Bounded local discovery, never a dispatcher.
 
-Supply an isolated signer and a verifier with independent issuer/role/release
-and endpoint policy. Refresh from authorized sources only. Preserve verified
-high-water marks across restarts. This directory is a single-writer projection.
+Supply an isolated signer, an authentication callback (verify) and an optional
+local policy callback (eligible). Refresh from authorized sources only.
+Preserve verified high-water marks across restarts. Single-writer projection.
 """
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+import hashlib
+import json
+import re
+from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from .canonical import canonical_bytes, digest, strict_loads
-from .commerce import checked, signed
+from .canonical import canonical_bytes, digest
+from .commerce import signed
 from .service_evidence import Subject, Track, assess
 
 PROFILE = "WWAP-SERVICE/0.1"
 DOMAIN = PROFILE.encode() + b"\0"
+BASIS_DOMAIN = (PROFILE + "/basis").encode() + b"\0"
 KEY = ("issuer", "role", "capability", "audience")
 BASE = {*KEY, "sequence", "profile"}
 FIELDS = BASE | {"release", "endpoint", "transport", "effect", "proof", "terms",
@@ -22,6 +27,14 @@ FIELDS = BASE | {"release", "endpoint", "transport", "effect", "proof", "terms",
 RAIL = ("rail_id", "asset_id", "exponent", "proof_policy", "finality")
 ROLES = ("adapter", "service", "settlement")
 LIMIT = 128 * 1024
+MANIFEST_LIMIT = 1024 * 1024
+MAX_KEYS = 256
+MAX_WITNESSES = 8
+MAX_CATALOG = 32
+MAX_ORIGINS = 32
+MAX_CANDIDATES = 4096
+_PROFILE_RE = re.compile(r"WWAP-SERVICE/[0-9]+(?:\.[0-9]+)*")
+_STATE_ORDER = {"OBSERVED": 0, "EXPIRED": 1, "TRIAL": 2}
 
 
 def _check(condition, message):
@@ -45,10 +58,53 @@ def _nat(n):
     _check(type(n) is int and 0 <= n < 2**53, "expected safe unsigned integer")
 
 
+def _pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        _check(key not in out, "duplicate JSON member")
+        out[key] = value
+    return out
+
+
+def _uint_token(text):
+    _check(text == "0" or (text.isascii() and text.isdigit() and text[0] != "0"),
+           "expected safe unsigned integer")
+    value = int(text)
+    _check(value < 2**53, "expected safe unsigned integer")
+    return value
+
+
+def _reject_number(_):
+    raise ValueError("expected safe unsigned integer")
+
+
+def parse_json(raw):
+    """Parse UTF-8 JSON under the PROFILE.md number and duplicate-key rules."""
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8")
+    _check(type(raw) is str, "expected UTF-8 JSON")
+    try:
+        data = json.loads(raw, object_pairs_hook=_pairs, parse_int=_uint_token,
+                          parse_float=_reject_number, parse_constant=_reject_number)
+    except (RecursionError, json.JSONDecodeError) as exc:
+        raise ValueError("malformed JSON") from exc
+    canonical_bytes(data)
+    return data
+
+
+def _freeze(value):
+    if type(value) is dict:
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if type(value) is list:
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
 def _url(url, origin=False):
     _name(url)
     parts = urlsplit(url)
     _check(url.startswith("https://") and parts.hostname and parts.port != 0
+           and not parts.netloc.endswith(":")
            and not any(c in url for c in "\\?#@") and "%" not in parts.netloc
            and (not origin or not parts.path), "expected bare HTTPS origin or endpoint without credentials")
 
@@ -57,29 +113,31 @@ def _key(body):
     return tuple(body[f] for f in KEY)
 
 
-def _subject(body, rail):
-    # A release label alone cannot carry a read-only history to a new effect.
-    basis = {k: v for k, v in body.items() if k not in ("sequence", "expires")}
-    binding = digest(PROFILE + "/subject", [basis, rail])
-    return Subject(body["issuer"], body["role"], body["capability"], body["release"], binding)
-
-
 def _rail_key(rail):
     return tuple(rail[k] for k in RAIL)
 
 
-def _header(body):
-    _check(type(body) is dict and BASE <= body.keys() and body["profile"] == PROFILE,
-           "unsupported or missing profile")
+def _recognizable_header(body):
+    _check(type(body) is dict and BASE <= body.keys(), "unsupported or missing profile")
+    profile = body["profile"]
+    _name(profile)
+    _check(bool(_PROFILE_RE.fullmatch(profile)), "unsupported or missing profile")
     for k in KEY:
         _name(body[k])
     _nat(body["sequence"])
     _check(body["sequence"] > 0 and body["role"] in ROLES, "invalid revision or role")
 
 
+def _header(body):
+    _recognizable_header(body)
+    _check(body["profile"] == PROFILE, "unsupported or missing profile")
+
+
 def validate(body: dict) -> dict:
     """Validate the unsigned body, reject unknown semantics and freeze a copy."""
-    data = strict_loads(canonical_bytes(body))
+    raw = canonical_bytes(body)
+    _check(len(raw) <= LIMIT, "advertisement too large")
+    data = parse_json(raw)
     _header(data)
     if set(data) == BASE | {"withdrawn"} and data["withdrawn"] is True:
         return data
@@ -113,6 +171,35 @@ def validate(body: dict) -> dict:
     return data
 
 
+def basis(offer: dict, rail: dict | tuple | None = None) -> str:
+    """Return the portable sha256 evidentiary basis reference (PROFILE.md section 4)."""
+    data = validate(offer)
+    _check(not data.get("withdrawn"), "withdrawal has no evidentiary basis")
+    known = {_rail_key(r) for r in data["rails"]}
+    if rail is None:
+        _check(not known, "selected rail required")
+        selected = None
+    elif type(rail) is tuple:
+        _check(len(rail) == len(RAIL) and rail in known, "unknown rail")
+        selected = dict(zip(RAIL, rail))
+    elif type(rail) is dict:
+        _check(set(rail) == set(RAIL) or set(rail) == {*RAIL, "operations", "allowed_issuers"},
+               "invalid rail")
+        key = _rail_key(rail)
+        _check(key in known, "unknown rail")
+        selected = dict(zip(RAIL, key))
+    else:
+        raise ValueError("invalid rail")
+    trimmed = {k: v for k, v in data.items() if k not in ("sequence", "expires")}
+    payload = BASIS_DOMAIN + canonical_bytes([trimmed, selected])
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _subject(body, rail):
+    return Subject(body["issuer"], body["role"], body["capability"], body["release"],
+                   basis(body, rail))
+
+
 def publish(body, sign) -> bytes:
     """Return one canonical signed offer for an existing manifest or private feed."""
     record = canonical_bytes(signed(validate(body), DOMAIN, sign))
@@ -126,6 +213,28 @@ def withdraw(body, sequence, sign) -> bytes:
     _check(sequence > original["sequence"], "advance withdrawal sequence")
     return publish({**dict(zip(KEY, _key(original))), "profile": PROFILE,
                     "sequence": sequence, "withdrawn": True}, sign)
+
+
+@dataclass(frozen=True)
+class RefreshError:
+    origin: str
+    index: int | None
+    error: str
+
+
+class Refresh(tuple):
+    """Per-entry refresh outcomes (as a tuple) with origin status and failures."""
+
+    def __new__(cls, outcomes, errors=(), sources=()):
+        obj = super().__new__(cls, outcomes)
+        obj.outcomes = tuple(outcomes)
+        obj.errors = tuple(errors)
+        obj.sources = dict(sources)
+        obj.complete = not obj.errors
+        return obj
+
+    def __repr__(self):
+        return f"Refresh(outcomes={self.outcomes!r}, errors={self.errors!r}, complete={self.complete!r})"
 
 
 @dataclass(frozen=True)
@@ -152,51 +261,85 @@ class Search:
     eligible: int
     truncated: bool
     coverage: str = "LOCAL_SNAPSHOT_ONLY"
+    complete: bool = True
+    reasons: tuple[str, ...] = ()
+    status: str = "MATCHED"
+    sources: tuple[tuple[str, str], ...] = ()
 
 
 def _rank(m):
     # Never reward the price, transaction volume, wallet balance, or a bid.
     def evidence(t):
         return (-min(t.useful, 8), -min(t.knc_backers, 3))
-    return (m.sponsored, m.state != "OBSERVED", evidence(m.track),
+    return (m.sponsored, _STATE_ORDER[m.state], evidence(m.track),
             evidence(m.settlement_track or Track()), m.offer_id, m.settlement_id or "", m.rail or ())
 
 
 class Directory:
     """Local cache of origin statements, including tombstones and contested heads."""
 
-    def __init__(self, verify):
+    def __init__(self, verify, eligible=None):
+        _check(eligible is None or callable(eligible), "eligible must be callable")
         self._verify = verify
+        self._eligible = eligible
         self._heads = {}
+        self._sources = {}
+        self._overflow = False
+        self._witness_overflow = set()
+
+    def _authenticate(self, packet):
+        _check(type(packet) is dict, "expected JSON object")
+        canon = canonical_bytes(packet)
+        _check(len(canon) <= LIMIT, "advertisement too large")
+        sig = packet.get("signature")
+        _check(type(sig) is str and bool(sig.strip())
+               and not sig.startswith("SYNTHETIC-PLACEHOLDER"), "missing signature")
+        body = {k: v for k, v in packet.items() if k != "signature"}
+        _recognizable_header(body)
+        domain = body["profile"].encode("ascii") + b"\0"
+        _check(self._verify(body["issuer"], domain + canonical_bytes(body), sig) is True,
+               "signature or role rejected")
+        return body, sig, canon
 
     def ingest(self, raw: bytes):
-        _check(type(raw) is bytes and len(raw) <= LIMIT, "bounded signed bytes required")
-        packet = strict_loads(raw)
-        _check(type(packet) is dict and raw == canonical_bytes(packet), "noncanonical offer")
-        _name(packet.get("issuer"))
-        body = checked(packet, DOMAIN, packet["issuer"], self._verify)
-        _header(body)
+        _check(type(raw) is bytes and len(raw) <= MANIFEST_LIMIT, "bounded signed bytes required")
+        packet = parse_json(raw)
+        body, sig, canon = self._authenticate(packet)
         key, seq = _key(body), body["sequence"]
-        _check(key in self._heads or len(self._heads) < 256, "catalog scope full")
+        if key not in self._heads and len(self._heads) >= MAX_KEYS:
+            self._overflow = True
+            raise ValueError("catalog scope full")
         prior, heads = self._heads.get(key, (0, {}))
         if seq < prior:
             return "STALE"
         if seq > prior:
             heads = {}
+            self._witness_overflow.discard(key)
         ref = digest(PROFILE + "/offer", body)
-        if len(heads) < 2:  # two witnesses suffice to quarantine equivocation
-            heads[ref] = raw
+        if ref in heads:
+            if sig not in heads[ref]:
+                if len(heads[ref]) < MAX_WITNESSES:
+                    heads[ref][sig] = canon
+                else:
+                    self._witness_overflow.add(key)
+        elif len(heads) < 2:  # two witnesses suffice to quarantine equivocation
+            heads[ref] = {sig: canon}
         self._heads[key] = seq, heads
         if len(heads) > 1:
             return "CONFLICT"
-        # A trusted issuer's unsupported successor must suppress the old head.
-        validate(body)
-        return "WITHDRAWN" if body.get("withdrawn") else "CURRENT"
+        # An authentic higher sequence always suppresses its predecessor first.
+        data = validate(body)
+        if data.get("withdrawn"):
+            return "WITHDRAWN"
+        if self._eligible is not None and self._eligible(_freeze(data)) is not True:
+            return "INELIGIBLE"
+        return "CURRENT"
 
     def snapshot(self):
         """Persist privately with an authenticated, rollback-protected checkpoint."""
-        return tuple(v for key in sorted(self._heads)
-                     for _, v in sorted(self._heads[key][1].items()))
+        return tuple(raw for key in sorted(self._heads)
+                     for _, witnesses in sorted(self._heads[key][1].items())
+                     for _, raw in sorted(witnesses.items()))
 
     def refresh(self, origins, fetch, *, max_contacts=8):
         """Fetch an additive manifest section through caller-supplied read-only I/O.
@@ -206,32 +349,85 @@ class Directory:
         Never contact a locator learned inside an advertisement.
         """
         _nat(max_contacts)
-        _check(type(origins) in (tuple, list) and len(origins) <= max_contacts <= 32,
+        _check(type(origins) in (tuple, list) and len(origins) <= max_contacts <= MAX_ORIGINS,
                "contact budget exceeded")
         for origin in origins:
             _url(origin, origin=True)
-        results = []
+        outcomes = []
+        errors = []
         for origin in dict.fromkeys(origins):
-            raw = fetch(origin + "/wwap/manifest")
-            _check(type(raw) is bytes and len(raw) <= 1024 * 1024, "bounded manifest required")
-            manifest = strict_loads(raw)
-            _check(type(manifest) is dict, "expected manifest")
-            records = manifest.get("service_catalog", [])
-            _check(type(records) is list and len(records) <= 32, "invalid service catalog")
-            for record in records:
-                results.append(self.ingest(canonical_bytes(record)))
-        return tuple(results)
+            try:
+                raw = fetch(origin + "/wwap/manifest")
+            except Exception as exc:
+                errors.append(RefreshError(origin, None, str(exc)))
+                self._sources[origin] = "unreachable"
+                continue
+            try:
+                _check(type(raw) is bytes and len(raw) <= MANIFEST_LIMIT,
+                       "bounded manifest required")
+                # Other sections may hold any number. A -0 stays a float, so that ingest refuses it.
+                manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs,
+                                      parse_int=lambda n: -0.0 if n == "-0" else int(n))
+                _check(type(manifest) is dict, "expected manifest")
+                records = manifest.get("service_catalog", [])
+                _check(type(records) is list, "invalid service catalog")
+            except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError,
+                    RecursionError) as exc:
+                errors.append(RefreshError(origin, None, str(exc)))
+                self._sources[origin] = "incomplete"
+                continue
+            origin_ok = True
+            if len(records) > MAX_CATALOG:
+                errors.append(RefreshError(origin, MAX_CATALOG, "invalid service catalog"))
+                origin_ok = False
+            for idx, record in enumerate(records[:MAX_CATALOG]):
+                try:
+                    outcomes.append(self.ingest(canonical_bytes(record)))
+                except (KeyError, TypeError, ValueError, UnicodeError) as exc:
+                    errors.append(RefreshError(origin, idx, str(exc)))
+                    origin_ok = False
+            self._sources[origin] = "searched" if origin_ok else "incomplete"
+        return Refresh(outcomes, errors, self._sources)
+
+    def _inspect_key(self, key, now):
+        _, heads = self._heads[key]
+        if len(heads) > 1:
+            for witnesses in heads.values():
+                for raw in witnesses.values():
+                    try:
+                        self._authenticate(parse_json(raw))
+                        return "CONFLICT", None, None
+                    except (TypeError, ValueError, UnicodeError):
+                        continue
+            return "UNAUTHENTIC", None, None
+        ref, witnesses = next(iter(heads.items()))
+        body = None
+        for raw in witnesses.values():
+            try:
+                body, _, _ = self._authenticate(parse_json(raw))
+                break
+            except (TypeError, ValueError, UnicodeError):
+                continue
+        if body is None:
+            return "UNAUTHENTIC", None, None
+        try:
+            data = validate(body)
+        except (TypeError, ValueError):
+            return "UNSUPPORTED", ref, body
+        if data.get("withdrawn"):
+            return "WITHDRAWN", ref, data
+        if now >= data["expires"]:
+            return "EXPIRED", ref, data
+        if self._eligible is not None and self._eligible(_freeze(data)) is not True:
+            return "INELIGIBLE", ref, data
+        return "ACTIVE", ref, data
 
     def _active(self, audience, now):
-        for (issuer, _, _, scope), (_, heads) in self._heads.items():
-            if audience != scope or len(heads) != 1:
+        for key in self._heads:
+            if key[3] != audience:
                 continue
-            ref, raw = next(iter(heads.items()))
-            try:
-                data = validate(checked(strict_loads(raw), DOMAIN, issuer, self._verify))
-            except (TypeError, ValueError):
-                continue
-            if not data.get("withdrawn") and now < data["expires"]:
+            status, ref, data = self._inspect_key(key, now)
+            if status == "ACTIVE":
                 yield ref, data
 
     def offer(self, ref, *, audience, now):
@@ -248,9 +444,11 @@ class Directory:
         return self.search(capability, **options).matches
 
     def search(self, capability, *, audience, now, scope, observer, role="service",
-             required=(), rows=(), trials=False, include_sponsored=False,
-             effect=None, proof=None, asset_id=None, issuers=None, settlers=None,
-             operation_state="NEW", limit=64, settlement_capability=None):
+               required=(), rows=(), trials=False, include_sponsored=False,
+               effect=None, proof=None, terms=None, release=None,
+               asset_id=None, rail_id=None, exponent=None, proof_policy=None, finality=None,
+               issuers=None, settlers=None, accept=None,
+               operation_state="NEW", limit=64, settlement_capability=None):
         """Rank new candidates. Never dispatch, replace, pay, or disclose."""
         _name(capability)
         _name(audience)
@@ -261,11 +459,71 @@ class Directory:
         _check(operation_state == "NEW", "reconcile the original operation first")
         _check(role in ROLES, "unknown role")
         _names(required)
+        for value in (effect, proof, terms, release, asset_id, rail_id,
+                      proof_policy, finality, settlement_capability):
+            if value is not None:
+                _name(value)
+        if exponent is not None:
+            _nat(exponent)
+            _check(exponent <= 18, "wrong exponent")
+        if accept is not None:
+            _check(callable(accept), "accept must be callable")
         for values in (issuers, settlers):
             if values is not None:
                 _names(values)
         tracks = assess(rows, observer=observer, scope=scope, now=now)
-        offers = list(self._active(audience, now))
+        offers = []
+        reasons = set()
+        if any(st != "searched" for st in self._sources.values()):
+            reasons.add("failed_source")
+        if self._overflow:
+            reasons.add("catalog_full")
+        expired_match = False
+        broken_settlers = {}
+
+        def _matches_primary_key(key):
+            k_issuer, k_role, k_cap, k_aud = key
+            if k_aud != audience or k_role != role or k_cap != capability:
+                return False
+            if issuers is not None and k_issuer not in issuers:
+                return False
+            if role == "settlement":
+                if settlers is not None and k_issuer not in settlers:
+                    return False
+                if settlement_capability is not None and k_cap != settlement_capability:
+                    return False
+            return True
+
+        def _matches_offer_fields(ad):
+            return ((effect is None or ad["effect"] == effect)
+                    and (proof is None or ad["proof"] == proof)
+                    and (terms is None or ad["terms"] == terms)
+                    and (release is None or ad["release"] == release))
+
+        for key in self._heads:
+            k_issuer, k_role, k_cap, k_aud = key
+            if k_aud != audience:
+                continue
+            status, ref, data = self._inspect_key(key, now)
+            if status == "ACTIVE":
+                offers.append((ref, data))
+                if key in self._witness_overflow and _matches_primary_key(key):
+                    reasons.add("witness_overflow")
+            elif _matches_primary_key(key):
+                if status == "CONFLICT":
+                    reasons.add("conflict")
+                elif status == "UNSUPPORTED":
+                    reasons.add("unsupported_head")
+                elif status == "EXPIRED" and _matches_offer_fields(data):
+                    expired_match = True
+            elif (role in ("service", "adapter") and k_role == "settlement"
+                  and (settlers is None or k_issuer in settlers)
+                  and (settlement_capability is None or k_cap == settlement_capability)):
+                if status == "CONFLICT":
+                    broken_settlers.setdefault(k_issuer, set()).add("conflict")
+                elif status == "UNSUPPORTED":
+                    broken_settlers.setdefault(k_issuer, set()).add("unsupported_head")
+
         rails = {}
         for sid, s in offers:
             if (s["role"] == "settlement" and (settlers is None or s["issuer"] in settlers)
@@ -274,10 +532,21 @@ class Directory:
                     rails.setdefault(_rail_key(r), []).append((sid, s, r))
         matches = []
 
-        def add(ref, ad, rail=None, sid=None, s=None):
+        def _rail_matches(rail):
+            return ((asset_id is None or rail["asset_id"] == asset_id)
+                    and (rail_id is None or rail["rail_id"] == rail_id)
+                    and (exponent is None or rail["exponent"] == exponent)
+                    and (proof_policy is None or rail["proof_policy"] == proof_policy)
+                    and (finality is None or rail["finality"] == finality))
+
+        def add(ref, ad, rail=None, rail_obj=None, sid=None, s=None):
             sponsored = ad["sponsored"] or bool(s and s["sponsored"])
             if sponsored and not include_sponsored:
                 return
+            if accept is not None:
+                if accept(_freeze(ad), _freeze(s) if s is not None else None,
+                          _freeze(rail_obj) if rail_obj is not None else None) is not True:
+                    return
             provider, settler = _subject(ad, rail), _subject(s, rail) if s else None
             track = tracks.get(provider, Track())
             other = tracks.get(settler, Track()) if s else None
@@ -285,30 +554,66 @@ class Directory:
             if any(t.adverse for t in both):
                 return
             observed = all(t.useful and not t.unknown for t in both)
-            if observed or trials:
-                _check(len(matches) < 4096, "candidate budget exceeded, narrow the query")
-                matches.append(Match(provider, settler, ref, sid, rail,
-                                     "OBSERVED" if observed else "TRIAL", track, other, sponsored))
+            expired = (not observed and not any(t.unknown for t in both)
+                       and all(t.useful or t.expired for t in both)
+                       and any(t.expired for t in both))
+            if observed:
+                state = "OBSERVED"
+            elif expired:
+                state = "EXPIRED"
+            elif trials:
+                state = "TRIAL"
+            else:
+                return
+            _check(len(matches) < MAX_CANDIDATES, "candidate budget exceeded, narrow the query")
+            matches.append(Match(provider, settler, ref, sid, rail, state, track, other, sponsored))
 
+        no_payment_filter = (asset_id is None and rail_id is None and exponent is None
+                             and proof_policy is None and finality is None
+                             and not required and settlers is None and settlement_capability is None)
         for ref, ad in offers:
             if (ad["role"] != role or ad["capability"] != capability
                     or (issuers is not None and ad["issuer"] not in issuers)
-                    or (effect is not None and ad["effect"] != effect)
-                    or (proof is not None and ad["proof"] != proof)):
+                    or not _matches_offer_fields(ad)):
                 continue
-            if not ad["rails"] and asset_id is None and not required and settlers is None and settlement_capability is None:
+            if not ad["rails"] and no_payment_filter:
                 add(ref, ad)
             for rail in ad["rails"]:
-                if asset_id is not None and rail["asset_id"] != asset_id:
+                if not _rail_matches(rail):
                     continue
                 key = _rail_key(rail)
                 if role == "settlement":
-                    if (settlement_capability is None or settlement_capability == capability) and (set(required) <= set(rail["operations"])
+                    if ((settlement_capability is None or settlement_capability == capability)
+                            and set(required) <= set(rail["operations"])
                             and (settlers is None or ad["issuer"] in settlers)):
-                        add(ref, ad, key)
+                        add(ref, ad, key, rail)
                 else:
+                    for allowed in rail["allowed_issuers"]:
+                        if allowed in broken_settlers:
+                            reasons.update(broken_settlers[allowed])
                     for sid, s, payment in rails.get(key, ()):
                         if (s["issuer"] in rail["allowed_issuers"]
                                 and set(required).union(rail["operations"]) <= set(payment["operations"])):
-                            add(ref, ad, key, sid, s)
-        return Search(tuple(sorted(matches, key=_rank)[:limit]), len(matches), len(matches) > limit)
+                            add(ref, ad, key, rail, sid, s)
+
+        complete = not reasons
+        if matches:
+            search_status = "MATCHED"
+        elif not self._heads and not any(st == "searched" for st in self._sources.values()):
+            search_status = "NOTHING_SEARCHED"
+        elif "conflict" in reasons:
+            search_status = "IN_CONFLICT"
+        elif expired_match:
+            search_status = "EXPIRED_ONLY"
+        else:
+            search_status = "NOTHING_FOUND"
+        return Search(
+            tuple(sorted(matches, key=_rank)[:limit]),
+            len(matches),
+            len(matches) > limit,
+            "LOCAL_SNAPSHOT_ONLY",
+            complete,
+            tuple(sorted(reasons)),
+            search_status,
+            tuple(sorted(self._sources.items())),
+        )

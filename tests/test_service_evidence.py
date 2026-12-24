@@ -31,7 +31,7 @@ def test_qualified_refusal_and_wrong_reason_are_different():
 def test_observer_scope_time_and_revision_separate():
     assert not view(replace(GOOD, observer="other"), replace(GOOD, scope="another"))
     assert not view(PAID, now=0)
-    assert view(PAID, now=4)[SERVICE] == Track(unknown=1)
+    assert view(PAID, now=4)[SERVICE] == Track(useful=1)
     assert view(PAID, now=5)[SERVICE] == Track(useful=1, knc_backers=1, knc_micro=30)
     assert view(PAID, now=10)[SERVICE] == Track(expired=1)
     other = replace(SERVICE, release="r2")
@@ -129,3 +129,85 @@ def test_later_loss_of_reason_evidence_withdraws_support_for_refusal():
     assert view(PAID, lost, now=5)[SERVICE] == Track(useful=1, knc_backers=1, knc_micro=30)
     extended = PAID.correct(observed=9, expires=20)
     assert view(PAID, extended, now=11)[SERVICE] == Track(unknown=1)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("observer", "other"), ("scope", "other"), ("series", "OTHER"),
+    ("authority", "other"), ("root", "other"), ("unit", "other"),
+    ("subject", replace(SERVICE, issuer="other")),
+])
+def test_correct_refuses_identity_change(field, value):
+    with pytest.raises(ValueError):
+        PAID.correct(**{field: value})
+
+
+def test_imported_cross_identity_prior_holds_both_histories():
+    moved = replace(PAID, revision=2, prior=PAID.fingerprint(), unit="other", net_micro=0)
+    result = view(PAID, moved)
+    assert result == {SERVICE: Track(unknown=2)}
+    # A cross-identity prior in another observer or scope never affects this observer/scope.
+    other_scope = replace(moved, scope="unrelated")
+    other_observer = replace(moved, observer="unrelated")
+    assert view(PAID, other_scope, other_observer) == {
+        SERVICE: Track(useful=1, knc_backers=1, knc_micro=30)
+    }
+
+
+def test_expired_and_refunded_edges_do_not_block_current_paid_support():
+    buyer_subject = replace(SERVICE, issuer="outside")
+    reverse_expired = replace(PAID, subject=buyer_subject, group=SERVICE.issuer,
+                              root="rev-exp", observed=1, mature=2, expires=5)
+    assert view(PAID, reverse_expired, now=7)[SERVICE] == Track(
+        useful=1, knc_backers=1, knc_micro=30
+    )
+    reverse_live = replace(PAID, subject=buyer_subject, group=SERVICE.issuer,
+                           root="rev-ref", observed=1, mature=2, expires=10)
+    reverse_refunded = reverse_live.correct(observed=6, net_micro=0)
+    assert view(PAID, reverse_live, reverse_refunded, now=7)[SERVICE] == Track(
+        useful=1, knc_backers=1, knc_micro=30
+    )
+    # Disputed, payment-disputed, non-final and held reverse edges still block circular support.
+    for edge in (
+        [replace(reverse_live, disputed=True)],
+        [replace(reverse_live, payment_disputed=True)],
+        [replace(reverse_live, final=False)],
+        [reverse_live, replace(reverse_live, net_micro=10)],
+    ):
+        assert view(PAID, *edge, now=7)[SERVICE] == Track(useful=1)
+
+
+def test_expired_conflict_counts_as_expired_once_per_subject():
+    old_a = replace(GOOD, root="old-unit", observed=1, mature=2, expires=5)
+    old_b = replace(old_a, outcome="adverse")
+    live = replace(GOOD, root="live-unit", observed=6, mature=6, expires=20)
+    assert view(live, old_a, old_b, now=7)[SERVICE] == Track(useful=1, expired=1)
+    # Two distinct subjects in an expired conflict each count once as expired.
+    other_sub = replace(SERVICE, issuer="other")
+    old_other = replace(old_a, subject=other_sub)
+    assert view(old_a, old_other, now=7) == {
+        SERVICE: Track(expired=1),
+        other_sub: Track(expired=1),
+    }
+
+
+def test_immature_payment_preserves_useful_work():
+    assert view(PAID, now=4)[SERVICE] == Track(useful=1)
+    assert view(PAID, now=5)[SERVICE] == Track(useful=1, knc_backers=1, knc_micro=30)
+
+
+def test_revision_rules_other_role_fork_excluded_seller_and_authority_gaps():
+    for bad in (
+        replace(PAID.correct(), revision=3),
+        replace(PAID, revision=2, prior=PAID.fingerprint(), subject=replace(SERVICE, issuer="changed")),
+        PAID.correct(mature=3),
+        PAID.correct(kind="principal"),
+        PAID.correct(funding="sponsored"),
+    ):
+        assert all(t == Track(unknown=1) for t in view(PAID, bad).values())
+    adapter = replace(PAID, subject=replace(SERVICE, role="adapter"), net_micro=0)
+    assert view(PAID, adapter, replace(adapter, outcome="unknown"))[SERVICE].knc_micro == 0
+    endowment_seller = replace(PAID, subject=replace(SERVICE, issuer=ENDOWMENT))
+    assert view(endowment_seller)[endowment_seller.subject].knc_micro == 0
+    assert view(PAID, replace(PAID, authority="distinct-source"))[SERVICE].useful == 2
+
+

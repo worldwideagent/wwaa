@@ -122,3 +122,25 @@ def test_observe_cli_compares_independent_input_without_attesting_it():
         assert record["status"] == status and record["independently_verified"] is False
     for raw in (b'{"deliveries":1,"deliveries":2}', b" " * 65537, b'{"amount":false}'):
         assert subprocess.run(args, input=raw, capture_output=True, timeout=15).returncode == 1
+    with pytest.raises(ValueError, match="expected_answers"):
+        verticals.evaluate("standing", {"expected_answers": {}})
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_vertical_integration_maps_native_fields_and_runs_controls(tmp_path, slug):
+    import os
+    folder = tmp_path / slug
+    verticals.initialize(slug, folder)
+    for case in ("correct", "contradicting", "incomplete"):
+        assert (folder / "native" / f"{case}.json").is_file()
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    raw = subprocess.check_output([sys.executable, "-B", str(folder / "integration.py")],
+                                  env=env, cwd=tmp_path, timeout=15)
+    result = json.loads(raw)
+    assert result["implementation_verified"] is False
+    assert result["terms_resolved"] is False
+    assert result["independently_verified"] is False
+    assert result["native_controls"]["correct"]["status"] == "MATCH"
+    assert result["native_controls"]["contradicting"]["status"] == "CONTRADICTION"
+    assert result["native_controls"]["incomplete"]["status"] == "INCONCLUSIVE"
+

@@ -12,16 +12,14 @@ import sys
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
-from wwaa_core import services
-from wwaa_core.canonical import canonical_bytes, strict_loads
+from wwaa_core import services, verticals
+from wwaa_core.canonical import canonical_bytes
 from wwaa_core.service_evidence import Subject, Use, assess
-from wwaa_core.verticals import evaluate
 
 SEARCH = inspect.signature(services.Directory.search).parameters
-HEAD = ("issuer", "role", "capability", "audience")
 RENAMED = {"operations": "required"}
-OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "issuers", "settlers",
-           "include_sponsored", "operations")
+OPTIONS = ("effect", "proof", "terms", "release", "asset_id", "rail_id", "exponent",
+           "proof_policy", "finality", "issuers", "settlers", "include_sponsored", "operations")
 
 
 class Refused(Exception):
@@ -58,7 +56,7 @@ class Trust:
 
 def parsed(raw):
     try:
-        return strict_loads(raw)
+        return services.parse_json(raw)
     except (TypeError, ValueError, UnicodeError) as e:
         raise Refused("MALFORMED", e) from None
 
@@ -150,10 +148,7 @@ def directory_run(now, trust, steps, query):
             "settler": settler and settler["issuer"], "settler_sequence": settler and settler["sequence"],
             "rail": m.rail and dict(zip(services.RAIL, m.rail)), "sponsored": m.sponsored,
         })
-    value = {"candidates": found}
-    if hasattr(result, "complete"):
-        value["complete"] = result.complete
-    return value
+    return {"candidates": found, "complete": result.complete}
 
 
 def directory_export(now, trust, steps):
@@ -202,8 +197,10 @@ def evidence_assess(observer, scope, now, rows):
 
 
 def case_evaluate(slug, facts):
+    if slug not in verticals.PROFILES:
+        raise Refused("UNSUPPORTED", f"unknown case {slug}")
     try:
-        return {"result": evaluate(slug, facts)["status"]}
+        return {"result": verticals.evaluate(slug, facts)["status"]}
     except (KeyError, TypeError, ValueError) as e:
         raise Refused("MALFORMED", e) from None
 
