@@ -125,6 +125,7 @@ The exporter checks the delegated node key, signed checkpoint, linked receipt an
 
 - [Specification directory and page citations](spec/v5.6/index.md)
 - [Closure and replacement under v5.6](COMMERCE.md)
+- [Weigh evidence before you rely on it](RELIANCE.md), an experimental helper for proposed CORE-103
 - [Archived v5.3 citations](spec/v5.3/index.md)
 - [Typed protocol modules](wwaa_core/)
 - [Client and transports](wwaa_client/)
