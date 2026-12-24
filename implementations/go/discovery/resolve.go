@@ -133,21 +133,50 @@ func ExportState(now uint64, steps []Step, a wire.Auth) (PortableState, error) {
 	return PortableState{Records: j.Portable()}, nil
 }
 
-// ImportState replays portable held records in the same way as arriving records.
-// Without an authenticated checkpoint for retired keys, later answers are incomplete.
-func ImportState(state PortableState, a wire.Auth, now uint64) (*Journal, error) {
+// ImportState replays portable held records from a predecessor.
+// A readable record that this reader cannot authenticate marks its key refused
+// until an authentic record for that key arrives from a source. An
+// unrecognizable record marks the handed-over state incomplete. When every
+// record is authentic and no incomplete statement is given, answers stay complete.
+func ImportState(state PortableState, a wire.Auth, now uint64, statements ...Statement) (*Journal, error) {
 	if a == nil || now > wire.Max {
 		return nil, wire.Err("RUN_INPUT")
 	}
-	j := &Journal{missingCheckpoint: true}
+	j := new(Journal)
+	var lost []wire.Key
 	for _, record := range state.Records {
-		_ = j.Add(a, "portable", now, []byte(record))
+		raw := []byte(record)
+		r, envelopeErr := wire.Envelope(raw)
+		if envelopeErr != nil && envelopeErr.Error() != "RECORD_SIZE" {
+			j.statement.UnrecognizedRecord = true
+			continue
+		}
+		if a.Verify(r.Key, r.Message(), r.Signature) != nil {
+			if !slices.Contains(lost, r.Key) {
+				lost = append(lost, r.Key)
+			}
+			continue
+		}
+		_ = j.Add(a, "handover", now, raw)
+	}
+	for _, k := range lost {
+		if !slices.Contains(j.refusedKeys, k) {
+			j.refusedKeys = append(j.refusedKeys, k)
+		}
+	}
+	for k, h := range j.heads {
+		if slices.Contains(lost, k) {
+			h.needsReread = true
+		}
+	}
+	for _, s := range statements {
+		j.NotePredecessor(s)
 	}
 	return j, nil
 }
 
 func accepted(list []string, s string) bool {
-	return len(list) == 0 || slices.Contains(list, s)
+	return list == nil || slices.Contains(list, s)
 }
 
 func fields(q Query, o wire.Offer) bool {
@@ -167,15 +196,15 @@ func operations(required []string, available []string) bool {
 	return true
 }
 func freeExcluded(q Query) bool {
-	return q.Paid == "paid" || q.Asset != "" || q.Rail != "" || len(q.Operations) != 0 || len(q.Settlers) != 0
+	return q.Paid == "paid" || q.Asset != "" || q.Rail != "" || len(q.Operations) != 0 || q.Settlers != nil
 }
 
 func relevant(q Query, k wire.Key) bool {
-	if k.Audience != q.Audience || !accepted(q.Issuers, k.Issuer) && k.Role != "settlement" {
+	if k.Audience != q.Audience || !accepted(q.Issuers, k.Issuer) && (k.Role != "settlement" || q.Role == "settlement") {
 		return false
 	}
 	if q.Role == "settlement" {
-		return k.Role == "settlement" && k.Capability == q.Capability
+		return k.Role == "settlement" && k.Capability == q.Capability && accepted(q.Settlers, k.Issuer)
 	}
 	if k.Role == "settlement" {
 		return q.Paid != "free" && accepted(q.Settlers, k.Issuer)
@@ -210,18 +239,34 @@ func settlementCanHide(q Query, bank wire.Key, snapshot Snapshot) bool {
 }
 
 func completeness(j *Journal, snapshot Snapshot, q Query) bool {
-	if j.missingCheckpoint {
+	if j.statement.Incomplete() {
 		return false
 	}
 	keys := map[string]wire.Key{}
 	for k, h := range j.heads {
 		keys[wire.Ref(h.records[0].Body)] = k
 	}
+	for _, k := range j.refusedKeys {
+		raw, _ := wire.Canon(k)
+		keys[wire.Ref(raw)] = k
+		if k.Role == "settlement" && q.Role != "settlement" {
+			if settlementCanHide(q, k, snapshot) {
+				return false
+			}
+			continue
+		}
+		if relevant(q, k) {
+			return false
+		}
+	}
 	for _, issue := range snapshot.Issues {
 		if issue.Reason == "EXPIRED" || issue.Reason == "WITHDRAWN" || issue.Reason == "ENDPOINT_POLICY" {
 			continue
 		}
-		k := keys[issue.Ref]
+		k, ok := keys[issue.Ref]
+		if !ok {
+			return false
+		}
 		if k.Role == "settlement" && q.Role != "settlement" {
 			if settlementCanHide(q, k, snapshot) {
 				return false

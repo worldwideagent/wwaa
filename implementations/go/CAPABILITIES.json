@@ -8,15 +8,15 @@
     },
     {
       "clause": "PROFILE 2 updates and portable state",
-      "feature": "authenticated sequence fencing, later-version and malformed-body suppression, conflicts, multiple signatures, restart, export, and import"
+      "feature": "authenticated sequence fencing, authentic oversized and malformed-body suppression, conflicts, eight retained signatures per body with refused-signature replacement, loss-aware restart, export, and import"
     },
     {
       "clause": "PROFILE 3 and examination directory.run",
-      "feature": "service, adapter, and settlement queries; all declared hard filters; paid joins; free offers; sponsorship; query-scoped completeness; and settlement conflicts that hide an answer only when a fitting rail allows that issuer"
+      "feature": "service, adapter, and settlement queries; all declared hard filters; empty issuer and settler lists; paid joins; free offers; sponsorship; duplicate-looking candidates from distinct settlement records; query-scoped completeness; and settlement conflicts that hide an answer only when a fitting rail allows that issuer"
     },
     {
       "clause": "PROFILE 4 and examination evidence.assess",
-      "feature": "histories by unit and role, one subject, local revision names, correction limits, expired broken histories, multi-fee withholding, parties, KNC-GENESIS circles, rows up to the assessment time, and exact decimal totals"
+      "feature": "histories by unit and role, one subject, local revision names and cross-history digest references, permanent correction damage, correction limits, expired broken histories, multi-fee withholding, permanent parties, KNC-GENESIS circles with mixed-expiry broken rows, rows up to the assessment time, and exact decimal totals"
     },
     {
       "clause": "PROFILE 4 evidence scope",
@@ -24,7 +24,7 @@
     },
     {
       "clause": "CONFORMANCE comparison rule",
-      "feature": "embedded nine cases, 27 comparisons, strict observation types, missing facts, and contradiction precedence"
+      "feature": "embedded nine cases, 27 comparisons, strict observation types, space-only text as an established value, missing facts, and contradiction precedence"
     },
     {
       "clause": "examination interface",

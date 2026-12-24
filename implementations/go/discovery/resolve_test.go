@@ -138,30 +138,58 @@ func TestResolveCompleteness(t *testing.T) {
 
 func TestPortableImport(t *testing.T) {
 	o := sample()
-	state, err := ExportState(2, []Step{ingest(t, o)}, wire.Pins{pin(o)})
+	pins := wire.Pins{pin(o)}
+	state, err := ExportState(2, []Step{ingest(t, o)}, pins)
 	if err != nil || len(state.Records) != 1 {
 		t.Fatal(state, err)
 	}
-	j, err := ImportState(state, wire.Pins{pin(o)}, 2)
+	j, err := ImportState(state, pins, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), wire.Pins{pin(o)})
-	if err != nil || len(got.Candidates) != 1 || got.Complete {
-		t.Fatalf("import without checkpoint: %#v, %v", got, err)
+	got, err := ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
+	if err != nil || len(got.Candidates) != 1 || !got.Complete {
+		t.Fatalf("complete import became incomplete: %#v, %v", got, err)
 	}
 	saved, err := j.Save()
 	if err != nil {
 		t.Fatal(err)
 	}
-	j, err = Restore(saved, wire.Pins{pin(o)})
+	j, err = Restore(saved, pins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), wire.Pins{pin(o)})
-	if err != nil || len(got.Candidates) != 1 || got.Complete {
-		t.Fatalf("restored import without checkpoint: %#v, %v", got, err)
+	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
+	if err != nil || len(got.Candidates) != 1 || !got.Complete {
+		t.Fatalf("restored complete import became incomplete: %#v, %v", got, err)
 	}
+
+	j, err = ImportState(state, pins, 2, Statement{MissingRetiredFloor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
+	if err != nil || len(got.Candidates) != 1 || got.Complete {
+		t.Fatalf("import without retired-key floor stayed complete: %#v, %v", got, err)
+	}
+	saved, err = j.Save()
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err = Restore(saved, pins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveJournal(j, 2, rawQuery(t, basicQuery("service")), pins)
+	if err != nil || len(got.Candidates) != 1 || got.Complete {
+		t.Fatalf("restored import without retired-key floor stayed complete: %#v, %v", got, err)
+	}
+	j.SourcesRead()
+	got, err = ResolveJournal(j, 3, rawQuery(t, basicQuery("service")), pins)
+	if err != nil || len(got.Candidates) != 1 || got.Complete {
+		t.Fatalf("source read cleared missing retired-key floor: %#v, %v", got, err)
+	}
+
 	var decoded PortableState
 	raw, _ := json.Marshal(state)
 	if err := json.Unmarshal(raw, &decoded); err != nil || len(decoded.Records) != 1 {

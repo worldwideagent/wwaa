@@ -224,10 +224,14 @@ func Envelope(b []byte) (Record, error) {
 	}
 	m["signature"], _ = Canon(r.Signature)
 	signed, e := Canon(m)
-	if e != nil || len(signed) > MaxRecordBytes {
+	if e != nil {
 		return Record{}, Err("RECORD_SIZE")
 	}
-	return Record{h, body, r.Signature, Raw(b).Clone(), nil}, nil
+	r = Record{h, body, r.Signature, Raw(b).Clone(), nil}
+	if len(signed) > MaxRecordBytes {
+		return r, Err("RECORD_SIZE")
+	}
+	return r, nil
 }
 
 func parseRecordBody(r Record) (Record, error) {

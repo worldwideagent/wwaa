@@ -18,4 +18,17 @@ The limits of this independence:
 - Both programs use Ed25519, SHA-256 and RFC 8785, but not the same code: the Go standard library here, the libraries of the Python SDK there.
 - The later corrections were made with knowledge of the examination. Only the frozen version is the result of the text alone.
 
+## The versions after the frozen one
+
+All of them were made by outside coding agents in a folder of their own, from the text, without the Python SDK.
+
+| Version | What the builder had | What it did not have |
+| --- | --- | --- |
+| Second | The corrected text and the 437 cases of that time. A file with the answers of both programs from the first comparison lay in the folder. The log shows that the builder saw its name in a listing and never opened it | The SDK |
+| Third | The text as it was after the first generated inputs, a list of the changed sentences, the 437 cases | The SDK, that file, the 53 newer cases, every generated input |
+| Fourth | The text as it was after the final review, a list of the changed sentences, the 437 cases | The SDK, the 81 newer cases, every generated input |
+| Handover of the fourth | The same, and the two rules about a handover in words | The same |
+
+A passed case of a later version is a test against a relapse. What each version could show without knowing the question is in the [report](https://github.com/worldwideagent/wwaa-spec/blob/integration/core-104-independent-conformance/conformance/independent-implementation/reports/core-104/CORE-104-INDEPENDENT-GO-IMPLEMENTATION.md).
+
 `inputs.sha256` lists the digests of the first task, the digest list and the isolation check as they were before the start.

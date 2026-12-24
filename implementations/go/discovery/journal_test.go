@@ -89,7 +89,9 @@ func TestJournal(t *testing.T) {
 	}
 	check()
 	data, _ := j.Save()
-	if _, e := Restore(data, wire.Pins{}); e == nil {
-		t.Fatal("lost trust")
+	restored, e := Restore(data, wire.Pins{})
+	got, resolveErr := ResolveJournal(restored, 4, rawQuery(t, basicQuery("service")), wire.Pins{})
+	if e != nil || resolveErr != nil || got.Complete {
+		t.Fatal("lost key status was not retained as incomplete")
 	}
 }

@@ -269,6 +269,18 @@ func correctionsAllowed(chain []Observation) bool {
 	return true
 }
 
+func globalRevision(s string) bool {
+	if len(s) != len("sha256:")+64 || s[:len("sha256:")] != "sha256:" {
+		return false
+	}
+	for _, c := range []byte(s[len("sha256:"):]) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *history) prepare() {
 	deduped, ok := dedupeRows(h.rows)
 	if ok {
@@ -471,7 +483,9 @@ func Assess(raw []byte) ([]Assessment, error) {
 	for k, h := range groups {
 		h.prepare()
 		for _, r := range h.rows {
-			heldBy[r.Revision] = append(heldBy[r.Revision], k)
+			if globalRevision(r.Revision) {
+				heldBy[r.Revision] = append(heldBy[r.Revision], k)
+			}
 		}
 	}
 	for k, h := range groups {
@@ -525,9 +539,7 @@ func Assess(raw []byte) ([]Assessment, error) {
 			continue
 		}
 		for _, r := range h.rows {
-			if !rowExpired(r, in.Now) {
-				pays.pay(r)
-			}
+			pays.pay(r)
 		}
 	}
 	pays.solve()

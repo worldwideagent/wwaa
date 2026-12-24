@@ -1,40 +1,45 @@
 Final checks
 
-Environment, from the module directory: GOCACHE=$PWD/../.gocache GOTMPDIR=$PWD/../.gotmp GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local GOTELEMETRY=off
+Run inside the module directory:
 
 $ gofmt -l .
 exit 0
 (no output)
 
-$ go build ./...
+$ go build -buildvcs=false ./...
 exit 0
 
 $ go vet ./...
 exit 0
 
-$ go test ./...
+$ go test -count=1 ./...
 exit 0
 ?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
 ?   	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	0.490s
-ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	(cached)
-ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	(cached)
-ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	(cached)
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.131s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	0.324s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	1.625s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	0.710s
 ?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/wire	(cached)
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	1.732s
 
-$ go test -race ./...
+$ go test -race -count=1 ./...
 exit 0
 ?   	github.com/worldwideagent/wwaa/implementations/go	[no test files]
 ?   	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-exam	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.562s
-ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	(cached)
-ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	(cached)
-ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	(cached)
+ok  	github.com/worldwideagent/wwaa/implementations/go/cmd/wwap-go	1.525s
+ok  	github.com/worldwideagent/wwaa/implementations/go/conformance	1.757s
+ok  	github.com/worldwideagent/wwaa/implementations/go/discovery	4.934s
+ok  	github.com/worldwideagent/wwaa/implementations/go/evidence	2.480s
 ?   	github.com/worldwideagent/wwaa/implementations/go/examples/generate	[no test files]
-ok  	github.com/worldwideagent/wwaa/implementations/go/wire	(cached)
+ok  	github.com/worldwideagent/wwaa/implementations/go/wire	2.691s
 
-$ ./exam.sh
+$ go build -buildvcs=false -trimpath -o ../wwap-exam ./cmd/wwap-exam
+exit 0
+
+Run from the parent directory:
+
+$ python3 suite/runners/run.py --impl go=./wwap-exam --signer all --expect-open 0 --out exam-result.json
 exit 0
 Directions:
 Signer/From    Consumer/To     Pass  Fail Unsup  Open HO-Ok HO-Fl HO-Un
@@ -48,4 +53,4 @@ Untested (unsupported) by program:
   go: operations=none; query_options=none
 Result written to exam-result.json
 
-After these commands, the observer and scope filters were removed and put back. gofmt -l . again listed no files. The restored tests TestZeroAmountIsNotASecondFee and TestOtherObserverAndScopeAreUnused passed. The rule removals are in RESULT-3.md.
+Rule-removal checks were run in a disposable copy for rules 1, 3, and 4 (5 checks total). Each removal caused TestImportStateUnauthenticRecordMarksKeyIncomplete, TestImportStateUnrecognizedRecordMakesHandoverIncomplete, TestCompleteHandoverEveryRecordAuthenticStaysComplete, or TestRestartPreservesSavedRefusedKeyUntilAuthenticArrival to fail.

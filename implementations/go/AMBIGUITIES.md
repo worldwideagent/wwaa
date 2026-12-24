@@ -51,8 +51,9 @@ Checked against the source after the register was saved.
 | AMB-037 | The process speaks manifest GET, not quote, consult, capture or refund. | None. |
 | AMB-038 | A higher revision replaces a unit for future counts. The old revision stays in the input. A changed offer hash does not reuse the old subject. | None. |
 | AMB-039 | The Python paths are not executed. | None. |
-| AMB-040 | A citation of a revision held by another unit or subject keeps both histories unresolved. No later amount releases them. | The text does not say which row would be the original owner's reversal. |
-| AMB-041 | An expired row still makes its issuer a party of the unit, so that funder gets no paid support. | The expiry sentence is explicit about old purchases. It does not say an expired issuer stops being a party. |
+| AMB-040 | An ordinary revision name is local to its unit and role. An exact `sha256:` digest reference that crosses histories breaks both. No row releases that damage. | Settled by the new private-accounting sentence and Counting rule 1. |
+| AMB-041 | An expired row still makes its issuer a party of the unit, so that funder gets no paid support. | Settled by the new party sentence in Counting rule 6. |
+| AMB-042 | Only the profile's exact `sha256:` digest form is treated as a reference that can identify a row anywhere. Other revision strings stay local names. | Other globally identifying reference forms are not defined. |
 
 ## AMB-001
 
@@ -772,7 +773,7 @@ Checked against the source after the register was saved.
 
 **Ask.** "Name the row that reverses a citation of another unit or subject. Until that record exists, both histories stay unresolved."
 
-**Settled.** Open.
+**Settled.** “Nothing in this profile reverses a correction that leads to another unit or subject. The histories that it breaks stay broken, and new evidence needs a new unit.” Counting rule 1 also says: “A reference that identifies one row anywhere, for example by a digest, can lead to a row of another history. Then both histories are broken.”
 
 ## AMB-041
 
@@ -790,7 +791,21 @@ Checked against the source after the register was saved.
 
 **Ask.** "Does an expired subject still make its issuer a party of the unit, or does expiry remove that issuer from the independence test as well as from the payment graph?"
 
-**Settled.** Open.
+**Settled.** “Whoever took part in a unit stays a party of it, also when that part has expired.”
+
+## AMB-042
+
+**Sentence.** PROFILE.md, Counting rule 1. “A reference that identifies one row anywhere, for example by a digest, can lead to a row of another history. Then both histories are broken.”
+
+**Undefined.** The profile defines `sha256:` followed by 64 lowercase hexadecimal digits as a digest form for labels and references. It does not list other reference forms that identify a row across histories. The examination interface describes `corrects` as text and gives no other global-reference grammar.
+
+**Readings.** (A) Only the exact digest form is a global reference. Every other string is a revision name local to its unit and role. (B) Other identifier forms can also be global when both parties understand them.
+
+**Divergence.** A non-digest reference shared by two histories breaks both under one reading and only the citing history under the other.
+
+**Provisional choice.** Reading (A). It uses the only global-reference form defined by this profile and avoids treating an ordinary shared name as a citation. Code: `evidence/assess.go`.
+
+**Still open.** Name any reference form besides the exact digest form that can identify one row anywhere.
 
 ## Differences that survived inspection
 

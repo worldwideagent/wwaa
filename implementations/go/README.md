@@ -7,7 +7,7 @@ This module implements the corrected service-discovery profile with the Go stand
 Run from this directory:
 
 ```sh
-export GOCACHE=$PWD/.gocache GOTMPDIR=$PWD/.gotmp
+export GOCACHE=$PWD/../.gocache GOTMPDIR=$PWD/../.gotmp
 export GOFLAGS=-mod=mod GOPROXY=off GOTOOLCHAIN=local GOTELEMETRY=off
 mkdir -p "$GOCACHE" "$GOTMPDIR"
 gofmt -l .
@@ -39,10 +39,10 @@ The consumer does not follow redirects or advertised endpoints. Loopback HTTP is
 
 ## Library use
 
-- `wire.Parse`, `wire.ParseBody`, and `wire.Canonical` enforce JSON, schema, number, endpoint, and size rules. `wire.Auth` and `wire.Signer` keep authentication outside the record.
-- `discovery.Resolve` searches all three roles and applies every supported query requirement. `discovery.ResolveJournal` searches imported or existing state. Unknown requirements are not discarded.
-- `discovery.ExportState` and `discovery.ImportState` transfer held signed records. Imported answers stay incomplete without an authenticated checkpoint for retired keys.
-- `evidence.Assess` counts one observer, one scope, and one time. A history is one economic unit and one role. Intact histories count by the last row. Broken histories, several fees, parties, and `KNC-GENESIS` circles withhold paid support and keep the useful count. Row amounts are decimal text, each at most 9007199254740991. Totals use exact integer arithmetic and are decimal text.
+- `wire.Parse`, `wire.ParseBody`, and `wire.Canonical` enforce JSON, schema, number, endpoint, and size rules. `wire.Auth` and `wire.Signer` keep authentication outside the record. The journal authenticates an oversized recognizable record before retaining it as an unusable sequence head. It keeps at most eight signatures per body and replaces a currently refused signature with a new authentic one.
+- `discovery.Resolve` searches all three roles and applies every supported query requirement. Omitted issuer and settler lists are unrestricted; present empty lists accept nobody. With the settlement role, the settler list filters the offer issuer. `discovery.ResolveJournal` searches imported or existing state. Unknown requirements are not discarded.
+- `discovery.ExportState` and `discovery.ImportState` transfer held signed records. A handover without a predecessor statement stays complete. An explicit predecessor statement (`discovery.Statement`) or restart loss holds answers incomplete until sources are read again, except that a missing retired-key floor stays incomplete.
+- `evidence.Assess` counts one observer, one scope, and one time. A history is one economic unit and one role. Intact histories count by the last row. Broken histories, several fees, parties, and `KNC-GENESIS` circles withhold paid support and keep the useful count. Expired participants remain parties. A partly unexpired broken history contributes every row to the circle graph. Row amounts are exact decimal text, each at most 9007199254740991. Totals use exact integer arithmetic and are decimal text.
 - `wire.BasisReference` computes the portable `sha256:` reference for a paid rail or a free offer. `evidence.Bind` uses the same reference.
 - `conformance.Run` checks the nine cases. `conformance.Published` returns their embedded copy.
 
@@ -58,7 +58,7 @@ The private journal is version `local-discovery/2`:
 {"version":"local-discovery/2","events":[{"source":"named-source","seen":1700000000,"signed":"signed record text"}]}
 ```
 
-The command writes a temporary file, syncs it, and renames it. Restore replays every event and rejects lost authentication. The journal retains the latest sequence and conflicts without size-based eviction. Portable export contains each held body and every accepted signature, including conflicting bodies. Portable import replays those records in any order. Since that format carries no authenticated retirement checkpoint, imported answers report incompleteness. The private `missing_checkpoint` member preserves that status across later restarts.
+The command writes a temporary file, syncs it, and renames it. Restore replays every event under the current authentication callback. A key refused during replay or a reconstructed signature drop leaves an incompleteness marker until sources are read again. The journal retains the latest sequence and conflicts without size-based eviction. It retains at most eight signatures per body. Portable export contains each held body and its retained accepted signatures, including conflicting bodies. Portable import replays those records in any order like any arriving record. A handover alone makes no answer incomplete, and source names do not decide completeness. Only an explicit predecessor statement (`Statement`) marks a handover incomplete for a refused key, a dropped signature, or a missing floor of a retired key. The private `statement` and `refused_keys` members preserve that status across later restarts.
 
 Local evidence history is version `local-evidence/2`. Its caller supplies observations and their authority. The program does not turn self-reports into authenticated history.
 

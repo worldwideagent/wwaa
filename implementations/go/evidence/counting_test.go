@@ -179,18 +179,18 @@ func TestTwoCorrectionsOfOneRevisionAreUnresolved(t *testing.T) {
 }
 
 func TestCrossUnitCitationHoldsBothHistories(t *testing.T) {
-	owner := payment("owner-unit", "owner", "buyer", "owned")
+	owner := payment("owner-unit", "owner", "buyer", rowDigest)
 	citing := payment("citing-unit", "citing", "buyer", "cite")
-	citing.Corrects = strptr("owned")
+	citing.Corrects = strptr(rowDigest)
 	got := assessAll(t, 2, owner, citing)
 	expectUnknown(t, subject(t, got, "owner", "service"))
 	expectUnknown(t, subject(t, got, "citing", "service"))
 }
 
 func TestCitationOfAnotherRoleHoldsBothHistories(t *testing.T) {
-	service := observation("owned")
+	service := observation(rowDigest)
 	adapter := adapterRow("cite", "30")
-	adapter.Corrects = strptr("owned")
+	adapter.Corrects = strptr(rowDigest)
 	got := assessAll(t, 2, service, adapter)
 	expectUnknown(t, subject(t, got, "service", "service"))
 	expectUnknown(t, subject(t, got, "adapter", "adapter"))
@@ -469,12 +469,12 @@ func TestExpiredPaymentDoesNotCloseACircle(t *testing.T) {
 	expectPaid(t, cleanSide(t, 5, dirty), "30")
 }
 
-func TestExpiredPartOfABrokenHistoryDoesNotCloseACircle(t *testing.T) {
+func TestExpiredPartOfABrokenHistoryStillClosesACircle(t *testing.T) {
 	expired := payment("return-unit", "party-b", "party-a", "old")
 	expired.Expires = 5
 	live := payment("return-unit", "party-b", "party-x", "live")
 	live.Net = "0"
-	expectPaid(t, cleanSide(t, 5, expired, live), "30")
+	expectUsefulUnpaid(t, cleanSide(t, 5, expired, live))
 }
 
 func TestRefundedPaymentDoesNotCloseACircle(t *testing.T) {
