@@ -420,6 +420,23 @@ def test_a_refused_key_stays_visible_after_a_restart():
         Directory(verify, incomplete=1)
 
 
+def test_a_successor_that_lacks_a_retired_key_can_say_so():
+    body = offers()[0] | {"rails": []}
+    d = Directory(lambda *_: True)
+    d.ingest(publish(body, lambda _: "retired"))
+    refused = 0
+    after = Directory(lambda issuer, message, signature: signature != "retired")
+    for record in d.snapshot():
+        try:
+            after.ingest(record)
+        except ValueError as error:
+            refused += str(error) == "signature or role rejected"
+    assert refused == 1  # The sign that SERVICES.md names.
+    after = Directory(lambda issuer, message, signature: signature != "retired", incomplete=True)
+    page = after.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete
+
+
 def test_a_record_above_the_size_limit_still_replaces_the_old_offer():
     s = offers()[0] | {"rails": []}
     d = Directory(lambda *_: True)
