@@ -632,7 +632,7 @@ def test_the_published_cases_of_money_set_aside(tmp_path, case):
             [quote["record_keeper"], quote["issuer"]]
         # The vectors have neither the manifest nor the keys of the separate record keeper. Other tests look at
         # its address, and at the receipt that goes to the provider.
-        wallet._check_partners = wallet._add_beside = lambda *_: None
+        wallet._check_partners = wallet._add_beside = wallet._check_answer = lambda *_: None
         wallet.purchase(as_verified(store, quote), as_verified(store, acceptance),
                         [(name, "accept", body(acceptance)) for name in parties], need="x",
                         approved=Money.from_record(acceptance["max_total"]),
@@ -640,7 +640,7 @@ def test_the_published_cases_of_money_set_aside(tmp_path, case):
         errors = []
         for name in case["evidence"]:
             record = named[name]
-            clock.time = max(clock.time, parse_time(record["recorded_at"]))
+            clock.time = max(clock.time, parse_time(record.get("recorded_at") or record["issued_at"]))
             # Two receipts with one revision are both kept, so the vector lists no error for them.
             errors += [error.code for error in try_apply(wallet, as_verified(store, record))
                        if not isinstance(error, Contradiction)
@@ -748,6 +748,20 @@ def test_a_provider_that_contradicts_itself_costs_the_larger_amount(wallet, stor
     assert len(store.faults()) == 2
 
 
+def test_a_revision_with_another_missing_predecessor_starts_a_second_line(wallet, store, me, desk):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    free = deal.receipt(0)
+    apply(wallet, free)
+    other_first = deal.receipt(0, recorded_at=at(31))
+    charged = deal.receipt(200, previous=other_first)
+    done = apply(wallet, charged)
+    assert amounts(done.operation) == (200, 0, 0)
+    assert wallet.replies(done.operation, "wwap.receipt") == [free, charged]
+    fault, = store.faults(untold=True)
+    assert (fault.kind, fault.party, fault.first, fault.second) == ("contradiction", desk.id, free, charged)
+
+
 def test_a_state_that_goes_back_is_a_contradiction(wallet, store, me, desk):
     deal = Deal(me, desk)
     buy(wallet, deal)
@@ -817,12 +831,13 @@ def test_a_charge_above_the_answer_is_shown_as_a_fault(wallet, store, me, desk, 
     if after_a_loss:
         wallet.take_log([{**deal.names, "provider": desk.id, "record_keeper": bank.id, "set_aside": money(200),
                           "stored_at": at()}])
+        wallet.take_papers(deal.quote, deal.acceptance)
     else:
         buy(wallet, deal)
     deal.answer = answer_for(deal, 120)
     receipt = deal.receipt(200)
     done = apply(wallet, receipt, deal.operation("ready", receipt=receipt), deal.answer)
-    assert amounts(done.operation) == (200, 0, 0), "The money is gone, whoever is wrong"
+    assert amounts(done.operation) == (0, 200, 0), "The overcharging receipt changes nothing (WIR-041)"
     fault, = store.faults()
     assert (fault.kind, fault.party, fault.first, fault.second) == ("charged-too-much", bank.id, deal.answer, receipt)
 
@@ -1380,11 +1395,13 @@ def test_a_list_shows_everything_that_is_open_there(lost, me, desk):
     sold = Deal(desk, me, 70, number=5)
     pledge = {"type": "wwap.pledge", "digest": raw_digest(b"pledge"), "open": money(40)}
     allowance = {"type": "wwap.allowance", "digest": raw_digest(b"allowance"), "open": money(60)}
-    found = ask(lost, me, desk, Deal(me, desk), sold, other=[pledge, allowance], balances=[money(900)])
+    found = ask(lost, me, desk, Deal(me, desk), other=[pledge, allowance], balances=[money(900)])
     assert [item.operation_key for item in found.purchases] == ["operation-1"]
-    assert found.others == (row(sold),) and sorted(item["type"] for item in found.other) == \
-        ["wwap.allowance", "wwap.pledge"]
+    assert found.others == () and sorted(item["type"] for item in found.other) == ["wwap.allowance", "wwap.pledge"]
     assert found.balances == credit(900)
+    with pytest.raises(Refused, match="operation of another party"):
+        ask(lost, me, desk, sold, number=2)
+    assert ask(lost, me, me, sold, number=3).others == (row(sold),)
     # The purchases and the ceiling of an allowance are set aside again, once.
     ask(lost, me, desk, other=[allowance], number=2)
     assert sums(lost) == (0, 260) and lost.commitment(f"allowance:{allowance['digest']}").held == credit(60)

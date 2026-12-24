@@ -22,11 +22,11 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 from . import data, records, suites
 from .data import schema
 from .data.schema import key_id
-from .encoding import DIGEST_ALGORITHM, b64, digest, parse_time, signed_bytes, unb64
+from .encoding import DIGEST_ALGORITHM, b64, digest, format_time, parse_time, signed_bytes, supports_digest, unb64
 from .errors import Contradiction, Refused
-from .records import Record, asset_of, check_period, check_start, require
+from .records import CLOCK_DIFFERENCE, Record, asset_of, check_period, check_start, require
 
-__all__ = ["Delegation", "Evidence", "IdentityState", "Known", "Limit", "Verdict", "attach", "check_signatures",
+__all__ = ["Delegation", "Evidence", "IdentityState", "Known", "Limit", "Memory", "Verdict", "attach", "check_signatures",
            "check_signer", "check_signers", "check_statement", "follow", "gather", "key_id", "key_object",
            "key_set_digest", "remembered", "skipped_suites", "verdict"]
 
@@ -46,10 +46,10 @@ def key_object(pair: suites.KeyPair) -> Record:
     return {"key_id": key_id(pair.suite, pair.public), "suite": pair.suite, "public_key": b64(pair.public)}
 
 
-def key_set_digest(keys: Iterable[Key], threshold: int) -> str:
+def key_set_digest(keys: Iterable[Key], threshold: int, algorithm: str = DIGEST_ALGORITHM) -> str:
     """The commitment to a key set (WIR-018). The keys are put in order first."""
     ordered = sorted((dict(key) for key in keys), key=lambda key: key["key_id"])
-    return digest({"type": "wwap.key-set", "version": 1, "keys": ordered, "threshold": threshold})
+    return digest({"type": "wwap.key-set", "version": 1, "keys": ordered, "threshold": threshold}, algorithm)
 
 
 def attach(record: Record, *pairs: suites.KeyPair) -> Record:
@@ -168,7 +168,9 @@ class IdentityState:
     records: tuple[Record, ...] = field(repr=False)
     """Verified identity records, from sequence 0 to the newest."""
     ended_by: Record | None = field(default=None, repr=False)
-    """A key change that is genuine and needs a suite that is not implemented here (WIR-019)."""
+    """A genuine key change that this verifier cannot check to the end (WIR-019)."""
+    ended_code: str = "UNSUPPORTED_SUITE"
+    """Which unsupported feature keeps `ended_by` from being checked completely."""
     fork: tuple[Record, Record] | None = field(default=None, repr=False)
     """Two valid records with one sequence (WIR-020). Only a person can repair this."""
 
@@ -206,68 +208,96 @@ class IdentityState:
         if self.fork is not None:
             raise Contradiction("IDENTITY_FORKED", "This identity has two different records with one sequence",
                                 self.fork)
-        require(self.ended_by is None, "UNSUPPORTED_SUITE",
-                "The keys of this identity were replaced by keys of a suite that is not implemented here")
+        require(self.ended_by is None, self.ended_code,
+                "The keys of this identity were replaced by a record that is not implemented here")
 
 
 def _name_of(record: Mapping[str, Any]) -> str:
     return digest(record) if record["sequence"] == "0" else record["identity"]
 
 
-def _link(earlier: Sequence[Record], record: Record, name: str) -> None:
-    """Whether a record is the next one of this history (WIR-019), without its signatures."""
+def _link(earlier: Sequence[Record], record: Record, name: str) -> str | None:
+    """Check the link and commitment. Return the digest feature that cannot be checked, if any."""
     before = earlier[-1]
     require(record["sequence"] == str(len(earlier)), "BINDING_MISMATCH", "An identity record is missing")
     require(record["identity"] == name, "BINDING_MISMATCH", "The record belongs to another identity")
-    require(record["previous"] == digest(before), "BINDING_MISMATCH",
-            "The record does not follow the one before it")
-    require(parse_time(record["issued_at"]) >= parse_time(before["issued_at"]), "BINDING_MISMATCH",
-            "The record is older than the one before it")
+    previous = record["previous"]
+    algorithm = previous.partition(":")[0]
+    if supports_digest(algorithm):
+        require(previous == digest(before, algorithm), "BINDING_MISMATCH",
+                "The record does not follow the one before it")
+    unsupported = None if supports_digest(algorithm) else "UNSUPPORTED_SUITE"
+    if record["version"] == 1:
+        require(parse_time(record["issued_at"]) >= parse_time(before["issued_at"]), "BINDING_MISMATCH",
+                "The record is older than the one before it")
     rehash = record.get("extensions", {}).get("rehash/1")
-    if rehash is not None and rehash["algorithm"] == DIGEST_ALGORITHM:
-        require(rehash["digests"] == [digest(item) for item in earlier], "BINDING_MISMATCH",
+    if rehash is not None and supports_digest(rehash["algorithm"]):
+        require(rehash["digests"] == [digest(item, rehash["algorithm"]) for item in earlier], "BINDING_MISMATCH",
                 "rehash/1 does not match the earlier records")
     promised = before["next"]
     require(promised is not None, "NOT_AUTHORIZED", "The record before it ended all key changes")
-    require(promised["threshold"] == record["threshold"]
-            and promised["keys_digest"] == key_set_digest(record["keys"], record["threshold"]),
-            "NOT_AUTHORIZED", "The new keys are not the ones that were promised")
+    if record["version"] == 1:
+        algorithm = promised["keys_digest"].partition(":")[0]
+        if supports_digest(algorithm):
+            require(promised["threshold"] == record["threshold"]
+                    and promised["keys_digest"] == key_set_digest(record["keys"], record["threshold"], algorithm),
+                    "NOT_AUTHORIZED", "The new keys are not the ones that were promised")
+        else:
+            unsupported = "UNSUPPORTED_SUITE"
+    return unsupported
 
 
 def _first(record: Record, accepted: Collection[str] | None, trusted: bool) -> None:
     require(record["sequence"] == "0", "BINDING_MISMATCH", "The first identity record is missing")
+    rehash = record.get("extensions", {}).get("rehash/1")
+    if rehash is not None and supports_digest(rehash["algorithm"]):
+        require(rehash["digests"] == [], "BINDING_MISMATCH", "The first identity record has no earlier records")
     named = _by_name(record["keys"])
     _signatures(record, named, accepted, trusted).require(named, record["threshold"])
 
 
 def _next(earlier: Sequence[Record], record: Record, name: str, accepted: Collection[str] | None,
-          trusted: bool) -> bool:
-    """Check a later record. False means that it is genuine and that its own keys cannot be checked here."""
-    _link(earlier, record, name)
+          trusted: bool, lacking: str | None = None) -> str | None:
+    """Check a later record. A returned code says what keeps it from being checked completely."""
+    unsupported = _link(earlier, record, name) or lacking
     before = earlier[-1]
-    old, new = _by_name(before["keys"]), _by_name(record["keys"])
-    signed = _signatures(record, {**old, **new}, accepted, trusted)
-    signed.require(old, before["threshold"])
+    old = _by_name(before["keys"])
+    new = _by_name(record["keys"]) if record["version"] == 1 else {}
+    signed_record = record if new else {**record, "signatures": [
+        item for item in record["signatures"] if item["key_id"] in old]}
+    signed = _signatures(signed_record, {**old, **new}, accepted, trusted)
     try:
-        signed.require(new, record["threshold"])
+        if new:
+            signed.require(new, record["threshold"])
+        signed.require(old, before["threshold"])
     except Refused as error:
         if error.code != "UNSUPPORTED_SUITE":
             raise
-        return False
-    return True
+        return error.code
+    return unsupported or (None if new else "UNSUPPORTED_RECORD")
 
 
 def _extend(received: Iterable[Record], confirmed: IdentityState | None, accepted: Collection[str] | None,
-            verified_before: int = 0) -> IdentityState:
+            verified_before: int = 0, recorded: set[str] | None = None) -> IdentityState:
     if confirmed is not None and confirmed.fork is not None:
         confirmed.require_usable()
     history = list(confirmed.records) if confirmed else []
     ended = confirmed.ended_by if confirmed else None
+    ended_code = confirmed.ended_code if confirmed else "UNSUPPORTED_SUITE"
     name = confirmed.identity if confirmed else None
     last: Record | None = None
     for number, record in enumerate(received):
         trusted = number < verified_before
-        records.check(record, "wwap.identity")
+        counting = None if recorded is not None and digest(record) in recorded else accepted
+        lacking = None
+        try:
+            records.check(record, "wwap.identity")
+        except Refused as error:
+            supported_link = history and record.get("type") == "wwap.identity" and error.code in (
+                "UNSUPPORTED_RECORD", "UNSUPPORTED_CRITICAL", "UNSUPPORTED_SUITE")
+            if not supported_link:
+                raise
+            lacking = error.code
         place = int(record["sequence"])
         if last is not None:
             before = int(last["sequence"])
@@ -275,20 +305,24 @@ def _extend(received: Iterable[Record], confirmed: IdentityState | None, accepte
                     "The identity records are not in order of sequence")
         last = record
         if not history:
-            _first(record, accepted, trusted)
+            _first(record, counting, trusted)
             history, name = [record], digest(record)
         elif place < len(history):
-            _repeated(history, record, name, accepted, trusted)
+            if lacking is not None:
+                raise Refused(lacking, "A known identity record cannot be checked")
+            _repeated(history, record, name, counting, trusted)
         elif ended is not None and place > len(history):
             # It follows a record that cannot be checked here, so the identity stays out of reach.
             require(record["identity"] == name, "BINDING_MISMATCH", "The record belongs to another identity")
-        elif _next(history, record, name, accepted, trusted):
-            history.append(record)
-            ended = None
         else:
-            ended = record
+            unsupported = _next(history, record, name, counting, trusted, lacking)
+            if unsupported is None:
+                history.append(record)
+                ended = None
+            else:
+                ended, ended_code = record, unsupported
     require(bool(history), "BINDING_MISMATCH", "There is no identity record")
-    return IdentityState(name, tuple(history), ended)
+    return IdentityState(name, tuple(history), ended, ended_code)
 
 
 def _repeated(history: Sequence[Record], record: Record, name: str, accepted: Collection[str] | None,
@@ -305,24 +339,48 @@ def _repeated(history: Sequence[Record], record: Record, name: str, accepted: Co
         require(same, "BINDING_MISMATCH", "The record belongs to another identity")
         _first(record, accepted, trusted)
         return
-    if _next(history[:place], record, name, accepted, trusted) and not same:
+    if _next(history[:place], record, name, accepted, trusted) is None and not same:
         raise Contradiction("IDENTITY_FORKED", "This identity has two different records with one sequence",
                             (history[place], record))
 
 
+def _not_retired(chain: Sequence[Record], retired: Collection[str], recorded: set[str]) -> None:
+    """Every record was noted in time, is covered by a noted rehash, or needs no retired algorithm."""
+    for place, record in enumerate(chain):
+        later = [item for item in chain[place + 1:] if digest(item) in recorded]
+        only = lambda item: all(signature["suite"] in retired for signature in item["signatures"])
+        texts = [digest(record) if place == 0 else record["previous"]]
+        if place and chain[place - 1]["next"] is not None:
+            texts.append(chain[place - 1]["next"]["keys_digest"])
+        algorithms = {text.partition(":")[0] for text in texts if text is not None}
+        rehashed = {item["extensions"]["rehash/1"]["algorithm"] for item in later
+                    if "rehash/1" in item.get("extensions", {})}
+        weak = (only(record) and all(only(item) for item in later)
+                or algorithms & set(retired) and not rehashed - set(retired))
+        require(not weak or digest(record) in recorded, "UNSUPPORTED_SUITE", "A retired algorithm is needed here")
+
+
 def follow(received: Iterable[Record], confirmed: IdentityState | None = None,
-           accepted: Collection[str] | None = None) -> IdentityState:
+           accepted: Collection[str] | None = None, *, retired: Collection[str] = (),
+           recorded: Iterable[Record] = ()) -> IdentityState:
     """Check the identity records of one identity in order, and return its newest state.
 
     `confirmed` is the state that the verifier holds already. The result never goes back
     behind it, even when `received` ends earlier. `accepted` names the suites that still
-    count for new records (WIR-051). By default these are all that are implemented.
+    count for new records (WIR-051). `retired` names suites and digest algorithms that no
+    longer count, and `recorded` records whose digests were noted before their retirement.
 
     A fork raises `Contradiction` with the code IDENTITY_FORKED. Its `records` are the two
     records. Keep both. A state with `ended_by` is a result and not an error, because it
     has to be stored: the earlier keys must not be used again.
     """
-    return _extend(received, confirmed, accepted)
+    if retired:
+        current = {name for name in suites.SUITES if suites.supports(name)} - set(retired)
+        accepted = current if accepted is None else set(accepted) - set(retired)
+    noted = {digest(item) for item in [*(confirmed.records if confirmed else ()), *recorded]}
+    state = _extend(received, confirmed, accepted, recorded=noted)
+    _not_retired(state.records, retired, noted)
+    return state
 
 
 def remembered(stored: Iterable[Record], fork: tuple[Record, Record] | None = None) -> IdentityState:
@@ -425,13 +483,16 @@ def _authority(state: IdentityState, name: str, purpose: str, at: datetime, dele
     """What the working key `name` may sign now. Refuses when no delegation allows it."""
     current, refusal = [], Refused("NOT_AUTHORIZED", f"No delegation lets this key sign for the purpose {purpose}")
     for item in delegations:
-        if purpose not in item["purposes"] or _ended_by_key_change(item, state) or _revoked(item, revocations, at):
+        if _ended_by_key_change(item, state):
             continue
         try:
             check_period(item, at)
-            current.append(item)
         except Refused as error:
             refusal = Refused(error.code, "The delegation of the working key is outside its period")
+            continue
+        if _revoked(item, revocations, at) or purpose not in item["purposes"]:
+            continue
+        current.append(item)
     if not current:
         raise refusal
     return Delegation(state.identity, name, tuple(current))
@@ -528,15 +589,27 @@ class Known:
 
 
 def _groups(received: Iterable[Record]) -> dict[str, list[Record]]:
-    """The identity records by identity. Those of one identity have to stand together."""
+    """The identity records by identity. Those of one identity have to stand together in order."""
     groups: dict[str, list[Record]] = {}
-    last = None
+    last, sequence = None, -1
+    seen = set()
     for record in received:
-        records.check(record, "wwap.identity")
+        try:
+            records.check(record, "wwap.identity")
+        except Refused as error:
+            supported_link = (record.get("type") == "wwap.identity" and record.get("sequence") != "0"
+                              and error.code in ("UNSUPPORTED_RECORD", "UNSUPPORTED_CRITICAL", "UNSUPPORTED_SUITE"))
+            if not supported_link:
+                raise
         name = _name_of(record)
         require(name == last or name not in groups, "MALFORMED", "The records of one identity do not stand together")
+        place = int(record["sequence"])
+        require(name != last or place > sequence or (place == sequence and digest(record) != digest(groups[name][-1])),
+                "MALFORMED", "The identity records are not in order of sequence")
+        require(digest(record) not in seen, "MALFORMED", "The same identity record occurs twice")
         groups.setdefault(name, []).append(record)
-        last = name
+        seen.add(digest(record))
+        last, sequence = name, place
     return groups
 
 
@@ -617,6 +690,102 @@ def check_signers(record: Record, signers: Sequence[str], purpose: str, known: K
         result[name] = _judge({**record, "signatures": own}, known.state(name), at, known.delegations,
                               known.revocations, purpose, accepted, None)
     return result
+
+
+# What a verifier must remember about a working key
+
+class Memory:
+    """The durable state of one identity for WIR-021, with reports under WIR-023.
+
+    Every delegation and revocation passed here was verified before. `room` is how many
+    revocations the store can hold. A lost or full store never gives a current answer.
+    """
+
+    IDLE = timedelta(days=400)
+
+    def __init__(self, room: int):
+        self.room = room
+        self.sequence: str | None = None
+        self.known_at: datetime | None = None
+        self.lost_at: datetime | None = None
+        self.last: datetime | None = None
+        self.full = False
+        self.delegations: dict[str, Record] = {}
+        self.revocations: dict[str, Record] = {}
+        self.shown: dict[str, Record] = {}
+        self.keeps: tuple[str, ...] = ()
+
+    def receive(self, at: datetime, *, sequence: str | None = None, keeps: Iterable[str] = (),
+                delegations: Iterable[Record] = (), revocations: Iterable[Record] = (),
+                asked_at: datetime | None = None, issued_at: str | None = None) -> None:
+        """Take verified records. An instant inside a record does not refresh the information."""
+        self.last = at
+        self.known_at = self.known_at or at
+        if asked_at is not None:
+            self.known_at = max(self.known_at, asked_at)
+            if self.lost_at is not None and asked_at >= self.lost_at:
+                self.lost_at = None
+        if sequence is not None and int(sequence) > int(self.sequence or "-1"):
+            self.sequence, self.full, self.keeps = sequence, False, tuple(keeps)
+            self.delegations = {name: item for name, item in self.delegations.items()
+                                if name in self.keeps or item["identity_sequence"] == sequence}
+            self.revocations = {name: item for name, item in self.revocations.items()
+                                if set(item["delegation_ids"]) & set(self.keeps)
+                                or item["identity_sequence"] == sequence}
+        self.delegations.update({item["delegation_id"]: item for item in delegations})
+        self.shown.update({item["delegation_id"]: item for item in delegations})
+        for item in revocations:
+            self._forget(at)
+            if len(self.revocations) < self.room or item["digest"] in self.revocations:
+                self.revocations[item["digest"]] = item
+            else:
+                self.full = True
+
+    def _forget(self, at: datetime) -> None:
+        over = {name for name, item in self.delegations.items() if at >= parse_time(item["expires_at"])}
+        self.revocations = {name: item for name, item in self.revocations.items()
+                            if not set(item["delegation_ids"]) <= over}
+
+    def lose(self, at: datetime) -> None:
+        """Note a restore that can have lost the newest records."""
+        self.lost_at = at
+
+    def tidy(self, at: datetime) -> None:
+        """Forget only what WIR-021 permits."""
+        held = bool(self.delegations or self.revocations)
+        self._forget(at)
+        named = {name for item in self.revocations.values() for name in item["delegation_ids"]}
+        self.delegations = {name: item for name, item in self.delegations.items()
+                            if name in named or at < parse_time(item["expires_at"])}
+        if held:
+            self.last = at
+        elif self.last is not None and at - self.last >= self.IDLE:
+            self.sequence = self.known_at = self.last = None
+            self.shown = {}
+
+    def use(self, delegation_id: str, at: datetime, *, recent_seconds: int, spend: bool = False) -> Record:
+        """Check one delegation and report whether the answer is current or as-of."""
+        self.last = at
+        item = self.shown.get(delegation_id)
+        require(item is not None, "SIGNATURE_INVALID", "The verifier does not hold this delegation")
+        require(item["identity_sequence"] == self.sequence or delegation_id in self.keeps,
+                "NOT_AUTHORIZED", "A newer identity record ended this delegation")
+        require(at < parse_time(item["expires_at"]), "NOT_CURRENT", "The delegation has expired")
+        require("not_before" not in item or parse_time(item["not_before"]) <= at + CLOCK_DIFFERENCE,
+                "NOT_CURRENT", "The delegation has not begun")
+        require(not any(delegation_id in stop["delegation_ids"] for stop in self.revocations.values()),
+                "NOT_AUTHORIZED", "The delegation was revoked")
+        if spend and (self.full or self.lost_at is not None):
+            raise Refused("NOT_AUTHORIZED" if self.full else "BUSY", "A revocation can be missing")
+        old = self.known_at is None or at - self.known_at > timedelta(seconds=recent_seconds)
+        if self.lost_at is not None or self.full or old:
+            return {"report": "as-of", "time": format_time(self.known_at or at)}
+        return {"report": "current"}
+
+    def view(self) -> Record:
+        """The durable sequence, revocation names and information time."""
+        return {"sequence": self.sequence, "revocations": sorted(self.revocations),
+                "time": format_time(self.known_at) if self.known_at is not None else None}
 
 
 # How a check of a stored record is shown

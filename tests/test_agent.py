@@ -70,10 +70,10 @@ _deeper = functools.lru_cache(1024)(encoding._deeper)
 _cipher = functools.lru_cache(None)(lambda phrase, kdf: _really_open(phrase, dict(kdf)))
 
 
-def _check_once(record, expected_type, known):
+def _check_once(record, expected_type, known, definitions=None):
     name = expected_type, known, hash(json.dumps(record))
     if name not in _passed:
-        _really_check(record, expected_type, known)  # One that fails is checked each time
+        _really_check(record, expected_type, known, definitions)  # One that fails is checked each time
         _passed.add(name)
     return record
 

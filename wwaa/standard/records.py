@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Mapping
 from . import data
 from .data import schema
 from .data.schema import strictly_sorted
-from .encoding import (MAX_DEPTH, MAX_MESSAGE_BYTES, MAX_RECORD_BYTES, canonical, parse_time)
+from .encoding import (MAX_DEPTH, MAX_MESSAGE_BYTES, MAX_RECORD_BYTES, canonical, parse_time, supports_digest)
 from .errors import Refused
 
 Record = dict[str, Any]
@@ -32,6 +32,7 @@ MIN_BODY_LIMIT = 1_048_576
 # These need nothing from the caller of `check`: this package gives them their whole effect.
 # `charge/1` is a duty of every implementation, and `exchange` carries it out (WIR-041).
 _ALWAYS_KNOWN = frozenset({"charge/1", "keep-delegations/1"})
+_IRREPLACEABLE = frozenset({"WIR-001", "WIR-002", *(f"WIR-{number:03d}" for number in range(11, 25))})
 _PLACEHOLDER = {"suite": "urn:wwaa:unsigned/1", "key_id": "k" + "0" * 32, "value": "AAAA"}
 _PROFILE = re.compile(r"\S+/[1-9][0-9]*")
 _HOST = r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)(?::[0-9]{1,5})?"
@@ -242,13 +243,13 @@ def _kept(value: Any, record: Mapping[str, Any]) -> None:
 
 
 def _rehash(value: Any, record: Mapping[str, Any]) -> None:
+    if isinstance(value, dict) and isinstance(value.get("algorithm"), str) and not supports_digest(value["algorithm"]):
+        return
     require(isinstance(value, dict) and set(value) == {"algorithm", "digests"}
             and isinstance(value["algorithm"], str) and isinstance(value["digests"], list)
             and all(isinstance(item, str) and item.startswith(value["algorithm"] + ":")
                     for item in value["digests"]),
             "MALFORMED", "rehash/1 needs an algorithm and digests of that algorithm")
-    require(len(value["digests"]) == int(record["sequence"]), "MALFORMED",
-            "rehash/1 needs one digest for every earlier identity record")
 
 
 def _order(value: Any, record: Mapping[str, Any]) -> None:
@@ -278,19 +279,34 @@ def _critical_rule(name: str) -> bool | None:
         False if "Never critical" in entry["meaning"] else None
 
 
-def _check_extensions(record: Mapping[str, Any], known: frozenset[str] | None) -> None:
+def _check_extensions(record: Mapping[str, Any], known: frozenset[str] | None,
+                      definitions: Mapping[str, Mapping[str, Any]] | None) -> None:
+    definitions = definitions or {}
     present = record.get("extensions", {})
     critical = record.get("critical_extensions", [])
     for name in critical:
         require(name in present, "UNSUPPORTED_CRITICAL", f"The critical extension {name} is absent")
         require(_critical_rule(name) is not False, "MALFORMED", f"The extension {name} is never critical")
         place = _EXTENSIONS.get(name)
-        require((known is None or name in known) and (place is None or place[0] == record["type"]),
+        require((known is None or name in known or name in definitions) and (place is None or place[0] == record["type"]),
                 "UNSUPPORTED_CRITICAL", f"The critical extension {name} is not implemented here")
+        definition = definitions.get(name, {})
+        if definition.get("replaces"):
+            require(not set(definition["replaces"]) & _IRREPLACEABLE, "MALFORMED",
+                    "An extension cannot replace encoding, digest, signature or key rules")
+            stated = present[name] if isinstance(present[name], dict) else {}
+            require(stated.get("replaces") == sorted(stated.get("replaces", ())), "MALFORMED",
+                    "The replaced rules are not sorted")
+            require((stated.get("replaces"), stated.get("definition")) ==
+                    (definition["replaces"], definition["definition"]), "MALFORMED",
+                    "The replaced rules or definition differ from the implemented extension")
     for name, value in present.items():
-        require(name in critical or not _critical_rule(name), "MALFORMED", f"The extension {name} is always critical")
-        if name in _EXTENSIONS and _EXTENSIONS[name][0] == record["type"]:
-            _EXTENSIONS[name][1](value, record)
+        place = _EXTENSIONS.get(name)
+        here = place is None or place[0] == record["type"]
+        require(not here or name in critical or not _critical_rule(name), "MALFORMED",
+                f"The extension {name} is always critical")
+        if place is not None and here:
+            place[1](value, record)
 
 
 def label(record: Any) -> tuple[str, int]:
@@ -335,7 +351,8 @@ def _check_size(record: Mapping[str, Any], kind: str) -> None:
     require(whole - inside <= MAX_RECORD_BYTES, "TOO_LARGE", f"The limit is {MAX_RECORD_BYTES} bytes")
 
 
-def _check(record: Record, expected_type: str, known: frozenset[str] | None) -> Record:
+def _check(record: Record, expected_type: str, known: frozenset[str] | None,
+           definitions: Mapping[str, Mapping[str, Any]] = {}) -> Record:
     kind, version = label(record)
     entry = _implemented(kind, version)
     require(kind == expected_type, "BINDING_MISMATCH", f"Expected {expected_type} and got {kind}")
@@ -345,21 +362,22 @@ def _check(record: Record, expected_type: str, known: frozenset[str] | None) -> 
         start = next((record[name] for name in ("not_before", "issued_at") if name in record), None)
         require(start is None or parse_time(start) < parse_time(record["expires_at"]), "MALFORMED",
                 "The period is empty")
-    _check_extensions(record, known)
+    _check_extensions(record, known, definitions)
     rule = _form_rule(kind, entry)
     if rule is not None:
         rule(record)
     return record
 
 
-def check(record: Record, expected_type: str, known_extensions: Iterable[str] = ()) -> Record:
+def check(record: Record, expected_type: str, known_extensions: Iterable[str] = (), *,
+          definitions: Mapping[str, Mapping[str, Any]] | None = None) -> Record:
     """Return the record when it is a well-formed `expected_type`, and raise `Refused` otherwise.
 
     `known_extensions` names the critical extensions whose effect the caller of this
-    function carries out, for example `order/1` in a quote. Do not name one that you
-    ignore: the record is then refused, and that is the safe result (WIR-005).
+    function carries out, for example `order/1` in a quote. `definitions` names implemented
+    extensions that replace rules, with the rules and definition digest to compare (WIR-005).
     """
-    return _check(record, expected_type, _ALWAYS_KNOWN | frozenset(known_extensions))
+    return _check(record, expected_type, _ALWAYS_KNOWN | frozenset(known_extensions), definitions or {})
 
 
 def build(type_name: str, **members: Any) -> Record:

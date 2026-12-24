@@ -4,115 +4,1229 @@
     "accept": "An acceptance arrives at the provider",
     "allow": "An allowance arrives. signed_by maps each signer to its delegation, or to null when identity keys signed",
     "announce": "The provider publishes this manifest, which says since when its records are incomplete",
-    "answer": "An answer to a dispute arrives. digest is that of the answer",
-    "ask": "A lookup arrives from somebody who holds the order",
+    "answer": "An answer to a dispute, or later evidence of the person who opened it, arrives. digest is that of the record",
+    "ask": "A lookup arrives from somebody who has the order. The record keeper stored the order before, unless the case says otherwise",
     "charge": "The signed answer of the provider arrives at the record keeper. When no answer is named, it has no extension",
     "close": "A close arrives",
     "confirm": "The operation of the seller in state accepted arrives",
     "decide": "A decision of the arbiter arrives",
     "decided": "The decision about a set-off arrives",
     "dispute": "A dispute arrives",
-    "event": "An event record arrives. delegation is that of the working key that signed it, or null when identity keys did",
+    "event": "An event record arrives. delegation is that of the working key that signed it, or null when identity keys did. When confirmed is false, the record keeper lost records and has not checked this delegation with its identity since then",
     "finish": "The provider itself changes the state. When no answer is named, it has no extension",
     "funded": "The result of a funding round arrives",
-    "give_back": "A party sends back the last operation record that it has, with the quote, the acceptance and its own lookup",
+    "give_back": "A party sends back the last operation record that it has, with the quote, the acceptance, its own lookup and the receipt when one is named",
     "lookup": "A signed question for the state arrives",
+    "lose": "The verifier restores a backup that can lack its newest records",
     "open_operations": "A question for open operations arrives. evidence names the new revocations and identity records that come with it. room is the largest number of rows in both lists of the reply together",
     "others": "The answers of the other parties to a number arrive. agree means that every other party agreed to it, refuse that at least one refused",
-    "pause": "The party that decides could not be reached. begins and at are two of its notes in a row that a message from outside arrived",
+    "pause": "The party that decides could not be reached. begins and at are two of its notes in a row. Nothing was decided between them because of a date. acceptance names the only operation for which the pause has ended, because its parties brought its records back",
     "pay": "A payment record arrives. delegation as for an event",
-    "present": "An offline payment is presented. It keeps the rules of TRD-025",
+    "present": "An offline payment is presented. It keeps the rules of TRD-025 that the payment and the allowance show. named is the record that pays names, and is left out when none came with it. A purchase also came with its quote and its answer. answer holds the extensions of the answer when it has some, and delegation is that of the working key that signed the acceptance",
     "rebuild": "The provider has found the missing decisions again",
+    "receive": "Records of one identity arrive and are verified. asked_at is the instant when the verifier put the question that they answer, and is left out when it asked for nothing. issued_at is the instant inside the newest of them. keeps lists the delegations that a newer identity record keeps",
     "release": "This party answers a numbered release",
     "reminded": "Every other party has sent the answers of this party that it holds",
     "reserve": "The quote and the acceptance arrive at the record keeper, and for an order the order. delegation is null or missing for a signature with an identity key",
     "restore": "The provider restarts from a backup that holds only the operations of the records in keep",
     "restored": "This party restores a backup that holds these answers",
-    "settle": "The last of the needed settlement records arrives. signers are the issuers of all of them, and delegations maps a signer to the delegation of its working key when it used one",
-    "sign_again": "A quote comes back to its issuer after a change of keys. The result is the digest of the record that it signs again",
-    "tick": "Nothing arrives. The clock of the record keeper shows this instant"
+    "revoke": "A revocation of this delegation takes effect at the record keeper",
+    "settle": "One settlement record arrives. delegation as for an event",
+    "sign_again": "A quote, or a stored operation, answer or receipt, comes back to its issuer after a change of keys. The result is the digest of the record that it signs again",
+    "store": "The provider stores its signed answer. It has not charged or sent anything yet",
+    "tick": "Nothing arrives. The clock of the record keeper shows this instant. noted is its newest note under WIR-057, and is left out when it has made one after every date up to this instant",
+    "tidy": "The verifier forgets everything that it may forget",
+    "use": "Somebody wants to spend with this delegation. recent_seconds is the age of information that the policy of the verifier accepts"
   },
   "files": [
-    {"file": "core/bodies.json", "digest": "shake256-512:40e7c504eafa02c91bb333caf8e4fe91d264d31e8ad0da437148feb57c809720b19e7fce809a094a88e29e97c9e14c59aad7ad7b298b2c31c9798b25d4c1b1ff", "cases": 71, "requirements": ["WIR-024", "WIR-030", "WIR-033", "WIR-038", "WIR-040", "WIR-043", "WIR-046", "WIR-050", "WIR-054", "WIR-055"], "profiles": ["wwap:caller/1", "wwap:provider/1"]},
-    {"file": "core/conversions.json", "digest": "shake256-512:474d9e8128784bb0b16ece6d27f880487c05277b21b5b32ee41969432bd639ae6ddd8a8ad05c7612ca0d312aa75da693fd1190c1d3950008c1515bc3fca9c80e", "cases": 9, "requirements": ["WIR-042"], "profiles": ["a bridge under WIR-042"]},
-    {"file": "core/digests.json", "digest": "shake256-512:269241942d75416aa972e3c2ae561b82bc084e3509f942bca2c7b3cdc66d9c9e5eaf2f4c90248fe71c9de4497d92016fdd1ce566da179b6e76c3dfd65ae4a07e", "cases": 8, "requirements": ["WIR-011", "WIR-012", "WIR-015"], "profiles": ["wwap:verify/1"]},
-    {"file": "core/encoding.json", "digest": "shake256-512:d7b756928993de412a43a4df57c1eb2f0a314039a1993889564b9a2de9d785061f83f2a2b15217c860c18d5ab7b6cc8061049bf20d29c92b77a7b546afeaefce", "cases": 26, "requirements": ["WIR-001", "WIR-002"], "profiles": ["wwap:verify/1"]},
-    {"file": "core/forms.json", "digest": "shake256-512:ef180857c921ab7affe5e9887dc5eae88902d7d9959996d20e55b2a0b66040943ce1dcebca7b0a8b9573e1ab080a8281fbe5f578d257cd45d6d0ffd6b9fd165b", "cases": 104, "requirements": ["WIR-003", "WIR-004", "WIR-005", "WIR-006", "WIR-007", "WIR-008", "WIR-010", "WIR-011", "WIR-012", "WIR-013", "WIR-014", "WIR-018", "WIR-022", "WIR-025", "WIR-027", "WIR-028", "WIR-029", "WIR-030", "WIR-041", "WIR-047", "WIR-053", "WIR-055", "WIR-057"], "profiles": ["wwap:verify/1"]},
-    {"file": "core/frames.json", "digest": "shake256-512:7bbb663ed4ce4ff44a073272ca02151925e3260dc93336abff6fa6a5e152808b7b547eeea62aae7dc0dc9b842e4134c8b17a241634eb8235a36fba5d6eb3f685", "cases": 14, "requirements": ["WIR-045"], "profiles": ["binding frame-stream", "binding frame-websocket"]},
-    {"file": "core/identities.json", "digest": "shake256-512:21f62e61c4003e7da4caaa55b85b502a42e1c67616afcad1b36745b24f0554ce666266044317aca62ff31189602266dad2a58e7690018a555b4eeeb3d5859d9e", "cases": 36, "requirements": ["WIR-004", "WIR-011", "WIR-015", "WIR-016", "WIR-017", "WIR-018", "WIR-019", "WIR-020", "WIR-021", "WIR-024"], "profiles": ["wwap:verify/1"]},
-    {"file": "core/lists.json", "digest": "shake256-512:e314447c56781a9faa06457d9e361fc4281c61cb4557b481bccc0309597b0a4e5bcbbd3c990eade88c1ba51b30597f036ad9a8996536dd14db8a49575e9b02d0", "cases": 15, "requirements": ["WIR-055"], "profiles": ["wwap:caller/1"]},
-    {"file": "core/manifests.json", "digest": "shake256-512:605a99ef169a6ece03b0cbb597e175da13dcadb19cf51322fbeaeeb025999407225d19022355d235996d4b8486f0e4bf0d702088b4cc85dabdd7b9f827d096ac", "cases": 17, "requirements": ["WIR-009", "WIR-011", "WIR-023", "WIR-025", "WIR-053"], "profiles": ["wwap:caller/1"]},
-    {"file": "core/operations.json", "digest": "shake256-512:da18224252c224d06c56fb113ba1f2550758ae55edbb8aa9b02b23add021112a6e4d9173e29cd45e4e592d1e9d119b2a965b123c60d284db3d95f6184bcc683f", "cases": 72, "requirements": ["WIR-007", "WIR-009", "WIR-022", "WIR-029", "WIR-031", "WIR-033", "WIR-034", "WIR-038", "WIR-039", "WIR-040", "WIR-041", "WIR-053", "WIR-055", "WIR-057"], "profiles": ["wwap:provider/1"]},
-    {"file": "core/quotes.json", "digest": "shake256-512:c1d37af2ef8db30dcaf92aced1149bb75b79776624ab2ee68f9f63f1bb1869cf21cec27278e76361e21df6c5fb08f906ee31ce73cf499c146ff60c71cbcfc1e6", "cases": 26, "requirements": ["WIR-007", "WIR-009", "WIR-027", "WIR-029", "WIR-030", "WIR-048", "WIR-050"], "profiles": ["wwap:caller/1"]},
-    {"file": "core/record-keepers.json", "digest": "shake256-512:a149ef0d7574cbb4371bf1208b564c97a0622a7920bd460c965828bc1857dddc296563b160fa2612da74784b539be845971ad9d6cce89c39809e77e03367a19c", "cases": 61, "requirements": ["WIR-005", "WIR-009", "WIR-022", "WIR-030", "WIR-033", "WIR-034", "WIR-038", "WIR-041", "WIR-054", "WIR-055", "WIR-057"], "profiles": ["wwap:record-keeper/1"]},
-    {"file": "core/replies.json", "digest": "shake256-512:3e90159ef81c255d0fd1e3889b25f839e2c2b18523e01590206cbb6212e7cfa5c532eb11cfeac5f769c03dcb76c5ef159493f45d8a729927be9a9d0e2542e040", "cases": 30, "requirements": ["WIR-007", "WIR-034", "WIR-036", "WIR-041", "WIR-050", "WIR-057"], "profiles": ["wwap:caller/1"]},
-    {"file": "core/requests.json", "digest": "shake256-512:da69d1ba2ff26b24b83ba1475f22cc462415371a7322df4ff649baf9208652f300f3dc4f242a25b09aed40c443bdfa7580fae316b1a0d76cc5b51039b21f413c", "cases": 16, "requirements": ["WIR-009", "WIR-025", "WIR-027", "WIR-028"], "profiles": ["wwap:provider/1"]},
-    {"file": "core/set-aside.json", "digest": "shake256-512:ba4d710bd29987bc59b5406526569ad5c41155b4c6194c5e5f26d4ffd1b3d7acd1ab8541dcd187d0ba0c4c9ddcbd222227900826b162bf35ea22664e61884f3a", "cases": 34, "requirements": ["WIR-036", "WIR-041"], "profiles": ["wwap:caller/1"]},
-    {"file": "core/signatures.json", "digest": "shake256-512:43e3a1b9ff6e429f6b6894e2b588e972b3366f8e1c406f677bfd5dbe3de56f4a65ee7c68a776aba1a35716279b54833e61b0adf98fcf8ab94a532e564e86a25b", "cases": 9, "requirements": ["WIR-014"], "profiles": ["wwap:verify/1"]},
-    {"file": "core/signers.json", "digest": "shake256-512:901e7a22084dc08c30c38f0d5f46289df29c5393483c8e532b06dde8876b623d57490da49ade6980a4921f905fb5749a7e57d68e8d7e860008ec3b3154ef5c32", "cases": 49, "requirements": ["WIR-009", "WIR-011", "WIR-016", "WIR-019", "WIR-021", "WIR-022", "WIR-023", "WIR-024", "WIR-055"], "profiles": ["wwap:verify/1"]},
-    {"file": "liquidity/comparisons.json", "digest": "shake256-512:40f38d9d936d644c76e621f0056dd161e08f705a313acff0e5707fb1759af19622e2fbd0d98e66da8e2cef3f67bb0440b76290a288477d77a0898c69ee2df38c", "cases": 4, "requirements": ["LQO-029"], "profiles": ["wwap:liquidity-observer/1"]},
-    {"file": "liquidity/observations.json", "digest": "shake256-512:7ba05a791fbf57b58bedb71310d829273320532b757bff57884cfa768bd0587187a2ffb8bf430bc940c715ff6a1342505b66be91e48e1939592c2a527bc42fdf", "cases": 11, "requirements": ["LQO-027"], "profiles": ["wwap:liquidity-observer/1"]},
-    {"file": "liquidity/results.json", "digest": "shake256-512:352a2ca38d8489b69bd27a7113c47b2a4462d8722e6ad1d86c993bbace899ec21593425121dee20c7b95dd8cf0688f49b97ab48b6e4c5501f25067c5ede42fec", "cases": 81, "requirements": ["LQO-004", "LQO-006", "LQO-007", "LQO-010", "LQO-011", "LQO-012", "LQO-013", "LQO-014", "LQO-015", "LQO-016", "LQO-017", "LQO-018", "LQO-019", "LQO-020", "LQO-021", "LQO-022", "LQO-023", "LQO-024", "LQO-025", "LQO-026", "LQO-028", "LQO-030"], "profiles": ["wwap:liquidity-observer/1"]},
-    {"file": "trade/accounts.json", "digest": "shake256-512:d12c365f1d82d0f09172c9d776382111610da7ce13896117b6013a6b5f62d8387dc00dfef602ecb4043029cceaaffe43fb59e2cecc10e972946f565eba4713c7", "cases": 42, "requirements": ["TRD-024", "TRD-026", "TRD-042"], "profiles": ["wwap:record-keeper/1"]},
-    {"file": "trade/allowances.json", "digest": "shake256-512:3002b5d024146f06a881ef85689e4e761e8cfd761f4de83a2ff7594befc1369bb30877b9c27b37ec575003a501a88652bc089ad7f7fcba01b29fdfb832da7432", "cases": 16, "requirements": ["TRD-026"], "profiles": ["wwap:offline-payment/1"]},
-    {"file": "trade/assisted-orders.json", "digest": "shake256-512:95d7a786727702af6e76e778df0b52ddfeb5f5074c4856d6cd210ad15bd78eabd3f9d58b25c2bd77b92c6cea1089f0bf6dbf8994ef02daebe76dc40b3476ce91", "cases": 4, "requirements": ["TRD-048"], "profiles": ["wwap:assisted-action/1"]},
-    {"file": "trade/buyer-keys.json", "digest": "shake256-512:bcf82589b7b128e621ca0e05539646b3ca81ee286a3a10a97af7b4720fcf95748e7c6faee6d83283e0856fa136afe3ce3e2bfa9078453695b4aa205339386380", "cases": 6, "requirements": ["TRD-011"], "profiles": ["wwap:order-seller/1"]},
-    {"file": "trade/clearing.json", "digest": "shake256-512:b1a4f404777d794e9376a60b06c086b5f111b9505a9fda2a65871450ed5cbd5d7b056de2933a648c4acc29a0d9b79861af9fd31c5074632e407ae7e7fb904999", "cases": 12, "requirements": ["TRD-021"], "profiles": ["wwap:set-off/1"]},
-    {"file": "trade/corrections.json", "digest": "shake256-512:f8bfd1407e438d58502398447fa8b84c597598fd6005e3b1188d2f4118f09bc7d38644a690e1d102363568189913cc6fd5f34293aaadfe45bb084a15724631eb", "cases": 15, "requirements": ["TRD-028"], "profiles": ["wwap:reputation/1"]},
-    {"file": "trade/covers.json", "digest": "shake256-512:40a075f552d7ef4e0287e1854cea0704ad54de58c6cdf6f1c1f9e2edfa5045726d232c1ba771c8b55f7e86fe2950f7a3b9c587afd45baad7b6195fdc68bd4437", "cases": 4, "requirements": ["TRD-010", "TRD-030"], "profiles": ["wwap:reputation/1"]},
-    {"file": "trade/debts.json", "digest": "shake256-512:94bc12000f207ef6831508f44547342dbb6609bc0c0ddfea19b54a15b51c745b57cc5e0f12ee3a6d0ed3fe35dd5959e3815bf18b774ce7b117b3b1ab42f51830", "cases": 19, "requirements": ["TRD-019", "TRD-026", "TRD-036", "TRD-042"], "profiles": ["wwap:set-off/1"]},
-    {"file": "trade/double-use.json", "digest": "shake256-512:96ae691c45d5839a914c4f734dd5aaf83ed88789c9b23e14b90f2ed092b8aa2843946fc1a9ab27dbcb386c460cd40d56607bb0b35eb596dad32879af82a84195", "cases": 8, "requirements": ["TRD-027"], "profiles": ["wwap:offline-payment/1"]},
-    {"file": "trade/follow-ups.json", "digest": "shake256-512:88edded64e212a72c328e160f527d936a78ce1640524067fb0d32b4e8d6331f06eed31174532544e189372d4793df2e58c25ad87036052834f2e671bdb4fc9d1", "cases": 6, "requirements": ["TRD-034"], "profiles": ["wwap:assisted-action/1"]},
-    {"file": "trade/forms.json", "digest": "shake256-512:203b32fd029bc225ef00ebfe11d9e7bf46208f44b8df0d8a6f55253c958a1694bb645e08073a0451319962e9e9301e4cc231d4259a3fe988e58f407e6eeb770b", "cases": 137, "requirements": ["TRD-001", "TRD-002", "TRD-004", "TRD-005", "TRD-006", "TRD-008", "TRD-010", "TRD-014", "TRD-015", "TRD-016", "TRD-019", "TRD-020", "TRD-022", "TRD-023", "TRD-024", "TRD-025", "TRD-026", "TRD-028", "TRD-030", "TRD-031", "TRD-032", "TRD-033", "TRD-034", "TRD-036", "TRD-037", "TRD-038", "TRD-039", "TRD-042", "TRD-044"], "profiles": ["the record types that a profile uses"]},
-    {"file": "trade/funding.json", "digest": "shake256-512:6a470e129bbed766ab274a3bf62fed46fe26bffd5bbcd5f66fd59eee52c9e240b0b32ee8f2ddd83253026d17f462934139dfad1fcfc4df3e35e05cca5214d972", "cases": 10, "requirements": ["TRD-032"], "profiles": ["wwap:funding-round/1"]},
-    {"file": "trade/holds.json", "digest": "shake256-512:1560caf5d74d9045eac375ad7283d63a6cbabe13a6f9a478177e8eaaf2f97be95e52c625a17bc1ba5b49c7ccfb15c3e2e9fcabe7f1eca2a420d0cf61e33e26b5", "cases": 87, "requirements": ["TRD-010", "TRD-011", "TRD-012", "TRD-014", "TRD-015", "TRD-016", "TRD-017", "TRD-038", "TRD-044"], "profiles": ["wwap:record-keeper/1"]},
-    {"file": "trade/licences.json", "digest": "shake256-512:7bcd9ad2b94a5032b8ff4e4f8563a42b66467f7e4b0a5c3f29098a20012c44f885922fcd88299a9d890e4682ddb1186b638c2f4c1c2c0d045879b5da7bc6b895", "cases": 14, "requirements": ["TRD-039"], "profiles": ["wwap:reputation/1"]},
-    {"file": "trade/notice-replies.json", "digest": "shake256-512:b1014d10440edbfa82cdb0acb6f74b8fa8a64641262536e174208e4f5b656701bbfd6d0f215e4069dc6d22d703fa6ad5e324fb283f7112111d9cd9ceea83445d", "cases": 6, "requirements": ["TRD-003"], "profiles": ["wwap:publication/1"]},
-    {"file": "trade/observers.json", "digest": "shake256-512:3766566d40184426c59c105530f9afb763b6fcd5e4a292c0f3d8715ac65d878707bc3aab7febf9d42e149f2406760b7ea963ddba6e689841e2898dded60bbf52", "cases": 12, "requirements": ["TRD-029"], "profiles": ["wwap:caller/1"]},
-    {"file": "trade/offline-payments.json", "digest": "shake256-512:763074b7c57bb7ac66d75cd6a5aafb32ee112ca9b9e1c1ee9eae1d231e5464179aa70d231d3d15f39affeed8c1ec9fc676132a3566d7b2ca4b3005fcc3413ba6", "cases": 29, "requirements": ["TRD-024", "TRD-025"], "profiles": ["wwap:offline-payment/1"]},
-    {"file": "trade/order-receipts.json", "digest": "shake256-512:f78817bf700376cee90afda7b5943712638345abcbe8d205d133c5fa9728e87e67bbcca28121e0554173416ad42b3f7c8f6123f4bec03ee9626010cc1549ea82", "cases": 8, "requirements": ["TRD-010", "TRD-042"], "profiles": ["wwap:order-caller/1", "wwap:record-keeper/1"]},
-    {"file": "trade/orders.json", "digest": "shake256-512:19b3df96a896fe4ec4d5a8c2db7d330b37961e8b84105393900cfd1aad322d0d37f0dfce3a542a3344d09cb084f7a8b5d7ebb850fd20cfad9fbafb8d9acdc39a", "cases": 38, "requirements": ["TRD-006", "TRD-007", "TRD-008", "TRD-009"], "profiles": ["wwap:order-caller/1", "wwap:order-seller/1", "wwap:record-keeper/1"]},
-    {"file": "trade/passed-debts.json", "digest": "shake256-512:14eb19c033c663c0656192f33bccc6c7b645eb60728c60ea8df148c101bd1767bd1334e886253cca50cf8dbbfa6db6b6a418ca680ad86fdd39de89773255433a", "cases": 5, "requirements": ["TRD-019"], "profiles": ["wwap:set-off/1"]},
-    {"file": "trade/pledge-holds.json", "digest": "shake256-512:43fcef37dbc57bb8f88fd4e361aff3bbb904946101df12a6f59339a5abde04a47a8e28b5ebb1f1f138430a8ba2461dde470afa5e8b5b427c7ba3d3028425c797", "cases": 11, "requirements": ["TRD-010", "TRD-031", "TRD-032"], "profiles": ["wwap:funding-round/1", "wwap:record-keeper/1"]},
-    {"file": "trade/presentations.json", "digest": "shake256-512:879ea34c382331d675fc9818471f0b606d6cd6e982b6b18b873388ff6182855e7f876c1c1bc4729ac991ec4ce57725b65a822787b183dc08b60e71ed857c62dd", "cases": 6, "requirements": ["TRD-039"], "profiles": ["wwap:reputation/1"]},
-    {"file": "trade/rates.json", "digest": "shake256-512:2d88eeb403e6629d3184488f1ca05ab495aee0a194db29ac1d1f59dbb6e387f41c05a2c3799138e682f0293a015ca82cdfcee37736bceef0499e010ea63ef6e0", "cases": 5, "requirements": ["TRD-031"], "profiles": ["wwap:funding-round/1"]},
-    {"file": "trade/reservations.json", "digest": "shake256-512:6b867375dcb1d557bb65700544b4487a6f24a108769010f960b9b5e75d140b1a386d10d05d69929b4622bb225164311b89b86de0076e4c73664d0637d7498d19", "cases": 17, "requirements": ["TRD-022", "TRD-023", "TRD-037"], "profiles": ["wwap:set-off/1"]},
-    {"file": "trade/reviews.json", "digest": "shake256-512:4b19d362d6b7cce689ac297a947c6c0edb857f9883b24028391b55412c435683d06c0354f0f712f6bb04e9f36ca7c67c5373bb1317f4f3955ca65e7b911cf68c", "cases": 11, "requirements": ["TRD-002", "TRD-003"], "profiles": ["wwap:publication/1"]},
-    {"file": "trade/shares.json", "digest": "shake256-512:3871209c2150d1014f91a3557db0fbc8ab59be500bd379fbee51dc5a42a1314f6bd22e7f4af44fdd6c9385995a27c2b9d914428a8b1f97e609311f9b340b3607", "cases": 9, "requirements": ["TRD-040"], "profiles": ["wwap:publication/1", "wwap:caller/1"]},
-    {"file": "trade/source-charges.json", "digest": "shake256-512:4b5fe36b439800b0878a94ac3d1467ba1ca363a7b690c52e447a2a69a0615954bde5f50268aeefa696f350a50764ea1abbcddd753ed20d95aa2a25ac1bdeeb78", "cases": 5, "requirements": ["TRD-005"], "profiles": ["wwap:publication/1"]},
-    {"file": "trade/source-shares.json", "digest": "shake256-512:1a5800c10da2e5ed476f1cd55eb2ddec807a3ce63fdd27decffaa68baf2d0c8c8a84f00d711c9b04b606abf0def6469713c91d7a29f1a9691b89d0a5123e0745", "cases": 5, "requirements": ["TRD-005"], "profiles": ["wwap:publication/1"]},
-    {"file": "trade/trials.json", "digest": "shake256-512:0ac893cf98e825697cf2da14ad99986a6ee293ec7a55f350c2efc8ce6a92aa189f435de49bba02a897866b28dd4bd12dc5268d3174008aeba1af91b9ea7cf116", "cases": 41, "requirements": ["TRD-030"], "profiles": ["wwap:reputation/1", "wwap:record-keeper/1"]},
-    {"file": "mesh/addresses.json", "digest": "shake256-512:51ae41344caf8ed778188f73b82818d069dc2567785a20b3edc292e2d1a1fe8d22e44303779eb9b217ba465be607f816c47cb5c0057d115557ee02789abdcebb", "cases": 29, "requirements": ["MSH-028"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/attempts.json", "digest": "shake256-512:ef47c006998f774d4074507515b903a661fdbb8d18275b92da8322a1b0ab70e856d130e230c19b71aad0a86a38c8a4304fe7f56d03c76ab6b186811aa50e45e7", "cases": 48, "requirements": ["MSH-026", "MSH-028"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/bodies.json", "digest": "shake256-512:9307c3873ecec2308bd8d658ac1642b8bb00d8d7e0f76d754c371fa728e4b2e9a5c09928cc02c312b5a04de8fe68a7e10f429e3e483af8fb71eb23dd5428d085", "cases": 29, "requirements": ["MSH-001", "MSH-021", "MSH-022"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/books.json", "digest": "shake256-512:627f8d45449d87edb8385c2330c0279a1cf06f1fac688d1f699dedb4675a4d47b619774c47cd20921fc7d1cddea1f9b75e8417cab9b01d8af68e8f495b0af008", "cases": 34, "requirements": ["MSH-044"], "profiles": ["wwap:mesh-node/1", "wwap:keeper/1"]},
-    {"file": "mesh/bundles.json", "digest": "shake256-512:ec026537921b33aeaae75c3d5bdeac5f6b7bea73855903288ab4970c7cb9c334fac157ca92684a9b834d99e52277411946e0ce11f2cdd59afefdade3199b8a53", "cases": 29, "requirements": ["MSH-048", "MSH-051"], "profiles": ["wwap:bpv7/1"]},
-    {"file": "mesh/clocks.json", "digest": "shake256-512:56b0bb3ef5d9ffe2c73a2480bc330fe08f906b91df7d98c7aeda3c18ebd06b8415237619c7c109e6d24073f06f20cf61fb7b98f9e1cf52bbc1fb20937dd02603", "cases": 29, "requirements": ["MSH-031"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/contacts.json", "digest": "shake256-512:4855ac047ed09fcc215c7b8dbb78775f712b6e599f367c1f73d8c71f2516435c614a71f1ebfc33d09f0838a9ea016c2732c9d66175865ec2530a022f04f524e0", "cases": 44, "requirements": ["MSH-009", "MSH-026", "MSH-029", "MSH-030", "MSH-032"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/copies.json", "digest": "shake256-512:d7f88b9a107e06909846176301ca81d70bbf6e68af6607838e30df9ef73a5d793f91c7e87aff13e04bab91bb7ffabd253a4c62fb9c48c8cbf81293bfc5e0fc99", "cases": 10, "requirements": ["MSH-001"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/earlier-roots.json", "digest": "shake256-512:de2e0781eb22bd54bb3ac4b35846146cda58707df1e0341f736af95ea30f617ab12b4893c842e4c207c07920b335c5cb891cd0ecad8682f28d05129e8211a081", "cases": 15, "requirements": ["MSH-004", "MSH-013"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/feeds.json", "digest": "shake256-512:d86efb51f358df4e62c1438224a28dd8aeec9c6924d094bbe538b4857510aa174f8216933f475f2a790e3efdfe2865d60f672044bd0878af884e36d40cc1a4b2", "cases": 13, "requirements": ["MSH-013"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/files.json", "digest": "shake256-512:12d0d7ed49d18406507aa3a1108919f591d8cfde7bbb68ca1e63ce919eef05d2b14c4ded6af1eedc4898753540f97dba8b56a5d64cbb0f46b1f04b6cecca0fd8", "cases": 3, "requirements": ["MSH-005"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/filters.json", "digest": "shake256-512:b19f8d4d6cb3d5408a30ab81f0d26fa819709e69b41ed420a661f640edfe69be4daf8faf6ab93cefc27d03bb0823410dff49e4340faca71f73a523168de59b53", "cases": 29, "requirements": ["MSH-040"], "profiles": ["wwap:directory/1"]},
-    {"file": "mesh/finds.json", "digest": "shake256-512:e442c472125c65f389b7cc280f8ca57a698d3f8bfa6c7c1c91ea8aa105da3e86e49a57500460abeda94438a22002319d399ead50882c352fe9f35bf309b34633", "cases": 40, "requirements": ["MSH-017", "MSH-018", "MSH-019", "MSH-037", "MSH-040", "MSH-041"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/forms.json", "digest": "shake256-512:28c34e055a48484c7f5aa4e38ccf497448647f8960c7bdc4c64922ab4e91d0f90df1557715c89e5cddf521be31293ffd0b807f513ec32dc993e2d27d993102c0", "cases": 154, "requirements": ["MSH-003", "MSH-006", "MSH-007", "MSH-008", "MSH-010", "MSH-011", "MSH-012", "MSH-013", "MSH-014", "MSH-015", "MSH-018", "MSH-019", "MSH-040", "MSH-045", "MSH-057", "MSH-061"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/founds.json", "digest": "shake256-512:37ce3e046530a728d58e0aaf1686840bec9e3482c51b73b540b31a14c42c94ad9a7dfb9ad8ae628cc8e5704970e06ba0c5612a63c8fb762c4f544135cb9f7cd1", "cases": 28, "requirements": ["MSH-007", "MSH-016", "MSH-019", "MSH-041"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/heads.json", "digest": "shake256-512:6e121ec678972c3e87cbb1574676d05bf9085ea5c4d664884b1795f374b19caf67907a133bf9bd79fbf80591ecb97f4f08fc3d21df7fb8f4750869e434d667c1", "cases": 26, "requirements": ["MSH-065"], "profiles": ["wwap:mesh-node/1", "wwap:keeper/1"]},
-    {"file": "mesh/keys.json", "digest": "shake256-512:010d98635c008f0323707fd7dea2bfc39d838be094f58e41bc15289fa4d64b894d74c128c85354d2020437ba9fd37dfb54a4489019b01db27edd21dad4630101", "cases": 41, "requirements": ["MSH-002", "MSH-011", "MSH-035"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/levels.json", "digest": "shake256-512:175aa47e54347867dee2c61d3b7ee09529b86b05c28a79dbf9010ade774272df7ca6dd51872871fd79ca6464c5158cfa8c69bb09c0e067b93dce0b3b477916ce", "cases": 15, "requirements": ["MSH-020", "MSH-038"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/lookups.json", "digest": "shake256-512:ade09baae85d34ee04f417072b29d01c51039b852b511b2028d9eb69eb2053fc25b974e582957dd6c68ff14df752817f733a4489872e465a54945eebd4e1dc6d", "cases": 38, "requirements": ["MSH-033", "MSH-034"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/names.json", "digest": "shake256-512:fc0df67b8b40e2afeff8e6e8bbdae65f4a09b96ff3c7f157c4a2b1cbf1594e9bbe9ec0e230a238250c15ebd4c80fd31d9e08da75644189d997641392a6b98f4d", "cases": 10, "requirements": ["MSH-001", "MSH-005"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/packs.json", "digest": "shake256-512:c30b6b34201f7214dc2eda260f294b78c1726c108f19597c741261ccd3a90bac2ec16fbada868c14491488fb718c5a27014826df37399816eb134bf8202a6bd7", "cases": 26, "requirements": ["MSH-049"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/parcels.json", "digest": "shake256-512:b5cde3fb68369f2fa31be4b4d99e528c0c7b74704831b3565456ebfad5b05b01f07bc7809beff933214987be08c9210e7083df262b8701bab78af994d0b2c45e", "cases": 19, "requirements": ["MSH-045", "MSH-046"], "profiles": ["wwap:mailbox/1"]},
-    {"file": "mesh/paths.json", "digest": "shake256-512:76db9000a4c83d0fdb7f84bdcb3506590171d2d0260622c4518d0bc1c690cb3fd4e06b1d50051ac27b7fe3c22c6a654c7676bcbda08fe687947e90d2c1d773f4", "cases": 14, "requirements": ["MSH-004"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/places.json", "digest": "shake256-512:f48ba0283981d62680b37d1f0cc247ecb6c0db8d0853f1a613c26ee70a2905ac77da6b15a0870a5d35307a9405fd3826c1e080869564875e2c3f65e3601855c2", "cases": 9, "requirements": ["MSH-039"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/regions.json", "digest": "shake256-512:c98cd14bc2db0ef10b283a7cc7744e7d708cab601a3b9c76f2522adea3dc7b2250f8cf96923be8d506fc50eed507cf29ce89628bb79092eaf66e1f9d6eb81695", "cases": 36, "requirements": ["MSH-003", "MSH-032"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/repairs.json", "digest": "shake256-512:925af9290ce17bad38f556c215dfdc8e48147c7e2c8ac505108e0b70e322acea7e2a6fc61b9b76742d767d65a4728c7c9109b310e0062938e3baddac940ac363", "cases": 83, "requirements": ["MSH-021", "MSH-035", "MSH-036", "MSH-037", "MSH-038"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/restarts.json", "digest": "shake256-512:5836f891157155db5d6a194371ea3e2026245942207169dcd9a599afa42a15d5064d6a50154f9892ecd986ef9a2a30af28015b85ca480fae4b08e2dfbc5950b3", "cases": 15, "requirements": ["MSH-027", "MSH-037", "MSH-038", "MSH-064"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/roots.json", "digest": "shake256-512:2fc4218c42b67573497ec2493f191ca443bd7131bdc73300d901afbec24eab61e599e25ceeb4ff12e53f6782332f0cdf0dfc53705b6e2d98d8491310595a6236", "cases": 10, "requirements": ["MSH-004"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/slots.json", "digest": "shake256-512:2a08d4c02276f18fcf80877d3245f039a8f3d5a40e182d258414940f2d09e00e8df7e2009a1bd97212252db48fb18fd635d1f21f908d4ae431f2ad8cacf30420", "cases": 27, "requirements": ["MSH-006", "MSH-007", "MSH-008", "MSH-014", "MSH-015", "MSH-016", "MSH-018", "MSH-021", "MSH-022", "MSH-023", "MSH-035", "MSH-039", "MSH-044"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/sources.json", "digest": "shake256-512:ddddf61546133a769c9d071d2430fd6dfb4adb4e9a03770c669a39cad2529e1160d29e27774c1dbc87041da5237295651250bf7004a9922ab1d2eaa9304c9e48", "cases": 20, "requirements": ["MSH-025", "MSH-028"], "profiles": ["wwap:mesh-reader/1"]},
-    {"file": "mesh/states.json", "digest": "shake256-512:b7db2b91ab1861d896515fe35e2af816bb9e191c659b87f84e2b409ca786e50d91da5672cdbac066e956a0a055907e78165fb95bb35f48251bcf41bc113e9802", "cases": 27, "requirements": ["MSH-027", "MSH-031"], "profiles": ["wwap:mesh-node/1"]},
-    {"file": "mesh/timers.json", "digest": "shake256-512:b228976f1e54019088b9e90afcefd8b06202711bb445dc1f952fec5b2c25e3940691e8a60a3435702e2359f78aeca22fad6bb12233d20566f3678c3a3acdf622", "cases": 85, "requirements": ["MSH-035", "MSH-036", "MSH-038", "MSH-053"], "profiles": ["wwap:mesh-node/1"]}
+    {
+      "file": "core/agreements.json",
+      "digest": "shake256-512:f0ab1caa579d25d534d5a69fdcea3ca915bec67df57010d816fc14291a7bd1af2d46801f68282abb7cad4acb241f980e5585e242d67171aba56bd25ec25ed65c",
+      "cases": 10,
+      "requirements": [
+        "WIR-005"
+      ],
+      "profiles": [
+        "wwap:caller/1",
+        "wwap:provider/1"
+      ]
+    },
+    {
+      "file": "core/bodies.json",
+      "digest": "shake256-512:bc464bef4816ba9d076c8ab204e3f071270852d86c5542808e76bfe3f3ef616e6a4245e2ed6e87fd7a9c3b143ddcc1985963ff74728d136f9fc5467086382b58",
+      "cases": 73,
+      "requirements": [
+        "WIR-024",
+        "WIR-030",
+        "WIR-033",
+        "WIR-038",
+        "WIR-040",
+        "WIR-043",
+        "WIR-046",
+        "WIR-050",
+        "WIR-054",
+        "WIR-055"
+      ],
+      "profiles": [
+        "wwap:caller/1",
+        "wwap:provider/1"
+      ]
+    },
+    {
+      "file": "core/conversions.json",
+      "digest": "shake256-512:474d9e8128784bb0b16ece6d27f880487c05277b21b5b32ee41969432bd639ae6ddd8a8ad05c7612ca0d312aa75da693fd1190c1d3950008c1515bc3fca9c80e",
+      "cases": 9,
+      "requirements": [
+        "WIR-042"
+      ],
+      "profiles": [
+        "a bridge under WIR-042"
+      ]
+    },
+    {
+      "file": "core/digests.json",
+      "digest": "shake256-512:c489931624ef2041bc36d0b357e87b1e90c9461e8b59641e5ccc5f0476d40df07439ac10ba3e4d7b08046b5d4d75ad3629d6ae652e01ab7dc0bc1270a7d99acd",
+      "cases": 9,
+      "requirements": [
+        "WIR-011",
+        "WIR-012",
+        "WIR-013",
+        "WIR-015"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/encoding.json",
+      "digest": "shake256-512:d7b756928993de412a43a4df57c1eb2f0a314039a1993889564b9a2de9d785061f83f2a2b15217c860c18d5ab7b6cc8061049bf20d29c92b77a7b546afeaefce",
+      "cases": 26,
+      "requirements": [
+        "WIR-001",
+        "WIR-002"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/forms.json",
+      "digest": "shake256-512:c505dbe6017d70e4f1edcdaba7cf57ecdb552b0861724b423899cecdcf89962c3ed4d14ab2837ae1d82e17a68b25737e36d23f33c860b9b018543d1f84741e2d",
+      "cases": 138,
+      "requirements": [
+        "WIR-003",
+        "WIR-004",
+        "WIR-005",
+        "WIR-006",
+        "WIR-007",
+        "WIR-008",
+        "WIR-010",
+        "WIR-011",
+        "WIR-012",
+        "WIR-013",
+        "WIR-014",
+        "WIR-018",
+        "WIR-022",
+        "WIR-023",
+        "WIR-025",
+        "WIR-026",
+        "WIR-027",
+        "WIR-028",
+        "WIR-029",
+        "WIR-030",
+        "WIR-035",
+        "WIR-041",
+        "WIR-047",
+        "WIR-048",
+        "WIR-052",
+        "WIR-053",
+        "WIR-055",
+        "WIR-057"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/frames.json",
+      "digest": "shake256-512:7bbb663ed4ce4ff44a073272ca02151925e3260dc93336abff6fa6a5e152808b7b547eeea62aae7dc0dc9b842e4134c8b17a241634eb8235a36fba5d6eb3f685",
+      "cases": 14,
+      "requirements": [
+        "WIR-045"
+      ],
+      "profiles": [
+        "binding frame-stream",
+        "binding frame-websocket"
+      ]
+    },
+    {
+      "file": "core/identities.json",
+      "digest": "shake256-512:e02460663cd29feb0cabf54aee2f0d1084a537dc0ac7fdc4c1fd2003ec9c56ce63e0262c447a8a0ad36f80bc9eded656e7775f34ba9ea94e134aa6281eb0a85f",
+      "cases": 57,
+      "requirements": [
+        "WIR-004",
+        "WIR-011",
+        "WIR-013",
+        "WIR-014",
+        "WIR-015",
+        "WIR-016",
+        "WIR-017",
+        "WIR-018",
+        "WIR-019",
+        "WIR-020",
+        "WIR-021",
+        "WIR-024",
+        "WIR-051",
+        "WIR-052"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/lists.json",
+      "digest": "shake256-512:a8a275087042de806fd0bba4ad90a1ad194bee44a1de270a34163555b7fd493e36adf86494afd50437be6a86d4c9f9c636910e6e0b2aacbf15103eaf850aadc2",
+      "cases": 18,
+      "requirements": [
+        "WIR-055"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "core/manifests.json",
+      "digest": "shake256-512:30cf663b281d16393d3302ac1a202e09252ed8f44e990d0c875c272b5017c1b7f831297d42e3466eb879c48e332584d21af1fd8d1ab2ae7e95b21d29067d13ed",
+      "cases": 19,
+      "requirements": [
+        "WIR-009",
+        "WIR-011",
+        "WIR-023",
+        "WIR-025",
+        "WIR-026",
+        "WIR-053"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "core/memories.json",
+      "digest": "shake256-512:44f00e09cc8d727c31e109fd571668ad21f2a6683afdb8af3530c272ab5f6cc569376120ca40255b7e20a241b08c836a5d1c1e463bbd41400e8bdd003e9f56d3",
+      "cases": 16,
+      "requirements": [
+        "WIR-009",
+        "WIR-021",
+        "WIR-022",
+        "WIR-023"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/operations.json",
+      "digest": "shake256-512:d2a013a74a76a23233adb1044e6c4fbacb588144cebd698d69298b0e803ce9b7b74b6ad2d1992bb37302a3ed83e522ac9d4696943f40524cfc6fe068fadee82f",
+      "cases": 87,
+      "requirements": [
+        "WIR-007",
+        "WIR-009",
+        "WIR-013",
+        "WIR-022",
+        "WIR-029",
+        "WIR-031",
+        "WIR-033",
+        "WIR-034",
+        "WIR-038",
+        "WIR-039",
+        "WIR-040",
+        "WIR-041",
+        "WIR-053",
+        "WIR-055",
+        "WIR-057"
+      ],
+      "profiles": [
+        "wwap:provider/1"
+      ]
+    },
+    {
+      "file": "core/quotes.json",
+      "digest": "shake256-512:5ab94c62d90c3d6131ff1dc83482b625b6092cfcacb5d267af556f695511eda4e60f76539661f7a69fb30f45332ee7a26ea59af061a1a94a16ffdeab14350911",
+      "cases": 28,
+      "requirements": [
+        "WIR-007",
+        "WIR-009",
+        "WIR-027",
+        "WIR-029",
+        "WIR-030",
+        "WIR-048",
+        "WIR-050"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "core/reaches.json",
+      "digest": "shake256-512:3e340f2bf966eaabb23a556e630b83520224971191a8264595d817bd77dbf54c2d0e655fbcea5bb65cd1b19014ee9c47c664355890f8234f2e31a3064311361d",
+      "cases": 8,
+      "requirements": [
+        "WIR-005"
+      ],
+      "profiles": [
+        "wwap:caller/1",
+        "wwap:provider/1"
+      ]
+    },
+    {
+      "file": "core/record-keepers.json",
+      "digest": "shake256-512:32407620d3539ca69fbf94765c12df0a91c797aefe87fe9ec1c9a75e0a22ed1c1950506d0142eb0f75936572f238e6833760db43529136a30d91ab3676a31528",
+      "cases": 70,
+      "requirements": [
+        "WIR-005",
+        "WIR-009",
+        "WIR-022",
+        "WIR-027",
+        "WIR-030",
+        "WIR-033",
+        "WIR-034",
+        "WIR-038",
+        "WIR-041",
+        "WIR-053",
+        "WIR-054",
+        "WIR-055",
+        "WIR-057"
+      ],
+      "profiles": [
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "core/replies.json",
+      "digest": "shake256-512:44e1663a9db62df56b3e130b00046bfd2f190cf4ef7fd18976880bf2b256be1e67cb8509f4faa2dd231d8846eae19045191bfa504350993e93cdbfef5e527043",
+      "cases": 37,
+      "requirements": [
+        "WIR-005",
+        "WIR-007",
+        "WIR-027",
+        "WIR-034",
+        "WIR-036",
+        "WIR-041",
+        "WIR-050",
+        "WIR-057"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "core/requests.json",
+      "digest": "shake256-512:da69d1ba2ff26b24b83ba1475f22cc462415371a7322df4ff649baf9208652f300f3dc4f242a25b09aed40c443bdfa7580fae316b1a0d76cc5b51039b21f413c",
+      "cases": 16,
+      "requirements": [
+        "WIR-009",
+        "WIR-025",
+        "WIR-027",
+        "WIR-028"
+      ],
+      "profiles": [
+        "wwap:provider/1"
+      ]
+    },
+    {
+      "file": "core/set-aside.json",
+      "digest": "shake256-512:680cf612001f04ead944a6844274fdf8e80ab743ea45e644d7d88dc425ca382633e6b99c22db23b0959697e93145b3aef65df4cb5f03b4f456d0b9f5d190166a",
+      "cases": 38,
+      "requirements": [
+        "WIR-032",
+        "WIR-036",
+        "WIR-037",
+        "WIR-041"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "core/signatures.json",
+      "digest": "shake256-512:43e3a1b9ff6e429f6b6894e2b588e972b3366f8e1c406f677bfd5dbe3de56f4a65ee7c68a776aba1a35716279b54833e61b0adf98fcf8ab94a532e564e86a25b",
+      "cases": 9,
+      "requirements": [
+        "WIR-014"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "core/signers.json",
+      "digest": "shake256-512:51320036d2aeff03b366e739491d84ce2648e109ff6e5cc43fcc3d9e9a77b282f4b9f801cefb6c700542f444b1256dd5496a214f1b2a0633197252e79050f155",
+      "cases": 69,
+      "requirements": [
+        "WIR-009",
+        "WIR-011",
+        "WIR-016",
+        "WIR-019",
+        "WIR-020",
+        "WIR-021",
+        "WIR-022",
+        "WIR-023",
+        "WIR-024",
+        "WIR-038",
+        "WIR-048",
+        "WIR-055"
+      ],
+      "profiles": [
+        "wwap:verify/1"
+      ]
+    },
+    {
+      "file": "liquidity/comparisons.json",
+      "digest": "shake256-512:40f38d9d936d644c76e621f0056dd161e08f705a313acff0e5707fb1759af19622e2fbd0d98e66da8e2cef3f67bb0440b76290a288477d77a0898c69ee2df38c",
+      "cases": 4,
+      "requirements": [
+        "LQO-029"
+      ],
+      "profiles": [
+        "wwap:liquidity-observer/1"
+      ]
+    },
+    {
+      "file": "liquidity/observations.json",
+      "digest": "shake256-512:7ba05a791fbf57b58bedb71310d829273320532b757bff57884cfa768bd0587187a2ffb8bf430bc940c715ff6a1342505b66be91e48e1939592c2a527bc42fdf",
+      "cases": 11,
+      "requirements": [
+        "LQO-027"
+      ],
+      "profiles": [
+        "wwap:liquidity-observer/1"
+      ]
+    },
+    {
+      "file": "liquidity/results.json",
+      "digest": "shake256-512:352a2ca38d8489b69bd27a7113c47b2a4462d8722e6ad1d86c993bbace899ec21593425121dee20c7b95dd8cf0688f49b97ab48b6e4c5501f25067c5ede42fec",
+      "cases": 81,
+      "requirements": [
+        "LQO-004",
+        "LQO-006",
+        "LQO-007",
+        "LQO-010",
+        "LQO-011",
+        "LQO-012",
+        "LQO-013",
+        "LQO-014",
+        "LQO-015",
+        "LQO-016",
+        "LQO-017",
+        "LQO-018",
+        "LQO-019",
+        "LQO-020",
+        "LQO-021",
+        "LQO-022",
+        "LQO-023",
+        "LQO-024",
+        "LQO-025",
+        "LQO-026",
+        "LQO-028",
+        "LQO-030"
+      ],
+      "profiles": [
+        "wwap:liquidity-observer/1"
+      ]
+    },
+    {
+      "file": "mesh/addresses.json",
+      "digest": "shake256-512:51ae41344caf8ed778188f73b82818d069dc2567785a20b3edc292e2d1a1fe8d22e44303779eb9b217ba465be607f816c47cb5c0057d115557ee02789abdcebb",
+      "cases": 29,
+      "requirements": [
+        "MSH-028"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/attempts.json",
+      "digest": "shake256-512:ef47c006998f774d4074507515b903a661fdbb8d18275b92da8322a1b0ab70e856d130e230c19b71aad0a86a38c8a4304fe7f56d03c76ab6b186811aa50e45e7",
+      "cases": 48,
+      "requirements": [
+        "MSH-026",
+        "MSH-028"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/bodies.json",
+      "digest": "shake256-512:9307c3873ecec2308bd8d658ac1642b8bb00d8d7e0f76d754c371fa728e4b2e9a5c09928cc02c312b5a04de8fe68a7e10f429e3e483af8fb71eb23dd5428d085",
+      "cases": 29,
+      "requirements": [
+        "MSH-001",
+        "MSH-021",
+        "MSH-022"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/books.json",
+      "digest": "shake256-512:627f8d45449d87edb8385c2330c0279a1cf06f1fac688d1f699dedb4675a4d47b619774c47cd20921fc7d1cddea1f9b75e8417cab9b01d8af68e8f495b0af008",
+      "cases": 34,
+      "requirements": [
+        "MSH-044"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1",
+        "wwap:keeper/1"
+      ]
+    },
+    {
+      "file": "mesh/bundles.json",
+      "digest": "shake256-512:ec026537921b33aeaae75c3d5bdeac5f6b7bea73855903288ab4970c7cb9c334fac157ca92684a9b834d99e52277411946e0ce11f2cdd59afefdade3199b8a53",
+      "cases": 29,
+      "requirements": [
+        "MSH-048",
+        "MSH-051"
+      ],
+      "profiles": [
+        "wwap:bpv7/1"
+      ]
+    },
+    {
+      "file": "mesh/clocks.json",
+      "digest": "shake256-512:56b0bb3ef5d9ffe2c73a2480bc330fe08f906b91df7d98c7aeda3c18ebd06b8415237619c7c109e6d24073f06f20cf61fb7b98f9e1cf52bbc1fb20937dd02603",
+      "cases": 29,
+      "requirements": [
+        "MSH-031"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/contacts.json",
+      "digest": "shake256-512:4855ac047ed09fcc215c7b8dbb78775f712b6e599f367c1f73d8c71f2516435c614a71f1ebfc33d09f0838a9ea016c2732c9d66175865ec2530a022f04f524e0",
+      "cases": 44,
+      "requirements": [
+        "MSH-009",
+        "MSH-026",
+        "MSH-029",
+        "MSH-030",
+        "MSH-032"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/copies.json",
+      "digest": "shake256-512:d7f88b9a107e06909846176301ca81d70bbf6e68af6607838e30df9ef73a5d793f91c7e87aff13e04bab91bb7ffabd253a4c62fb9c48c8cbf81293bfc5e0fc99",
+      "cases": 10,
+      "requirements": [
+        "MSH-001"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/earlier-roots.json",
+      "digest": "shake256-512:de2e0781eb22bd54bb3ac4b35846146cda58707df1e0341f736af95ea30f617ab12b4893c842e4c207c07920b335c5cb891cd0ecad8682f28d05129e8211a081",
+      "cases": 15,
+      "requirements": [
+        "MSH-004",
+        "MSH-013"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/feeds.json",
+      "digest": "shake256-512:d86efb51f358df4e62c1438224a28dd8aeec9c6924d094bbe538b4857510aa174f8216933f475f2a790e3efdfe2865d60f672044bd0878af884e36d40cc1a4b2",
+      "cases": 13,
+      "requirements": [
+        "MSH-013"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/files.json",
+      "digest": "shake256-512:12d0d7ed49d18406507aa3a1108919f591d8cfde7bbb68ca1e63ce919eef05d2b14c4ded6af1eedc4898753540f97dba8b56a5d64cbb0f46b1f04b6cecca0fd8",
+      "cases": 3,
+      "requirements": [
+        "MSH-005"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/filters.json",
+      "digest": "shake256-512:b19f8d4d6cb3d5408a30ab81f0d26fa819709e69b41ed420a661f640edfe69be4daf8faf6ab93cefc27d03bb0823410dff49e4340faca71f73a523168de59b53",
+      "cases": 29,
+      "requirements": [
+        "MSH-040"
+      ],
+      "profiles": [
+        "wwap:directory/1"
+      ]
+    },
+    {
+      "file": "mesh/finds.json",
+      "digest": "shake256-512:e442c472125c65f389b7cc280f8ca57a698d3f8bfa6c7c1c91ea8aa105da3e86e49a57500460abeda94438a22002319d399ead50882c352fe9f35bf309b34633",
+      "cases": 40,
+      "requirements": [
+        "MSH-017",
+        "MSH-018",
+        "MSH-019",
+        "MSH-037",
+        "MSH-040",
+        "MSH-041"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/forms.json",
+      "digest": "shake256-512:28c34e055a48484c7f5aa4e38ccf497448647f8960c7bdc4c64922ab4e91d0f90df1557715c89e5cddf521be31293ffd0b807f513ec32dc993e2d27d993102c0",
+      "cases": 154,
+      "requirements": [
+        "MSH-003",
+        "MSH-006",
+        "MSH-007",
+        "MSH-008",
+        "MSH-010",
+        "MSH-011",
+        "MSH-012",
+        "MSH-013",
+        "MSH-014",
+        "MSH-015",
+        "MSH-018",
+        "MSH-019",
+        "MSH-040",
+        "MSH-045",
+        "MSH-057",
+        "MSH-061"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/founds.json",
+      "digest": "shake256-512:37ce3e046530a728d58e0aaf1686840bec9e3482c51b73b540b31a14c42c94ad9a7dfb9ad8ae628cc8e5704970e06ba0c5612a63c8fb762c4f544135cb9f7cd1",
+      "cases": 28,
+      "requirements": [
+        "MSH-007",
+        "MSH-016",
+        "MSH-019",
+        "MSH-041"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/heads.json",
+      "digest": "shake256-512:6e121ec678972c3e87cbb1574676d05bf9085ea5c4d664884b1795f374b19caf67907a133bf9bd79fbf80591ecb97f4f08fc3d21df7fb8f4750869e434d667c1",
+      "cases": 26,
+      "requirements": [
+        "MSH-065"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1",
+        "wwap:keeper/1"
+      ]
+    },
+    {
+      "file": "mesh/keys.json",
+      "digest": "shake256-512:010d98635c008f0323707fd7dea2bfc39d838be094f58e41bc15289fa4d64b894d74c128c85354d2020437ba9fd37dfb54a4489019b01db27edd21dad4630101",
+      "cases": 41,
+      "requirements": [
+        "MSH-002",
+        "MSH-011",
+        "MSH-035"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/levels.json",
+      "digest": "shake256-512:175aa47e54347867dee2c61d3b7ee09529b86b05c28a79dbf9010ade774272df7ca6dd51872871fd79ca6464c5158cfa8c69bb09c0e067b93dce0b3b477916ce",
+      "cases": 15,
+      "requirements": [
+        "MSH-020",
+        "MSH-038"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/lookups.json",
+      "digest": "shake256-512:ade09baae85d34ee04f417072b29d01c51039b852b511b2028d9eb69eb2053fc25b974e582957dd6c68ff14df752817f733a4489872e465a54945eebd4e1dc6d",
+      "cases": 38,
+      "requirements": [
+        "MSH-033",
+        "MSH-034"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/names.json",
+      "digest": "shake256-512:fc0df67b8b40e2afeff8e6e8bbdae65f4a09b96ff3c7f157c4a2b1cbf1594e9bbe9ec0e230a238250c15ebd4c80fd31d9e08da75644189d997641392a6b98f4d",
+      "cases": 10,
+      "requirements": [
+        "MSH-001",
+        "MSH-005"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/packs.json",
+      "digest": "shake256-512:c30b6b34201f7214dc2eda260f294b78c1726c108f19597c741261ccd3a90bac2ec16fbada868c14491488fb718c5a27014826df37399816eb134bf8202a6bd7",
+      "cases": 26,
+      "requirements": [
+        "MSH-049"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/parcels.json",
+      "digest": "shake256-512:b5cde3fb68369f2fa31be4b4d99e528c0c7b74704831b3565456ebfad5b05b01f07bc7809beff933214987be08c9210e7083df262b8701bab78af994d0b2c45e",
+      "cases": 19,
+      "requirements": [
+        "MSH-045",
+        "MSH-046"
+      ],
+      "profiles": [
+        "wwap:mailbox/1"
+      ]
+    },
+    {
+      "file": "mesh/paths.json",
+      "digest": "shake256-512:76db9000a4c83d0fdb7f84bdcb3506590171d2d0260622c4518d0bc1c690cb3fd4e06b1d50051ac27b7fe3c22c6a654c7676bcbda08fe687947e90d2c1d773f4",
+      "cases": 14,
+      "requirements": [
+        "MSH-004"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/places.json",
+      "digest": "shake256-512:f48ba0283981d62680b37d1f0cc247ecb6c0db8d0853f1a613c26ee70a2905ac77da6b15a0870a5d35307a9405fd3826c1e080869564875e2c3f65e3601855c2",
+      "cases": 9,
+      "requirements": [
+        "MSH-039"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/regions.json",
+      "digest": "shake256-512:c98cd14bc2db0ef10b283a7cc7744e7d708cab601a3b9c76f2522adea3dc7b2250f8cf96923be8d506fc50eed507cf29ce89628bb79092eaf66e1f9d6eb81695",
+      "cases": 36,
+      "requirements": [
+        "MSH-003",
+        "MSH-032"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/repairs.json",
+      "digest": "shake256-512:925af9290ce17bad38f556c215dfdc8e48147c7e2c8ac505108e0b70e322acea7e2a6fc61b9b76742d767d65a4728c7c9109b310e0062938e3baddac940ac363",
+      "cases": 83,
+      "requirements": [
+        "MSH-021",
+        "MSH-035",
+        "MSH-036",
+        "MSH-037",
+        "MSH-038"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/restarts.json",
+      "digest": "shake256-512:5836f891157155db5d6a194371ea3e2026245942207169dcd9a599afa42a15d5064d6a50154f9892ecd986ef9a2a30af28015b85ca480fae4b08e2dfbc5950b3",
+      "cases": 15,
+      "requirements": [
+        "MSH-027",
+        "MSH-037",
+        "MSH-038",
+        "MSH-064"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/roots.json",
+      "digest": "shake256-512:2fc4218c42b67573497ec2493f191ca443bd7131bdc73300d901afbec24eab61e599e25ceeb4ff12e53f6782332f0cdf0dfc53705b6e2d98d8491310595a6236",
+      "cases": 10,
+      "requirements": [
+        "MSH-004"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/slots.json",
+      "digest": "shake256-512:2a08d4c02276f18fcf80877d3245f039a8f3d5a40e182d258414940f2d09e00e8df7e2009a1bd97212252db48fb18fd635d1f21f908d4ae431f2ad8cacf30420",
+      "cases": 27,
+      "requirements": [
+        "MSH-006",
+        "MSH-007",
+        "MSH-008",
+        "MSH-014",
+        "MSH-015",
+        "MSH-016",
+        "MSH-018",
+        "MSH-021",
+        "MSH-022",
+        "MSH-023",
+        "MSH-035",
+        "MSH-039",
+        "MSH-044"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/sources.json",
+      "digest": "shake256-512:ddddf61546133a769c9d071d2430fd6dfb4adb4e9a03770c669a39cad2529e1160d29e27774c1dbc87041da5237295651250bf7004a9922ab1d2eaa9304c9e48",
+      "cases": 20,
+      "requirements": [
+        "MSH-025",
+        "MSH-028"
+      ],
+      "profiles": [
+        "wwap:mesh-reader/1"
+      ]
+    },
+    {
+      "file": "mesh/states.json",
+      "digest": "shake256-512:b7db2b91ab1861d896515fe35e2af816bb9e191c659b87f84e2b409ca786e50d91da5672cdbac066e956a0a055907e78165fb95bb35f48251bcf41bc113e9802",
+      "cases": 27,
+      "requirements": [
+        "MSH-027",
+        "MSH-031"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "mesh/timers.json",
+      "digest": "shake256-512:b228976f1e54019088b9e90afcefd8b06202711bb445dc1f952fec5b2c25e3940691e8a60a3435702e2359f78aeca22fad6bb12233d20566f3678c3a3acdf622",
+      "cases": 85,
+      "requirements": [
+        "MSH-035",
+        "MSH-036",
+        "MSH-038",
+        "MSH-053"
+      ],
+      "profiles": [
+        "wwap:mesh-node/1"
+      ]
+    },
+    {
+      "file": "trade/accounts.json",
+      "digest": "shake256-512:d12c365f1d82d0f09172c9d776382111610da7ce13896117b6013a6b5f62d8387dc00dfef602ecb4043029cceaaffe43fb59e2cecc10e972946f565eba4713c7",
+      "cases": 42,
+      "requirements": [
+        "TRD-024",
+        "TRD-026",
+        "TRD-042"
+      ],
+      "profiles": [
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "trade/allowances.json",
+      "digest": "shake256-512:3002b5d024146f06a881ef85689e4e761e8cfd761f4de83a2ff7594befc1369bb30877b9c27b37ec575003a501a88652bc089ad7f7fcba01b29fdfb832da7432",
+      "cases": 16,
+      "requirements": [
+        "TRD-026"
+      ],
+      "profiles": [
+        "wwap:offline-payment/1"
+      ]
+    },
+    {
+      "file": "trade/assisted-orders.json",
+      "digest": "shake256-512:95d7a786727702af6e76e778df0b52ddfeb5f5074c4856d6cd210ad15bd78eabd3f9d58b25c2bd77b92c6cea1089f0bf6dbf8994ef02daebe76dc40b3476ce91",
+      "cases": 4,
+      "requirements": [
+        "TRD-048"
+      ],
+      "profiles": [
+        "wwap:assisted-action/1"
+      ]
+    },
+    {
+      "file": "trade/buyer-keys.json",
+      "digest": "shake256-512:bcf82589b7b128e621ca0e05539646b3ca81ee286a3a10a97af7b4720fcf95748e7c6faee6d83283e0856fa136afe3ce3e2bfa9078453695b4aa205339386380",
+      "cases": 6,
+      "requirements": [
+        "TRD-011"
+      ],
+      "profiles": [
+        "wwap:order-seller/1"
+      ]
+    },
+    {
+      "file": "trade/clearing.json",
+      "digest": "shake256-512:b1a4f404777d794e9376a60b06c086b5f111b9505a9fda2a65871450ed5cbd5d7b056de2933a648c4acc29a0d9b79861af9fd31c5074632e407ae7e7fb904999",
+      "cases": 12,
+      "requirements": [
+        "TRD-021"
+      ],
+      "profiles": [
+        "wwap:set-off/1"
+      ]
+    },
+    {
+      "file": "trade/corrections.json",
+      "digest": "shake256-512:f8bfd1407e438d58502398447fa8b84c597598fd6005e3b1188d2f4118f09bc7d38644a690e1d102363568189913cc6fd5f34293aaadfe45bb084a15724631eb",
+      "cases": 15,
+      "requirements": [
+        "TRD-028"
+      ],
+      "profiles": [
+        "wwap:reputation/1"
+      ]
+    },
+    {
+      "file": "trade/covers.json",
+      "digest": "shake256-512:40a075f552d7ef4e0287e1854cea0704ad54de58c6cdf6f1c1f9e2edfa5045726d232c1ba771c8b55f7e86fe2950f7a3b9c587afd45baad7b6195fdc68bd4437",
+      "cases": 4,
+      "requirements": [
+        "TRD-010",
+        "TRD-030"
+      ],
+      "profiles": [
+        "wwap:reputation/1"
+      ]
+    },
+    {
+      "file": "trade/debts.json",
+      "digest": "shake256-512:94bc12000f207ef6831508f44547342dbb6609bc0c0ddfea19b54a15b51c745b57cc5e0f12ee3a6d0ed3fe35dd5959e3815bf18b774ce7b117b3b1ab42f51830",
+      "cases": 19,
+      "requirements": [
+        "TRD-019",
+        "TRD-026",
+        "TRD-036",
+        "TRD-042"
+      ],
+      "profiles": [
+        "wwap:set-off/1"
+      ]
+    },
+    {
+      "file": "trade/double-use.json",
+      "digest": "shake256-512:96ae691c45d5839a914c4f734dd5aaf83ed88789c9b23e14b90f2ed092b8aa2843946fc1a9ab27dbcb386c460cd40d56607bb0b35eb596dad32879af82a84195",
+      "cases": 8,
+      "requirements": [
+        "TRD-027"
+      ],
+      "profiles": [
+        "wwap:offline-payment/1"
+      ]
+    },
+    {
+      "file": "trade/follow-ups.json",
+      "digest": "shake256-512:88edded64e212a72c328e160f527d936a78ce1640524067fb0d32b4e8d6331f06eed31174532544e189372d4793df2e58c25ad87036052834f2e671bdb4fc9d1",
+      "cases": 6,
+      "requirements": [
+        "TRD-034"
+      ],
+      "profiles": [
+        "wwap:assisted-action/1"
+      ]
+    },
+    {
+      "file": "trade/forms.json",
+      "digest": "shake256-512:203b32fd029bc225ef00ebfe11d9e7bf46208f44b8df0d8a6f55253c958a1694bb645e08073a0451319962e9e9301e4cc231d4259a3fe988e58f407e6eeb770b",
+      "cases": 137,
+      "requirements": [
+        "TRD-001",
+        "TRD-002",
+        "TRD-004",
+        "TRD-005",
+        "TRD-006",
+        "TRD-008",
+        "TRD-010",
+        "TRD-014",
+        "TRD-015",
+        "TRD-016",
+        "TRD-019",
+        "TRD-020",
+        "TRD-022",
+        "TRD-023",
+        "TRD-024",
+        "TRD-025",
+        "TRD-026",
+        "TRD-028",
+        "TRD-030",
+        "TRD-031",
+        "TRD-032",
+        "TRD-033",
+        "TRD-034",
+        "TRD-036",
+        "TRD-037",
+        "TRD-038",
+        "TRD-039",
+        "TRD-042",
+        "TRD-044"
+      ],
+      "profiles": [
+        "the record types that a profile uses"
+      ]
+    },
+    {
+      "file": "trade/funding.json",
+      "digest": "shake256-512:6a470e129bbed766ab274a3bf62fed46fe26bffd5bbcd5f66fd59eee52c9e240b0b32ee8f2ddd83253026d17f462934139dfad1fcfc4df3e35e05cca5214d972",
+      "cases": 10,
+      "requirements": [
+        "TRD-032"
+      ],
+      "profiles": [
+        "wwap:funding-round/1"
+      ]
+    },
+    {
+      "file": "trade/holds.json",
+      "digest": "shake256-512:1560caf5d74d9045eac375ad7283d63a6cbabe13a6f9a478177e8eaaf2f97be95e52c625a17bc1ba5b49c7ccfb15c3e2e9fcabe7f1eca2a420d0cf61e33e26b5",
+      "cases": 87,
+      "requirements": [
+        "TRD-010",
+        "TRD-011",
+        "TRD-012",
+        "TRD-014",
+        "TRD-015",
+        "TRD-016",
+        "TRD-017",
+        "TRD-038",
+        "TRD-044"
+      ],
+      "profiles": [
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "trade/licences.json",
+      "digest": "shake256-512:7bcd9ad2b94a5032b8ff4e4f8563a42b66467f7e4b0a5c3f29098a20012c44f885922fcd88299a9d890e4682ddb1186b638c2f4c1c2c0d045879b5da7bc6b895",
+      "cases": 14,
+      "requirements": [
+        "TRD-039"
+      ],
+      "profiles": [
+        "wwap:reputation/1"
+      ]
+    },
+    {
+      "file": "trade/notice-replies.json",
+      "digest": "shake256-512:b1014d10440edbfa82cdb0acb6f74b8fa8a64641262536e174208e4f5b656701bbfd6d0f215e4069dc6d22d703fa6ad5e324fb283f7112111d9cd9ceea83445d",
+      "cases": 6,
+      "requirements": [
+        "TRD-003"
+      ],
+      "profiles": [
+        "wwap:publication/1"
+      ]
+    },
+    {
+      "file": "trade/observers.json",
+      "digest": "shake256-512:3766566d40184426c59c105530f9afb763b6fcd5e4a292c0f3d8715ac65d878707bc3aab7febf9d42e149f2406760b7ea963ddba6e689841e2898dded60bbf52",
+      "cases": 12,
+      "requirements": [
+        "TRD-029"
+      ],
+      "profiles": [
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "trade/offline-payments.json",
+      "digest": "shake256-512:763074b7c57bb7ac66d75cd6a5aafb32ee112ca9b9e1c1ee9eae1d231e5464179aa70d231d3d15f39affeed8c1ec9fc676132a3566d7b2ca4b3005fcc3413ba6",
+      "cases": 29,
+      "requirements": [
+        "TRD-024",
+        "TRD-025"
+      ],
+      "profiles": [
+        "wwap:offline-payment/1"
+      ]
+    },
+    {
+      "file": "trade/order-receipts.json",
+      "digest": "shake256-512:f78817bf700376cee90afda7b5943712638345abcbe8d205d133c5fa9728e87e67bbcca28121e0554173416ad42b3f7c8f6123f4bec03ee9626010cc1549ea82",
+      "cases": 8,
+      "requirements": [
+        "TRD-010",
+        "TRD-042"
+      ],
+      "profiles": [
+        "wwap:order-caller/1",
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "trade/orders.json",
+      "digest": "shake256-512:19b3df96a896fe4ec4d5a8c2db7d330b37961e8b84105393900cfd1aad322d0d37f0dfce3a542a3344d09cb084f7a8b5d7ebb850fd20cfad9fbafb8d9acdc39a",
+      "cases": 38,
+      "requirements": [
+        "TRD-006",
+        "TRD-007",
+        "TRD-008",
+        "TRD-009"
+      ],
+      "profiles": [
+        "wwap:order-caller/1",
+        "wwap:order-seller/1",
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "trade/passed-debts.json",
+      "digest": "shake256-512:14eb19c033c663c0656192f33bccc6c7b645eb60728c60ea8df148c101bd1767bd1334e886253cca50cf8dbbfa6db6b6a418ca680ad86fdd39de89773255433a",
+      "cases": 5,
+      "requirements": [
+        "TRD-019"
+      ],
+      "profiles": [
+        "wwap:set-off/1"
+      ]
+    },
+    {
+      "file": "trade/pledge-holds.json",
+      "digest": "shake256-512:43fcef37dbc57bb8f88fd4e361aff3bbb904946101df12a6f59339a5abde04a47a8e28b5ebb1f1f138430a8ba2461dde470afa5e8b5b427c7ba3d3028425c797",
+      "cases": 11,
+      "requirements": [
+        "TRD-010",
+        "TRD-031",
+        "TRD-032"
+      ],
+      "profiles": [
+        "wwap:funding-round/1",
+        "wwap:record-keeper/1"
+      ]
+    },
+    {
+      "file": "trade/presentations.json",
+      "digest": "shake256-512:879ea34c382331d675fc9818471f0b606d6cd6e982b6b18b873388ff6182855e7f876c1c1bc4729ac991ec4ce57725b65a822787b183dc08b60e71ed857c62dd",
+      "cases": 6,
+      "requirements": [
+        "TRD-039"
+      ],
+      "profiles": [
+        "wwap:reputation/1"
+      ]
+    },
+    {
+      "file": "trade/rates.json",
+      "digest": "shake256-512:2d88eeb403e6629d3184488f1ca05ab495aee0a194db29ac1d1f59dbb6e387f41c05a2c3799138e682f0293a015ca82cdfcee37736bceef0499e010ea63ef6e0",
+      "cases": 5,
+      "requirements": [
+        "TRD-031"
+      ],
+      "profiles": [
+        "wwap:funding-round/1"
+      ]
+    },
+    {
+      "file": "trade/reservations.json",
+      "digest": "shake256-512:6b867375dcb1d557bb65700544b4487a6f24a108769010f960b9b5e75d140b1a386d10d05d69929b4622bb225164311b89b86de0076e4c73664d0637d7498d19",
+      "cases": 17,
+      "requirements": [
+        "TRD-022",
+        "TRD-023",
+        "TRD-037"
+      ],
+      "profiles": [
+        "wwap:set-off/1"
+      ]
+    },
+    {
+      "file": "trade/reviews.json",
+      "digest": "shake256-512:4b19d362d6b7cce689ac297a947c6c0edb857f9883b24028391b55412c435683d06c0354f0f712f6bb04e9f36ca7c67c5373bb1317f4f3955ca65e7b911cf68c",
+      "cases": 11,
+      "requirements": [
+        "TRD-002",
+        "TRD-003"
+      ],
+      "profiles": [
+        "wwap:publication/1"
+      ]
+    },
+    {
+      "file": "trade/shares.json",
+      "digest": "shake256-512:3871209c2150d1014f91a3557db0fbc8ab59be500bd379fbee51dc5a42a1314f6bd22e7f4af44fdd6c9385995a27c2b9d914428a8b1f97e609311f9b340b3607",
+      "cases": 9,
+      "requirements": [
+        "TRD-040"
+      ],
+      "profiles": [
+        "wwap:publication/1",
+        "wwap:caller/1"
+      ]
+    },
+    {
+      "file": "trade/source-charges.json",
+      "digest": "shake256-512:4b5fe36b439800b0878a94ac3d1467ba1ca363a7b690c52e447a2a69a0615954bde5f50268aeefa696f350a50764ea1abbcddd753ed20d95aa2a25ac1bdeeb78",
+      "cases": 5,
+      "requirements": [
+        "TRD-005"
+      ],
+      "profiles": [
+        "wwap:publication/1"
+      ]
+    },
+    {
+      "file": "trade/source-shares.json",
+      "digest": "shake256-512:1a5800c10da2e5ed476f1cd55eb2ddec807a3ce63fdd27decffaa68baf2d0c8c8a84f00d711c9b04b606abf0def6469713c91d7a29f1a9691b89d0a5123e0745",
+      "cases": 5,
+      "requirements": [
+        "TRD-005"
+      ],
+      "profiles": [
+        "wwap:publication/1"
+      ]
+    },
+    {
+      "file": "trade/trials.json",
+      "digest": "shake256-512:0ac893cf98e825697cf2da14ad99986a6ee293ec7a55f350c2efc8ce6a92aa189f435de49bba02a897866b28dd4bd12dc5268d3174008aeba1af91b9ea7cf116",
+      "cases": 41,
+      "requirements": [
+        "TRD-030"
+      ],
+      "profiles": [
+        "wwap:reputation/1",
+        "wwap:record-keeper/1"
+      ]
+    }
   ]
 }

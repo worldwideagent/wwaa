@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from core_support import GROUPS, cases, named, outcome
-from wwaa.standard import bodies, exchange, frames, identity, records, suites
+from wwaa.standard import bodies, encoding, exchange, frames, identity, records, suites
+from wwaa.standard.data import schema as record_schema
+from wwaa.standard.errors import Refused
 from wwaa.standard.data import registry
 from wwaa.standard.encoding import (canonical, digest, format_time, parse, parse_time, raw_digest, signed_bytes,
                                     unb64)
@@ -42,6 +44,13 @@ def evidence_of(stored, names):
                                for kind in ("identity_records", "delegations", "revocations")))
 
 
+def use_algorithms(case, patch):
+    names = frozenset(case.get("algorithms", ("shake256-512",)))
+    patch.setattr(encoding, "_DIGEST_ALGORITHMS", names)
+    patch.setattr(record_schema, "_DIGEST_SIZES",
+                  {name: entry["bytes"] for name, entry in registry("digests").items() if name in names})
+
+
 @pytest.mark.parametrize("case", cases("encoding"))
 def test_encoding(case):
     raw = bytes.fromhex(case["bytes"])
@@ -49,8 +58,11 @@ def test_encoding(case):
 
 
 @pytest.mark.parametrize("case", cases("digests"))
-def test_digests(case):
-    if "record" in case:
+def test_digests(case, monkeypatch):
+    if "algorithm" in case:
+        monkeypatch.setattr(encoding, "_DIGEST_ALGORITHMS", frozenset({"shake256-512", case["algorithm"]}))
+        found = {"digest": digest(case["record"], case["algorithm"])}
+    elif "record" in case:
         record = named("digests").get(case["record"]) if isinstance(case["record"], str) else case["record"]
         found = {"signed_bytes": signed_bytes(record).hex(), "digest": digest(record)}
     elif "bytes" in case:
@@ -80,22 +92,28 @@ def filled(record, fill):
 
 
 @pytest.mark.parametrize("case", cases("forms"))
-def test_forms(case):
+def test_forms(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     record = filled(case["record"], case["fill"]) if "fill" in case else case["record"]
 
     def run():
-        records.check(record, case["expected_type"], case.get("known_extensions", ()))
+        records.check(record, case["expected_type"], case.get("known_extensions", ()),
+                      definitions=case.get("implements"))
         return ACCEPTED
     assert outcome(run) == case["expect"]
 
 
 @pytest.mark.parametrize("case", cases("identities"))
-def test_identities(case):
+def test_identities(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     stored = named("identities")
 
     def run():
         held = identity.follow([stored[name] for name in case["confirmed"]]) if "confirmed" in case else None
-        state = identity.follow([stored[name] for name in case["identity_records"]], held)
+        state = identity.follow([stored[name] for name in case["identity_records"]], held,
+                                retired=case.get("retired", ()),
+                                recorded=[stored[name] for name in case.get("recorded", ())])
+        state.require_usable()
         return {"identity": state.identity, "sequence": str(state.sequence), "key_ids": state.key_ids,
                 "threshold": state.threshold}
     assert outcome(run) == case["expect"]
@@ -107,10 +125,38 @@ def test_signers(case):
 
     def run():
         held = identity.gather(evidence_of(stored, case.get("held", {})))
+        for name in case.get("seen", ()):
+            try:
+                held = identity.gather(identity.Evidence(identity_records=[stored[name]]), held)
+            except Refused:
+                pass  # An invalid earlier message changed nothing that was held.
         known = identity.gather(evidence_of(stored, case["evidence"]), held)
         identity.check_statement(stored[case["record"]], case["expected_type"], known, parse_time(case["at"]))
         return ACCEPTED
     assert outcome(run) == case["expect"]
+
+
+@pytest.mark.parametrize("case", cases("memories"))
+def test_memories(case):
+    memory = identity.Memory(case["room"])
+    for step in case["steps"]:
+        given = {name: parse_time(value) if name in ("at", "asked_at") else value
+                 for name, value in step.items() if name not in ("do", "expect")}
+        found = outcome(lambda: getattr(memory, step["do"])(**given) or memory.view())
+        assert found == step["expect"]
+
+
+@pytest.mark.parametrize("case", cases("reaches"))
+def test_reaches(case):
+    found = exchange.extension_reach(case["extension"], case["quote"], case["acceptance"], case["record"])
+    assert found == case["expect"]
+
+
+@pytest.mark.parametrize("case", cases("agreements"))
+def test_agreements(case):
+    found = exchange.extension_agreement(case["extension"], case["quote"], case["acceptance"],
+                                         case["signed"], case["loses"])
+    assert {"allowed": found} == case["expect"]
 
 
 @pytest.mark.parametrize("case", cases("manifests"))
@@ -156,7 +202,11 @@ def test_replies(case):
     def run():
         record = records.check(stored[case["record"]], case["expected_type"])
         at = parse_time(record.get("issued_at") or record["recorded_at"])
-        exchange.check_reply(stored[case["quote"]], stored[case["acceptance"]], record, at=at, content=content)
+        answer = stored.get(case.get("answer"))
+        exchange.check_reply(stored[case["quote"]], stored[case["acceptance"]], record, at=at, content=content,
+                             answer=answer)
+        if "first" in case:
+            return {**ACCEPTED, "late_charge": exchange.late_charge(stored[case["quote"]], stored[case["first"]], record)}
         return ACCEPTED
     assert outcome(run) == case["expect"]
 
@@ -194,11 +244,12 @@ class Steps:
         self.paid_in = {(quote["caller"], price["asset_id"], price["exponent"]): int(case.get("balance", 10**12))
                         for quote in self.quotes}
         self.others = {self.quotes[0]["caller"]: case.get("other", [])}
+        self.payments = case.get("payments", ())
         self.book = self.new_book()
         self.known, self.keys = identity.Known(), {}
 
     def new_book(self):
-        return exchange.MemoryBook(self.quotes, self.paid_in, self.others)
+        return exchange.MemoryBook(self.quotes, self.paid_in, self.others, self.payments)
 
     def quote_of(self, acceptance):
         return next((quote for quote in self.quotes if digest(quote) == acceptance["quote_digest"]), None)
@@ -254,6 +305,11 @@ class Provider(Steps):
         self.newest = acceptance
         return {"state": entry.state}
 
+    def store(self, step, at):
+        record = self.stored[step["of"]] if "of" in step else self.newest
+        entry = self.rules.store_answer(record["caller"], record["operation_key"], at)
+        return {"state": entry.state}
+
     def finish(self, step, at):
         record = self.stored[step["of"]] if "of" in step else self.newest
         answer = records.check(self.stored[step["answer"]], "wwap.answer") if "answer" in step else None
@@ -300,11 +356,13 @@ class Provider(Steps):
         shown, question = self.stored[step["record"]], self.stored[step["lookup"]]
         acceptance = next(record for record in self.stored.values() if record["type"] == "wwap.acceptance"
                           and digest(record) == question["acceptance_digest"])
-        return {"state": self.rules.take_back(question, [shown], self.quote_of(acceptance), acceptance, at).state}
+        records_to_show = [shown] + ([self.stored[step["receipt"]]] if step.get("receipt") else [])
+        return {"state": self.rules.take_back(question, records_to_show, self.quote_of(acceptance), acceptance, at).state}
 
 
 @pytest.mark.parametrize("case", cases("operations"))
-def test_operations(case):
+def test_operations(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     Provider(case).play(case)
 
 
@@ -354,12 +412,20 @@ class RecordKeeper(Steps):
         return self.shown(self.rules.lookup(records.check(self.stored[step["record"]], "wwap.lookup"), at))
 
     def pause(self, step, at):
-        self.rules.pause(parse_time(step["begins"]), at)
+        acceptance = self.stored[step["acceptance"]] if "acceptance" in step else None
+        self.rules.pause(parse_time(step["begins"]), at, acceptance)
+        if acceptance is not None:
+            entry = self.book.find(acceptance["audience"], acceptance["caller"], acceptance["operation_key"])
+            return self.shown(entry)
         return {"operations": len(self.book.entries)}
+
+    def sign_again(self, step, at):
+        return {"digest": digest(self.rules.sign_again(self.stored[step["record"]], at))}
 
 
 @pytest.mark.parametrize("case", cases("record-keepers"))
-def test_record_keepers(case):
+def test_record_keepers(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     RecordKeeper(case).play(case)
 
 

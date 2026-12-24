@@ -940,7 +940,7 @@ def test_after_a_loss_nothing_that_could_be_missing_is_decided(seller, buyer, ne
     place.desk.service("free")(lambda question: "Free")
     assert "missing" in place.desk.problems()[0]
     refused("BUSY", buyer.lookup, place.desk, acceptance)
-    refused("NOT_CURRENT", buyer.close, place.desk, acceptance)
+    refused("BUSY", buyer.close, place.desk, acceptance)
     buyer.by = "buyer-first"  # The working key could have been revoked in the lost records
     refused("BUSY", buyer.close, place.desk, acceptance)
     refused("BUSY", buyer.quote, place.desk)
@@ -969,7 +969,7 @@ def test_the_caller_gives_back_the_records_that_were_lost(seller, buyer, net, tm
     question = buyer.question(place.desk, acceptance)
     papers = reply["receipt"], quote, acceptance, question
     stranger = Buyer(net, "stranger")
-    refused("BUSY", stranger.submit, place.desk, reply["operation"], reply["receipt"], quote, acceptance,
+    refused("NOT_AUTHORIZED", stranger.submit, place.desk, reply["operation"], reply["receipt"], quote, acceptance,
             stranger.question(place.desk, acceptance), evidence=buyer.evidence(stranger.party, place.party))
     assert buyer.submit(place.desk, reply["operation"], *papers) == [reply["operation"], reply["receipt"]]
     found = buyer.lookup(place.desk, acceptance)

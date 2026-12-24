@@ -533,7 +533,8 @@ def test_what_was_held_stays_valid_after_its_suite_was_retired():
     refused("UNSUPPORTED_SUITE", gather, Evidence([first]), Known(), ["ml-dsa-65"])
     # Nobody can make a fork out of a suite that may be broken.
     other = successor(first, "ann-1", ["ann-0", "ann-1"], nonce="other")
-    refused("UNSUPPORTED_SUITE", gather, Evidence([other]), held, ["ml-dsa-65"])
+    state = gather(Evidence([other]), held, ["ml-dsa-65"]).state(second["identity"])
+    assert state.ended_by is None and state.current == second
 
 
 # What a check of a stored record may say (WIR-023)

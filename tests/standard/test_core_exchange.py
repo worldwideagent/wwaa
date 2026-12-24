@@ -568,8 +568,8 @@ def test_a_pause_moves_dates_that_had_not_passed():
     assert exchange.pause_extension(NOW, after(301)) == 3901
     pause = after(100), after(500)
     assert exchange.after_pauses(after(101), [pause]) == after(4101)
-    assert exchange.after_pauses(after(100), [pause]) == after(100)
-    assert exchange.after_pauses(after(101), [(after(4100), after(4600)), pause]) == after(8201), "in their order"
+    assert exchange.after_pauses(after(100), [pause]) == after(4100), "a date at the beginning moves too (WIR-057)"
+    assert exchange.after_pauses(after(101), [(after(4100), after(4600)), pause]) == after(4601), "one hour per day"
 
 
 # The provider
@@ -635,7 +635,7 @@ def test_the_answer_is_stored_before_a_charge():
     waiting = shop.finish("unknown", code="WAITING_FOR_RECORD_KEEPER")
     assert (waiting.charged, waiting.still_chargeable, shop.free()) == (0, 100, 900)
     assert shop.finish("ready").charged_to == (70, 0), "the stored answer says what is charged"
-    refused("BINDING_MISMATCH", shop.rules.store_answer, CALLER, "operation-1", NOW)
+    assert shop.rules.store_answer(CALLER, "operation-1", NOW).state == "ready"
 
 
 def test_every_change_of_an_amount_is_a_receipt():
@@ -675,7 +675,8 @@ def test_after_the_delivery_time_an_unknown_operation_charges_nothing():
     shop.finish("unknown", code="WAITING_FOR_SUBCONTRACTOR")
     waiting = shop.rules.close(close(shop.accepted[0], 60), after(60))
     assert (waiting.state, waiting.still_chargeable, shop.free()) == ("unknown", 0, 1000)
-    assert shop.finish("ready", seconds=70).charged == 0
+    refused("NOT_AUTHORIZED", shop.finish, "ready", seconds=70)
+    assert shop.finish("ready", seconds=70, answer=answer(shop.accepted[0], **charging(0))).charged == 0
 
 
 def test_codes_come_from_the_registry():
@@ -990,6 +991,11 @@ class Loss:
         rules.announce(lost(rules.issuer))
 
     def show(self, *shown, by=CALLER, seconds=30, **options):
+        shown = [dict(record) for record in shown]
+        receipts = [record for record in shown if record["type"] == "wwap.receipt"]
+        for record in shown:
+            if record["type"] == "wwap.operation" and record["receipt_digest"] is not None and receipts:
+                record["receipt_digest"] = digest(max(receipts, key=lambda item: int(item["revision"])))
         question = lookup(self.accepted, seconds, caller=by, audience=self.rules.issuer)
         return self.rules.take_back(question, shown, self.offer, self.accepted, after(seconds), order=self.order,
                                     **options)
@@ -1015,7 +1021,9 @@ def test_the_amounts_follow_from_the_state_when_no_receipt_comes_back():
     for state, spent, still in (("accepted", 0, 100), ("unknown", 0, 100), ("ready", 100, 0), ("failed", 0, 0),
                                 ("refused", 0, 0)):
         shop = Shop()
-        entry = Loss(shop.rules, shop.offers[0], shop.accepted[0]).show(final(shop.accepted[0], state))
+        shown = receipt(shop.accepted[0], 0, still=100) if state in ("accepted", "unknown") else \
+            receipt(shop.accepted[0], 100 if state == "ready" else 0)
+        entry = Loss(shop.rules, shop.offers[0], shop.accepted[0]).show(final(shop.accepted[0], state), shown)
         assert (entry.charged - entry.returned, entry.still_chargeable) == (spent, still), state
         assert shop.free() == 1000 - spent - still
     shop = Shop()
@@ -1039,29 +1047,31 @@ def test_the_newest_record_of_each_kind_comes_back():
     assert loss.show(returned, seconds=33).answer_stored
 
     # Of two records with one number the issuer is bound by the one that charges less.
-    failed = loss.show(final(accepted, "failed", revision=3), seconds=34)
+    failed = loss.show(final(accepted, "failed", revision=3), paid, seconds=34)
     assert failed.state == "failed" and failed.answer_stored
-    assert loss.show(final(accepted, "ready", revision=3), seconds=35).state == "failed"
-    assert loss.show(final(accepted, "failed", revision=4), seconds=36).revision == 4
+    assert loss.show(final(accepted, "ready", revision=3), paid, seconds=35).state == "failed"
+    assert loss.show(final(accepted, "failed", revision=4), paid, seconds=36).revision == 4
     other = Shop()
-    ready = Loss(other.rules, other.offers[0], other.accepted[0]).show(final(other.accepted[0], "ready"))
+    ready = Loss(other.rules, other.offers[0], other.accepted[0]).show(final(other.accepted[0], "ready"),
+                                                                       receipt(other.accepted[0]))
     assert ready.answer_stored
 
 
-def test_the_charge_of_a_ready_operation_without_its_receipt():
+def test_the_charge_of_a_ready_operation_and_a_later_receipt():
     shop = Shop()
     loss = Loss(shop.rules, shop.offers[0], shop.accepted[0])
-    ready = loss.show(final(shop.accepted[0], "ready"))
-    assert (ready.charged, ready.receipt_revision) == (100, 0)
-    # The number is still free, so the receipt that comes later counts.
-    assert loss.show(receipt(shop.accepted[0], 70), seconds=31).charged == 70
+    first = receipt(shop.accepted[0])
+    ready = loss.show(final(shop.accepted[0], "ready"), first)
+    assert (ready.charged, ready.receipt_revision) == (100, 1)
+    assert loss.show(receipt(shop.accepted[0], 70, previous=first), seconds=31).charged == 70
     shop = Shop()
     loss = Loss(shop.rules, shop.offers[0], shop.accepted[0])
     ready = loss.show(final(shop.accepted[0], "ready"), receipt(shop.accepted[0], 0, still=100))
     assert (ready.charged, ready.still_chargeable, ready.receipt_revision) == (100, 0, 2)
     apart = Shop(quote(**APART))
-    ready = Loss(apart.rules, apart.offers[0], apart.accepted[0]).show(final(apart.accepted[0], "ready"))
-    assert (ready.charged, ready.receipt_revision) == (0, 0), "the record keeper has the amounts"
+    kept = receipt(apart.accepted[0], issuer=KEEPER, rail="clearing")
+    ready = Loss(apart.rules, apart.offers[0], apart.accepted[0]).show(final(apart.accepted[0], "ready"), kept)
+    assert (ready.charged, ready.receipt_revision) == (100, 1), "the provider learns the record keeper's amounts"
 
 
 def test_the_rest_of_a_charge_that_came_back_is_the_limit():
@@ -1078,7 +1088,11 @@ def test_what_comes_back_belongs_together():
     loss = Loss(shop.rules, offer, accepted)
 
     def show(record, asked=accepted, seconds=30, papers=accepted, offer=offer, **options):
-        return shop.rules.take_back(lookup(asked, seconds), [record], offer, papers, after(seconds), **options)
+        shown = [record]
+        if record["type"] == "wwap.operation" and record["receipt_digest"] is not None:
+            given = receipt(papers, issuer=offer["record_keeper"], rail=offer["rail"])
+            shown = [{**record, "receipt_digest": digest(given)}, given]
+        return shop.rules.take_back(lookup(asked, seconds), shown, offer, papers, after(seconds), **options)
     other = acceptance(offer, number=2)
     refused("BINDING_MISMATCH", show, final(accepted, "ready"), other, 40)
     refused("BINDING_MISMATCH", show, final(accepted, "ready"), {**accepted, "operation_key": "operation-2"}, 41)
@@ -1095,7 +1109,7 @@ def test_what_comes_back_belongs_together():
     foreign = receipt(acceptance(apart), 0, still=100, issuer=KEEPER, rail="clearing")
     refused("BINDING_MISMATCH", show, foreign, acceptance(apart), 46, acceptance(apart), apart)
     assert shop.book.entries == {}
-    loss.show(final(accepted, "ready"), seconds=47)
+    loss.show(final(accepted, "ready"), receipt(accepted), seconds=47)
     twin = {**accepted, "issued_at": at(1)}
     refused("OPERATION_KEY_CONFLICT", show, final(twin, "ready"), twin, 48, twin)
 
@@ -1118,16 +1132,17 @@ def test_what_does_not_come_back():
 def test_a_stranger_cannot_start_an_old_operation_again():
     shop = Shop()
     loss = Loss(shop.rules, shop.offers[0], shop.accepted[0])
-    refused("BUSY", loss.show, operation(shop.accepted[0], "accepted"), by=SOURCE)
+    refused("NOT_AUTHORIZED", loss.show, operation(shop.accepted[0], "accepted"), by=SOURCE)
     refused("BUSY", shop.rules.lookup, lookup(shop.accepted[0], 31), after(31))
-    assert loss.show(final(shop.accepted[0], "ready", revision=2), seconds=32).state == "ready"
+    assert loss.show(final(shop.accepted[0], "ready", revision=2), receipt(shop.accepted[0]),
+                     seconds=32).state == "ready"
 
 
 def test_a_stranger_cannot_stop_an_operation_that_was_not_lost():
     shop = Shop()
     shop.accept()
     loss = Loss(shop.rules, shop.offers[0], shop.accepted[0])
-    loss.show(operation(shop.accepted[0], "accepted"), by=SOURCE)
+    refused("NOT_AUTHORIZED", loss.show, operation(shop.accepted[0], "accepted"), by=SOURCE)
     assert shop.rules.lookup(lookup(shop.accepted[0], 31), after(31)).shown_by == ()
 
 
@@ -1141,7 +1156,8 @@ def test_after_ninety_days_the_issuer_goes_on():
     assert shop.list(wait + 1)["operations"] == []
     again = OperationRules(PROVIDER, shop.book, complete=False, announced_at=shop.rules.announced_at)
     refused("OPERATION_NOT_FOUND", again.lookup, lookup(shop.accepted[0], wait + 2), after(wait + 2))
-    assert loss.show(final(shop.accepted[0], "ready"), seconds=wait + 3).charged == 100, "it is still bound"
+    assert loss.show(final(shop.accepted[0], "ready"), receipt(shop.accepted[0]),
+                     seconds=wait + 3).charged == 100, "it is still bound"
 
 
 def test_a_charge_for_a_key_that_was_barred_goes_back():
@@ -1344,8 +1360,8 @@ def test_a_pause_of_the_record_keeper_moves_the_delivery_time():
     refused("NOT_AUTHORIZED", bank.charge, 1, 4560)
     late = Bank()
     late.reserve()
-    assert late.rules.pause(after(360), after(5000)) == []
-    refused("NOT_AUTHORIZED", late.charge, seconds=5000)
+    assert len(late.rules.pause(after(360), after(5000))) == 1, "a date at the pause beginning moves (WIR-057)"
+    assert late.charge(seconds=5000).charged == 100
 
 
 # Orders. The hold itself belongs to WWAP Trade.

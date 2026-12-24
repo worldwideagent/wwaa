@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 from . import data, records
 from .encoding import (DIGEST_ALGORITHM, MAX_RECORD_BYTES, canonical, digest, format_time, parse_time,
-                       raw_digest)
+                       raw_digest, supports_digest)
 from .errors import Contradiction, Refused
 from .identity import Delegation, Evidence, Known, check_signer, check_statement, gather
 from .records import (CLOCK_DIFFERENCE, DAY, Record, asset_of, check_papers, check_period, check_start, counter,
@@ -29,8 +29,8 @@ __all__ = ["Book", "Entry", "ListCheck", "MemoryBook", "OperationRules", "Record
            "account_terms", "after_pauses", "asked_amounts", "check_acceptance", "check_content", "check_manifest",
            "check_money_is_held", "check_open_operations", "check_operation_change", "check_quote",
            "check_receipt_change", "check_record_keeper", "check_reply", "check_request", "convert_amount",
-           "find_service", "owed_by_provider", "pause_extension", "record_to_sign_again", "set_aside",
-           "usable_suites"]
+           "extension_agreement", "extension_reach", "find_service", "late_charge", "newest_receipts", "owed_by_provider", "pause_extension",
+           "record_to_sign_again", "set_aside", "usable_suites"]
 
 FINAL_STATES = frozenset({"ready", "failed", "refused"})
 MAX_OPEN_OPERATIONS = 1024
@@ -51,6 +51,16 @@ def _bound(holds: bool, detail: str) -> None:
 
 def _amount(value: Mapping[str, Any]) -> int:
     return int(value["amount"])
+
+
+def _named(name: str, record: Mapping[str, Any]) -> bool:
+    algorithm = name.partition(":")[0]
+    return supports_digest(algorithm) and digest(record, algorithm) == name
+
+
+def _names(record: Mapping[str, Any]) -> tuple[str, ...]:
+    return tuple(digest(record, algorithm) for algorithm in ("shake256-512", "test-shake256-512")
+                 if supports_digest(algorithm))
 
 
 def check_content(content: Mapping[str, Any], received: bytes) -> None:
@@ -81,11 +91,21 @@ def pause_extension(begins: datetime, ends: datetime) -> int:
     return length + AFTER_A_PAUSE_SECONDS if length > LONGEST_SILENCE_SECONDS else 0
 
 
+def _after_pause(date: datetime, begins: datetime, ends: datetime,
+                 last_hour: datetime | None) -> tuple[datetime, datetime | None]:
+    length = int((ends - begins).total_seconds())
+    if date < begins or length <= LONGEST_SILENCE_SECONDS:
+        return date, last_hour
+    with_hour = last_hour is None or ends - last_hour >= timedelta(days=1)
+    date += timedelta(seconds=length + (AFTER_A_PAUSE_SECONDS if with_hour else 0))
+    return date, ends if with_hour else last_hour
+
+
 def after_pauses(date: datetime, pauses: Iterable[tuple[datetime, datetime]]) -> datetime:
-    """The date that applies after these pauses. One that had passed when a pause began stays (WIR-057)."""
+    """The date that applies after these pauses. One before the beginning stays (WIR-057)."""
+    last_hour = None
     for begins, ends in sorted(pauses):
-        if date > begins:
-            date += timedelta(seconds=pause_extension(begins, ends))
+        date, last_hour = _after_pause(date, begins, ends, last_hour)
     return date
 
 
@@ -162,6 +182,38 @@ def usable_suites(manifest: Mapping[str, Any], own: Iterable[str]) -> list[str]:
     return usable
 
 
+# The reach of a critical extension
+
+def _of_purchase(record: Mapping[str, Any], quote: Mapping[str, Any], acceptance: Mapping[str, Any]) -> bool:
+    own = {digest(quote), digest(acceptance), quote["request_digest"],
+           quote.get("extensions", {}).get("order/1", {}).get("order_digest")} - {None}
+    return digest(record) in own or any(record.get(name) in own
+                                       for name in ("request_digest", "quote_digest", "acceptance_digest", "order_digest"))
+
+
+def extension_reach(extension: str, quote: Mapping[str, Any], acceptance: Mapping[str, Any],
+                    record: Mapping[str, Any]) -> str:
+    """Where a critical extension applies in one purchase (WIR-005)."""
+    if _of_purchase(record, quote, acceptance) and any(
+            extension in item.get("critical_extensions", ()) for item in (quote, acceptance)):
+        return "purchase"
+    return "record" if extension in record.get("critical_extensions", ()) else "nothing"
+
+
+def extension_agreement(extension: str, quote: Mapping[str, Any], acceptance: Mapping[str, Any],
+                        signed: Iterable[Mapping[str, Any]], loses: Collection[str]) -> bool:
+    """Whether everybody who loses money, a right or a protection agreed to the replacement (WIR-005)."""
+    mine = [record for record in (quote, acceptance, *signed) if _of_purchase(record, quote, acceptance)]
+    carried = {digest(record) for record in mine if extension in record.get("critical_extensions", ())}
+    agreed = set()
+    for record in mine:
+        names_record = carried & {value for value in record.values() if isinstance(value, str)}
+        if extension in record.get("critical_extensions", ()) or names_record:
+            signer = data.registry("record-types")[record["type"]]["signer"]
+            agreed.add(record[signer])
+    return set(loses) <= agreed
+
+
 # Request and quote
 
 def _pairs(payment: Iterable[Mapping[str, Any]]) -> set[tuple[str, str]]:
@@ -192,11 +244,11 @@ def check_request(request: Mapping[str, Any], manifest: Mapping[str, Any], recei
     return service
 
 
-def _check_rail(rail: str, issuer: str, record_keeper: str) -> None:
+def _check_rail(rail: str, issuer: str, caller: str, record_keeper: str) -> None:
     keeper = data.registry("rails").get(rail, {}).get("record_keeper")
     _bound(keeper != "provider" or record_keeper == issuer, f"The provider keeps the record of the rail {rail}")
-    _bound(keeper != "another party" or record_keeper != issuer,
-           f"Another party than the provider keeps the record of the rail {rail}")
+    _bound(keeper != "neither the provider nor the caller" or record_keeper not in (issuer, caller),
+           f"Another party than the provider and caller keeps the record of the rail {rail}")
 
 
 def check_quote(request: Mapping[str, Any], quote: Mapping[str, Any], at: datetime,
@@ -211,7 +263,7 @@ def check_quote(request: Mapping[str, Any], quote: Mapping[str, Any], at: dateti
     check_period(quote, at, expired="QUOTE_EXPIRED")
     _bound(quote["issuer"] == request["audience"], "The quote is by another issuer")
     _bound(quote["caller"] == request["caller"], "The quote is for another caller")
-    _bound(quote["request_digest"] == digest(request), "The quote answers another request")
+    _bound(_named(quote["request_digest"], request), "The quote answers another request")
     _bound(quote["service_id"] == request["service_id"], "The quote is for another service")
     terms = quote["terms"]
     _implemented("rails", quote["rail"], implemented)
@@ -227,7 +279,7 @@ def check_quote(request: Mapping[str, Any], quote: Mapping[str, Any], at: dateti
     require(asset_of(quote["price"]) in {asset_of(asset) for asset in offered}, "ASSET_MISMATCH",
             "The provider does not list this asset with this exponent")
     # `records.check` compared the payees with the price, and the price with the rail `none`.
-    _check_rail(quote["rail"], quote["issuer"], quote["record_keeper"])
+    _check_rail(quote["rail"], quote["issuer"], quote["caller"], quote["record_keeper"])
     _bound(not request["payment"] or quote["rail"] == "none"
            or (quote["rail"], quote["record_keeper"]) in _pairs(request["payment"]),
            "The request does not name this rail with this record keeper")
@@ -266,7 +318,7 @@ def check_acceptance(quote: Mapping[str, Any], acceptance: Mapping[str, Any], at
     `delegation` is the result of `check_statement` for the acceptance. The total of a
     working key and the balance depend on earlier operations: see `OperationRules`.
     """
-    _bound(acceptance["quote_digest"] == digest(quote), "The acceptance names another quote")
+    _bound(_named(acceptance["quote_digest"], quote), "The acceptance names another quote")
     _bound(acceptance["audience"] == quote["issuer"], "The acceptance is for another provider")
     _bound(acceptance["caller"] == quote["caller"], "The quote is for another caller")
     _bound(parse_time(acceptance["expires_at"]) <= parse_time(quote["expires_at"]),
@@ -355,12 +407,29 @@ _REPLIES = {"wwap.answer": _check_answer, "wwap.operation": _check_operation, "w
 def _check_reply(quote: Mapping[str, Any], acceptance: Mapping[str, Any], record: Mapping[str, Any]) -> None:
     require(record.get("type") in _REPLIES, "UNSUPPORTED_RECORD", "This record is no reply to an acceptance")
     _bound(record["operation_key"] == acceptance["operation_key"], "The record names another operation")
-    _bound(record["acceptance_digest"] == digest(acceptance), "The record names another acceptance")
+    _bound(_named(record["acceptance_digest"], acceptance), "The record names another acceptance")
     _REPLIES[record["type"]](quote, acceptance, record)
 
 
+def _check_charge(quote: Mapping[str, Any], acceptance: Mapping[str, Any], receipt: Mapping[str, Any],
+                  answer: Mapping[str, Any] | None) -> None:
+    if answer is None:
+        return
+    _check_reply(quote, acceptance, answer)
+    _bound(receipt["answer_digest"] == digest(answer), "The receipt belongs to another answer")
+    _bound(_amount(receipt["charged"]) <= sum(asked_amounts(answer, _payee_amounts(quote["terms"]["payees"]))),
+           "The receipt charges more than the answer states")
+
+
+def late_charge(quote: Mapping[str, Any], first: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
+    """Whether the first accepted record and answer prove a charge after the delivery time (WIR-034)."""
+    due = parse_time(first["recorded_at"]) + timedelta(seconds=quote["terms"]["deliver_within_seconds"])
+    return (first["state"] == "accepted" and first["revision"] == "1" and parse_time(answer["issued_at"]) >= due
+            and sum(asked_amounts(answer, _payee_amounts(quote["terms"]["payees"]))) > 0)
+
+
 def check_reply(quote: Mapping[str, Any], acceptance: Mapping[str, Any], record: Mapping[str, Any], *,
-                at: datetime, content: bytes | None = None) -> None:
+                at: datetime, content: bytes | None = None, answer: Mapping[str, Any] | None = None) -> None:
     """Compare one record of a reply with the stored quote and acceptance (WIR-034, 036, 050).
 
     A refusal here means that the reply is unreadable: look the operation up again. It never
@@ -372,6 +441,8 @@ def check_reply(quote: Mapping[str, Any], acceptance: Mapping[str, Any], record:
         check_start(record["issued_at"], at)
         if content is not None:
             check_content(record["content"], content)
+    elif answer is not None:
+        _check_charge(quote, acceptance, record, answer)
 
 
 def check_money_is_held(quote: Mapping[str, Any], acceptance: Mapping[str, Any],
@@ -451,7 +522,10 @@ def _corrected(receipt: Record, lines: Sequence[list[str]], seen: Mapping[str, R
         if previous in line:
             check_receipt_change(seen[previous], receipt)
             return line[:line.index(previous) + 1]
-    # The receipt before this one is not here, so it can belong to each line that it could correct.
+    # A different held receipt of the immediately preceding revision proves another line.
+    if any(int(seen[name]["revision"]) == revision - 1 for line in lines for name in line):
+        return []
+    # After a larger gap the receipt can belong to each line that it could correct.
     possible, refusal = [], None
     for line in lines:
         before = [name for name in line if int(seen[name]["revision"]) < revision]
@@ -485,11 +559,22 @@ def _receipt_lines(received: Sequence[tuple[int, Record]], errors: dict[int, str
             errors[place] = error.code
             pairs.append(error.records)
             continue
+        if receipt["previous"] not in seen:
+            other = next((seen[item] for line in lines for item in line
+                          if int(seen[item]["revision"]) == int(receipt["revision"]) - 1), None)
+            if other is not None:
+                pairs.append((other, receipt))
         seen[name] = receipt
         if before in lines:
             lines.remove(before)
         lines.append([*before, name])
     return [[seen[name] for name in line] for line in lines]
+
+
+def newest_receipts(receipts: Iterable[Record]) -> list[Record]:
+    """The newest receipt of every line, leaving out corrections that break WIR-036."""
+    given = list(enumerate(receipts))
+    return [line[-1] for line in _receipt_lines(given, {}, [])]
 
 
 def _same_revision(lines: Iterable[list[Record]]) -> list[tuple[Record, Record]]:
@@ -519,16 +604,30 @@ def set_aside(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: 
                "These acceptances do not belong to one operation with one record keeper")
         require(asset_of(other["max_total"]) == asset_of(acceptance["max_total"]), "ASSET_MISMATCH",
                 "The acceptances are in different assets")
-    by_digest = {digest(item): (item_quote, item) for item_quote, item in sent}
+    records = list(records)
+    by_digest = {name: (item_quote, item) for item_quote, item in sent for name in _names(item)}
     amount = max(_amount(item["max_total"]) for _, item in sent)
+    answers = {}
+    for record in records:
+        its_quote, its_acceptance = by_digest.get(record.get("acceptance_digest"), (quote, acceptance))
+        if record.get("type") == "wwap.answer":
+            try:
+                _check_reply(its_quote, its_acceptance, record)
+                answers[digest(record)] = record
+            except Refused:
+                pass
     errors: dict[int, str] = {}
     receipts, refusals, settled = [], [], False
     for place, record in enumerate(records):
         try:
             its_quote, its_acceptance = by_digest.get(record.get("acceptance_digest"), (quote, acceptance))
             _check_reply(its_quote, its_acceptance, record)
+            if record["type"] == "wwap.receipt":
+                _check_charge(its_quote, its_acceptance, record, answers.get(record["answer_digest"]))
         except Refused as error:
             errors[place] = error.code
+            continue
+        if record["type"] == "wwap.answer":
             continue
         if record["type"] == "wwap.receipt":
             receipts.append((place, record))
@@ -607,6 +706,8 @@ def check_open_operations(question: Mapping[str, Any], reply: Mapping[str, Any],
     _bound(reply["issuer"] == question["audience"], "The list is by another party")
     _bound(reply["caller"] == question["caller"] and reply["nonce"] == question["nonce"],
            "The list answers another question")
+    _bound(all(reply["issuer"] in (row["provider"], row["record_keeper"]) for row in reply["operations"]),
+           "The list contains an operation of another party")
     names = [row["acceptance_digest"] for row in reply["operations"]] + [row["digest"] for row in reply["other"]]
     _bound(question["after"] is None or all(name > question["after"] for name in names),
            "The list begins before the place that was asked for")
@@ -658,11 +759,21 @@ class Entry:
     deliver_until: datetime | None = None
     """No charge begins from this instant on. None for an order, because its hold decides."""
     delivery_moved: bool = False
+    pause_ended: datetime | None = None
+    """When this operation went on again during a pause (WIR-053, 057)."""
+    pause_hour: datetime | None = None
+    """The pause end when this delivery time last received the extra hour."""
     retain_seconds: int = 0
     answer_stored: bool = False
     """For a record keeper: the answer has arrived, and the charge with it."""
+    answer_in_time: bool = False
+    """For a provider: the answer was durable before the delivery time ended (WIR-034)."""
     to_charge: tuple[int, ...] | None = None
     """What the stored answer charges for each payee, when it carries `charge/1`."""
+    acceptance_names: tuple[str, ...] = ()
+    """The digests of the acceptance under every implemented digest algorithm (WIR-013)."""
+    working_keys: tuple[str, ...] = ()
+    """Every working key that signed the acceptance, each counting the whole amount (WIR-022)."""
     working_key: str | None = None
     """The name of the working key whose total this operation uses, or None for identity keys."""
     delegation: str | None = None
@@ -731,6 +842,9 @@ class Book(Protocol):
     def other(self, identity: str) -> Iterable[Record]:
         """What else is held for this identity or owed to it: `type`, `digest` and `open` (WIR-055)."""
 
+    def payments(self, identity: str, since: datetime) -> Iterable[Record]:
+        """Booked payments of this caller since the instant, with open amount zero (WIR-055)."""
+
     def use_nonce(self, caller: str, nonce: str, until: datetime, at: datetime) -> bool:
         """Store a nonce until this instant. False when it is stored already."""
 
@@ -739,11 +853,12 @@ class MemoryBook:
     """A `Book` in memory for tests and for reading. It forgets everything when the program ends."""
 
     def __init__(self, quotes: Iterable[Record] = (), paid_in: Mapping[tuple[str, str, int], int] | None = None,
-                 others: Mapping[str, Iterable[Record]] | None = None):
+                 others: Mapping[str, Iterable[Record]] | None = None, payments: Iterable[Record] = ()):
         self.entries: dict[tuple[str, str, str], Entry] = {}
         self.quotes = {digest(quote): quote for quote in quotes}
         self.paid_in = dict(paid_in or {})
         self.others = {identity: list(rows) for identity, rows in (others or {}).items()}
+        self.payment_records = list(payments)
         self._nonces: dict[tuple[str, str], datetime] = {}
 
     def find(self, provider: str, caller: str, operation_key: str) -> Entry | None:
@@ -767,7 +882,8 @@ class MemoryBook:
         self.entries[entry.provider, entry.caller, entry.operation_key] = entry
 
     def quote(self, quote_digest: str) -> Record | None:
-        return self.quotes.get(quote_digest)
+        return self.quotes.get(quote_digest) or next(
+            (quote for quote in self.quotes.values() if _named(quote_digest, quote)), None)
 
     def last_quote_end(self, caller: str) -> datetime | None:
         return max((parse_time(quote["expires_at"]) for quote in self.quotes.values()
@@ -784,6 +900,10 @@ class MemoryBook:
 
     def other(self, identity: str) -> list[Record]:
         return self.others.get(identity, [])
+
+    def payments(self, identity: str, since: datetime) -> list[Record]:
+        return [{"type": "wwap.payment", "digest": row["digest"], "open": money(*asset_of(row["amount"]), 0)}
+                for row in self.payment_records if parse_time(row["booked_at"]) >= since]
 
     def use_nonce(self, caller: str, nonce: str, until: datetime, at: datetime) -> bool:
         self._nonces = {name: end for name, end in self._nonces.items() if end >= at}
@@ -804,7 +924,8 @@ def _check_question(question: Mapping[str, Any], audience: str, at: datetime, bo
         raise Refused("NOT_CURRENT", "This question was asked before", provider_time=format_time(at))
 
 
-def _take(book: Book, quote: Mapping[str, Any], caller: str, delegation: Delegation | None) -> None:
+def _take(book: Book, quote: Mapping[str, Any], caller: str, delegation: Delegation | None,
+          exclude: Entry | None = None, funds: bool = True) -> None:
     """Check a price against earlier operations: the total of the key, then the balance.
 
     One book has one record keeper, so one entry of the limits applies to each asset. The
@@ -812,15 +933,15 @@ def _take(book: Book, quote: Mapping[str, Any], caller: str, delegation: Delegat
     """
     price, asset = quote["price"], asset_of(quote["price"])
     if delegation is not None:
-        used = sum(entry.used for entry in book.of_party(caller) if entry.caller == caller
-                   and entry.asset == asset and entry.working_key == delegation.key_id)
+        used = sum(entry.used for entry in book.of_party(caller) if entry is not exclude and entry.caller == caller
+                   and entry.asset == asset and delegation.key_id in (entry.working_key, *entry.working_keys))
         delegation.check_total(price, quote["record_keeper"], used)
-    require(_amount(price) == 0 or book.available(caller, *asset) >= _amount(price), "FUNDS_NOT_AVAILABLE",
-            "The balance does not cover the price")
+    require(not funds or _amount(price) == 0 or book.available(caller, *asset) >= _amount(price),
+            "FUNDS_NOT_AVAILABLE", "The balance does not cover the price")
 
 
 def _same_acceptance(entry: Entry, name: str) -> None:
-    require(entry.acceptance_digest == name, "OPERATION_KEY_CONFLICT",
+    require(name in (entry.acceptance_digest, *entry.acceptance_names), "OPERATION_KEY_CONFLICT",
             "The operation key was used with another acceptance")
 
 
@@ -937,17 +1058,24 @@ class _Rules(ABC):
         """
         _check_question(question, self.issuer, at, self.book)
         name, asker = question["acceptance_digest"], question["caller"]
-        _bound(digest(acceptance) == name and acceptance["operation_key"] == question["operation_key"],
+        _bound(_named(name, acceptance) and acceptance["operation_key"] == question["operation_key"],
                "The acceptance belongs to another operation")
-        _bound(acceptance["quote_digest"] == digest(quote) and acceptance["audience"] == quote["issuer"]
+        _bound(_named(acceptance["quote_digest"], quote) and acceptance["audience"] == quote["issuer"]
                and acceptance["caller"] == quote["caller"], "The acceptance names another quote")
         _check_order(quote, order)
-        _bound(bool(shown) and all(record["issuer"] == self.issuer for record in shown),
+        require(asker in (acceptance["caller"], acceptance["audience"], *_named_by(order)), "NOT_AUTHORIZED",
+                "The records come from somebody who is no party of this operation")
+        _bound(bool(shown) and any(record["issuer"] == self.issuer for record in shown)
+               and all(record["issuer"] == self.issuer or record["type"] == "wwap.receipt"
+                       and record["issuer"] == quote["record_keeper"] for record in shown),
                "There is no record of this issuer")
         for record in shown:
             require(record["type"] in ("wwap.operation", "wwap.receipt"), "UNSUPPORTED_RECORD",
                     "Only an operation or a receipt can come back in this way")
             _check_reply(quote, acceptance, record)
+            if record["type"] == "wwap.operation" and record["receipt_digest"] is not None:
+                _bound(any(item["type"] == "wwap.receipt" and _named(record["receipt_digest"], item)
+                           for item in shown), "The operation comes without the receipt that it names")
         entry = self.book.find(acceptance["audience"], acceptance["caller"], acceptance["operation_key"])
         if entry is not None:
             _same_acceptance(entry, name)
@@ -1006,6 +1134,7 @@ class _Rules(ABC):
                      agreed=agreed, record_keeper=quote["record_keeper"],
                      kept_here=quote["record_keeper"] == self.issuer, charged_to=(0,) * len(agreed),
                      deliver_until=until if order is None else None, retain_seconds=terms["retain_seconds"],
+                     acceptance_names=_names(acceptance), working_keys=(delegation.key_id,) if delegation else (),
                      working_key=delegation and delegation.key_id,
                      delegation=delegation and min(map(digest, delegation.records)))
 
@@ -1018,10 +1147,21 @@ class _Rules(ABC):
         self.book.save(entry)
         return entry
 
+    def _also_signed(self, entry: Entry, quote: Mapping[str, Any], acceptance: Mapping[str, Any],
+                     delegation: Delegation | None) -> Entry:
+        """Count an already recorded acceptance for another working key that signed it (WIR-022)."""
+        if delegation is None or delegation.key_id in entry.working_keys:
+            return entry
+        delegation.check_amount(acceptance["max_total"], quote["record_keeper"])
+        _take(self.book, quote, entry.caller, delegation, exclude=entry, funds=False)
+        entry = replace(entry, working_keys=tuple(sorted({*entry.working_keys, delegation.key_id})))
+        self.book.save(entry)
+        return entry
+
     def _decided(self, entry: Entry | None, acceptance: Mapping[str, Any], known: Known) -> Entry | None:
         """Check a repeated acceptance with the keys that were current when it was decided (WIR-033)."""
         # A refusal says nothing about an acceptance that was checked, so the usual check follows.
-        if entry is None or entry.state == "refused" or entry.acceptance_digest != digest(acceptance):
+        if entry is None or entry.state == "refused" or not _named(entry.acceptance_digest, acceptance):
             return None
         state = known.state(entry.caller)
         if entry.identity_sequence > state.sequence:
@@ -1081,6 +1221,8 @@ class _Rules(ABC):
         rows = {entry.acceptance_digest: _row(entry) for entry in entries if entry.state != "refused"
                 and (self._is_open(entry, at) or (since is not None and entry.last_record_at >= since))}
         others = {row["digest"]: dict(row) for row in self.book.other(asker)}
+        if since is not None:
+            others.update({row["digest"]: row for row in self.book.payments(asker, since)})
         members = {
             "issuer": self.issuer, "caller": asker, "nonce": question["nonce"],
             "identity_sequence": counter(known.state(asker).sequence),
@@ -1208,7 +1350,7 @@ class OperationRules(_Rules):
         require(not lost, "QUOTE_EXPIRED", "The quote is older than the last restart from a backup")
         _bound(quote is not None, "The quote is not known here")
         _bound(quote["caller"] == acceptance["caller"], "The quote is for another caller")
-        _one_use(self.book, acceptance["quote_digest"])
+        _one_use(self.book, digest(quote))
         return quote
 
     def accept(self, acceptance: Mapping[str, Any], at: datetime, delegation: Delegation | None = None, *,
@@ -1222,6 +1364,11 @@ class OperationRules(_Rules):
         """
         entry = self._recorded(acceptance, at)
         if entry is not None:
+            if (entry.state != "refused" and entry.quote_digest is not None and delegation is not None
+                    and delegation.key_id not in entry.working_keys):
+                quote = self.book.quote(entry.quote_digest)
+                _bound(quote is not None, "The quote is not known here")
+                entry = self._also_signed(entry, quote, acceptance, delegation)
             return entry
         quote = self._quote_for(acceptance)
         check_acceptance(quote, acceptance, at, delegation)
@@ -1249,9 +1396,28 @@ class OperationRules(_Rules):
         self.book.save(entry)
         return entry
 
-    def sign_again(self, quote: Mapping[str, Any], at: datetime) -> Record:
-        """The own record of a quote that its holder sent back. Sign it with a current key (WIR-029)."""
-        return record_to_sign_again(self.book.quote(digest(quote)), at)
+    def sign_again(self, record: Mapping[str, Any], at: datetime) -> Record:
+        """Sign a current quote or a stored operation, answer or receipt again (WIR-029, 038, 053)."""
+        if record["type"] == "wwap.quote":
+            return record_to_sign_again(self.book.quote(digest(record)), at)
+        require(record["type"] in ("wwap.operation", "wwap.answer", "wwap.receipt"), "UNSUPPORTED_RECORD",
+                "Only a quote, operation, answer or receipt is signed again")
+        provider = record["provider"] if record["type"] == "wwap.receipt" else record["issuer"]
+        entry = self.book.find(provider, record["caller" if record["type"] != "wwap.answer" else "audience"],
+                               record["operation_key"])
+        _bound(entry is not None and provider == self.provider and record["issuer"] == self.provider
+               and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+               "This is not a stored record of this provider")
+        if record["type"] == "wwap.operation":
+            _bound(record["state"] == entry.state and int(record["revision"]) == entry.revision,
+                   "This is not the last operation record")
+        elif record["type"] == "wwap.answer":
+            _bound(entry.state == "ready" and entry.answer_stored, "There is no stored answer for this operation")
+        else:
+            _bound(entry.receipt_revision > 0
+                   and (_amount(record["charged"]), _amount(record["returned"]), _amount(record["still_chargeable"]))
+                   == (entry.charged, entry.returned, entry.still_chargeable), "This receipt is not recorded here")
+        return {name: value for name, value in record.items() if name != "signatures"}
 
     def store_answer(self, caller: str, operation_key: str, at: datetime,
                      answer: Mapping[str, Any] | None = None) -> Entry:
@@ -1260,8 +1426,10 @@ class OperationRules(_Rules):
         Pass the signed `answer` when it carries `charge/1`, so that `finish` charges less.
         """
         entry = self._now(self._existing(caller, operation_key, at), at)
-        _bound(entry.state not in FINAL_STATES, f"The operation is already {entry.state}")
+        if entry.state in FINAL_STATES:
+            return entry
         entry = self._with_answer(entry, answer)
+        entry = replace(entry, answer_in_time=entry.deliver_until is not None and at < entry.deliver_until)
         self.book.save(entry)
         return entry
 
@@ -1290,8 +1458,14 @@ class OperationRules(_Rules):
             raise ValueError(f"State {state} cannot have the code {code!r}")
         if answer is not None:
             entry = self._with_answer(entry, answer)
+            entry = replace(entry, answer_in_time=entry.answer_in_time
+                            or entry.deliver_until is not None and at < entry.deliver_until)
         if entry.price and not entry.kept_here:
             entry = self._charged_elsewhere(entry, state, receipt, refusal)
+        amounts = entry.agreed if entry.to_charge is None else entry.to_charge
+        require(state != "ready" or entry.deliver_until is None or at < entry.deliver_until
+                or entry.answer_in_time or sum(amounts) <= entry.charged, "NOT_AUTHORIZED",
+                "The answer was not stored before the delivery time ended")
         if entry.order_digest is not None:
             _bound(state not in FINAL_STATES or not entry.still_chargeable, "The hold of the order has not ended")
             _bound(state not in FINAL_STATES or (state == "ready") == (entry.charged > 0),
@@ -1420,12 +1594,12 @@ class RecordKeeperRules(_Rules):
         if entry is not None:
             self._not_barred(entry)
             _same_acceptance(entry, digest(acceptance))
-            return entry
+            return self._also_signed(entry, quote, acceptance, delegation)
         require(set(quote.get("critical_extensions", ())) <= self._extensions, "UNSUPPORTED_CRITICAL",
                 "The quote has a critical extension whose rules are not known here")
         _check_order(quote, order)
         _bound(quote["caller"] == caller, "The quote is for another caller")
-        _one_use(self.book, acceptance["quote_digest"])
+        _one_use(self.book, digest(quote))
         check_acceptance(quote, acceptance, at, delegation)
         _take(self.book, quote, caller, delegation)
         entry = self._opened(quote, acceptance, at, delegation, identity_sequence, order)
@@ -1503,19 +1677,50 @@ class RecordKeeperRules(_Rules):
             return entry
         return self._save(entry, replace(entry, state="refused", still_chargeable=0, recorded_at=at), at)
 
-    def pause(self, begins: datetime, ends: datetime) -> list[Entry]:
-        """Move the delivery times after a pause, before anything else is decided (WIR-057).
+    def pause(self, begins: datetime, ends: datetime,
+              acceptance: Mapping[str, Any] | None = None) -> list[Entry]:
+        """Move delivery times after a pause, before anything else is decided (WIR-057).
 
-        `begins` and `ends` are the two notes around the pause. Every operation in the result
-        needs a new receipt with `charge_until` in `charge-until/1`. Holds, allowances and
-        pledges have dates of their own: see `trade`.
+        With `acceptance`, only that operation goes on again at `ends` under WIR-053. Every
+        operation in the result needs a new receipt with `charge-until/1`.
         """
+        if acceptance is None:
+            entries = list(self.book.set_aside())
+        else:
+            entry = self._found(acceptance["audience"], acceptance["caller"], acceptance["operation_key"], ends)
+            _bound(entry is not None, "This operation is not recorded here")
+            entries = [entry]
         moved = []
-        for entry in list(self.book.set_aside()):
-            until = entry.deliver_until and after_pauses(entry.deliver_until, [(begins, ends)])
+        for entry in entries:
+            if entry.pause_ended is not None and begins < entry.pause_ended:
+                continue
+            until = entry.deliver_until
+            if until is not None:
+                until, hour = _after_pause(until, begins, ends, entry.pause_hour)
             if until != entry.deliver_until:
-                moved.append(self._save(entry, replace(entry, deliver_until=until, delivery_moved=True), ends))
+                changed = replace(entry, deliver_until=until, delivery_moved=True, pause_hour=hour,
+                                  pause_ended=ends if acceptance is not None else entry.pause_ended)
+                moved.append(self._save(entry, changed, ends))
         return moved
+
+    def sign_again(self, record: Mapping[str, Any], at: datetime) -> Record:
+        """Sign the last stored operation or receipt again with current keys (WIR-038, 053)."""
+        require(record["type"] in ("wwap.operation", "wwap.answer", "wwap.receipt"), "UNSUPPORTED_RECORD",
+                "Only an operation or a receipt is signed again here")
+        _bound(record["type"] != "wwap.answer", "The answer is stored by the provider, not the record keeper")
+        entry = self.book.find(record["provider"] if record["type"] == "wwap.receipt" else record["issuer"],
+                               record["caller"], record["operation_key"])
+        _bound(entry is not None and record["issuer"] == self.keeper
+               and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+               "This is not a stored record of this record keeper")
+        if record["type"] == "wwap.receipt":
+            _bound(entry.receipt_revision > 0
+                   and (_amount(record["charged"]), _amount(record["returned"]), _amount(record["still_chargeable"]))
+                   == (entry.charged, entry.returned, entry.still_chargeable), "This receipt is not recorded here")
+        elif record["type"] == "wwap.operation":
+            _bound(record["state"] == entry.state and int(record["revision"]) == entry.revision,
+                   "This is not the last operation record")
+        return {name: value for name, value in record.items() if name != "signatures"}
 
     def give_back(self, provider: str, caller: str, operation_key: str, amount: int, at: datetime) -> Entry:
         """Return a part or all of a charge. The next receipt states it."""

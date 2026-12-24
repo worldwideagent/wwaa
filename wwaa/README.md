@@ -16,8 +16,7 @@ This package follows the [draft of the WWAP documents](https://github.com/worldw
 ## What is not ready
 
 - It is not part of the installed package yet. `pyproject.toml` does not name it.
-- It follows an older state of the draft documents. Core and Trade have changed since then, and the test cases in `tests/vectors` are the older ones.
-- **The wallet can release money that was charged.** When a seller sends a receipt that contradicts an earlier one, the wallet refuses it and may treat the amount as free (WIR-041). The repair is being written.
+- It follows older states of the draft documents. Core is from 24 December 2026 with 752 cases, and the draft has 848 now. Trade and Mesh are older, and so are their cases in `tests/vectors`.
 - A review of the mesh part on 24 December 2026 confirmed 109 findings, and 20 of them are serious. None is repaired in here. Examples: a node can report a complete copy that it never finished, one address group can fill the whole store, a node that is alone stops renewing its own record, and nodes in one private network lose each other after 24 hours.
 - 22 of 79 newer rules of the mesh part can be switched off without any test that notices.
 - There is no part for Market, Liquidity and Ledger.

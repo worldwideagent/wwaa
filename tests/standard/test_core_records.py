@@ -10,7 +10,7 @@ import rfc8785
 from core_support import (KEEPER, NOW, PROVIDER, UNIT, acceptance, after, answer, at, content, delegation,
                           key_objects, limit, money, named, open_list, open_question, operation, person, promise,
                           quote, receipt, refused, request, revocation, row, successor, who)
-from wwaa.standard import data, encoding, records
+from wwaa.standard import data, encoding, identity, records
 from wwaa.standard.data import schema
 from wwaa.standard.encoding import canonical, digest, parse
 from wwaa.standard.errors import Contradiction, Refused
@@ -274,15 +274,19 @@ def test_values_of_other_extensions():
     for value in ("x", {}, ["x"], digests[::-1]):
         refused("MALFORMED", records.check, with_extension(first, "keep-delegations/1", value, True), "wwap.identity")
     records.check(with_extension(first, "keep-delegations/1", digests, True), "wwap.identity")
-    for value in ([], {"algorithm": "shake256-512"}, {"algorithm": "shake256-512", "digests": digests}):
+    for value in ([], {"algorithm": "shake256-512"}):
         refused("MALFORMED", records.check, with_extension(first, "rehash/1", value), "wwap.identity")
+    wrong_history = with_extension(first, "rehash/1", {"algorithm": "shake256-512", "digests": digests})
+    records.check(wrong_history, "wwap.identity")
+    refused("BINDING_MISMATCH", identity.follow, [wrong_history])
     second = successor(first, "ann-1", ["ann-0"])
 
     def rehashed(algorithm, *names, **more):
         value = {"algorithm": algorithm, "digests": list(names), **more}
         return records.check(with_extension(second, "rehash/1", value), "wwap.identity")
     rehashed("shake256-512", who("a"))
-    for wrong in (("shake256-512", "sha256:00"), ("shake256", who("a")), (5, who("a")), ("shake256-512", 5)):
+    rehashed("shake256", who("a"))  # An unknown algorithm has no effect (WIR-052).
+    for wrong in (("shake256-512", "sha256:00"), (5, who("a")), ("shake256-512", 5)):
         refused("MALFORMED", rehashed, *wrong)
     refused("MALFORMED", rehashed, "shake256-512", who("a"), more=1)
     for value in (["algorithm", "digests"], {"algorithm": "shake256-512", "digests": {who("a"): 1}}):

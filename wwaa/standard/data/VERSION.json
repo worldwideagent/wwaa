@@ -4,7 +4,7 @@
       "version": "1, draft 1",
       "status": "Proposed",
       "date": "22 December 2026",
-      "sha256": "4aec2b409057efbd9c196eea426c646596d5403c6e8c6dabca294f53091eda57"
+      "sha256": "549234c918e33159a544e1cbccd45109f1fda98b051e70e864b4ed844cdf4543"
     },
     "WWAP-LIQUIDITY": {
       "version": "1, draft 1",
@@ -22,24 +22,24 @@
   "files": {
     "registries/assets.json": "76585f92ea0309ca48c43fab55d4c890b1fd2437c0b08cf8ed6fee13d23117eb",
     "registries/bindings.json": "30ad58e931cbb9575fbc8b61d1a91c5dee76a5c8057f001adcf1d7178fd11f94",
-    "registries/digests.json": "323b8bc10352831f44920ad94dc389396f9bd669ebed5d55662cf9abe81eb664",
+    "registries/digests.json": "ae8f45017d3b70b4e95370d9038c54b6e195eed024ed88ccacf3a4644b49d6d0",
     "registries/errors.json": "95e26d6be74688a0caa71b8d47efe5bbad03bf8e8a5115667a788011f1d6e836",
     "registries/events.json": "71b6b55572a84c6463d9e0ca11df7f962a28e203a4076155805f3c0891327a86",
-    "registries/extensions.json": "6b2aea85e77c28fbf9ed783f2a11b166915361ade330e9199dfeb47319003033",
+    "registries/extensions.json": "f838c3c8f65414e15ad752d109f93cc47c5ea8ec0dda079ecf45c308f98273e5",
     "registries/frame-operations.json": "dcbc1a4c477278cd9a4ba09847edc592819e63a24ce3ee8dcceebe0994fb7080",
     "registries/outcomes.json": "993729b037d82583f7d80665520e3794abbf18a1c94b5b6ed417f8540bc1aa39",
     "registries/payee-roles.json": "8487d8986d6cc17d22f126700814d525a162bd65fb8da314c713ae3f2774b0e9",
     "registries/profiles.json": "d7cb97575d034513f4e9d9ba22e046f9608c6eab9923897f76835d88285de8c1",
     "registries/purposes.json": "de420940f580a7f869ee4852ef355e4e65e10bf36c2467e2f32ae38a723f88b6",
-    "registries/rails.json": "4d92b4ddb6569b59f01e3ee0f39e38f91a7bb86c617d8df0a8736b3ed50d2670",
+    "registries/rails.json": "b9ced18d385d7807cd2ccea12bb4025f832cdf72e379cfc0a6522b0c046a27f5",
     "registries/record-types.json": "aeef3c2f04c4c16cfcce211c96a25243ffd23fe001c85fc6b84a9522b9d65cd4",
     "registries/refund-rules.json": "55b08255333d8995a16971c57b2676b48ec028ab8b9f7dea57c0c619769885ae",
     "registries/relations.json": "c4a5d57e5e0c8cb85ab6b7fa0629f8b9149ed5199c4760de80775367b56940bc",
     "registries/service-kinds.json": "ea8fadd6d7dda0d7666439484d07907489de11e7143028b9ba6d1df3097c3288",
-    "registries/suites.json": "71945af972cc0c34df06cf2b9e01ee57e9c12764017190cb75fc93aab623b032",
+    "registries/suites.json": "8f6693dd51f19d9194112659baffb177104a04615ce213dcd6a73e73b81cad14",
     "registries/uses.json": "e11a7a966bf7934f42cc976092f78b5ff93ad151a0ce2f98b5378a07ee51a6a6",
     "schemas/bodies.schema.json": "cc78aa22bd28f54c5bd076a752100d4fb91ccdc56c73a0f0a90b53620e69b4f5",
-    "schemas/core.schema.json": "49c2fb2a3434bc3b5830a657184719a93e15954c87ae677b27442dbd5990ee4f",
+    "schemas/core.schema.json": "911bfdc7bc062ffc01f1c4845b355c4b4a9965b276f0d4222ccef9cce8b7419e",
     "schemas/liquidity.schema.json": "48778106a9b5cf8b95b90ff6db47530b9a051cd0b1fd27e82a8faf4789a00e6e",
     "schemas/trade.schema.json": "74d323bcaf5c2de7a503430d692af5bc6255e4cc6f76a0c2f5b39350a02d5a87"
   }

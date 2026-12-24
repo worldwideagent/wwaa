@@ -257,8 +257,10 @@ class _Papers(NamedTuple):
 
 # Storage
 
-_TUPLES = frozenset({"parties", "asset", "agreed", "charged_to", "to_charge", "shown_by"})
-_DATES = frozenset({"decided_at", "recorded_at", "booked_at", "deliver_until", "keep_until"})
+_TUPLES = frozenset({"parties", "asset", "agreed", "charged_to", "to_charge", "shown_by", "acceptance_names",
+                     "working_keys"})
+_DATES = frozenset({"decided_at", "recorded_at", "booked_at", "deliver_until", "keep_until", "pause_ended",
+                    "pause_hour"})
 
 
 def _write_entry(entry: Entry) -> str:
@@ -314,7 +316,8 @@ class _Book:
         return None if row is None else _read_entry(row)
 
     def about(self, name: str) -> list[Entry]:
-        return self._entries("acceptance_digest = ? OR order_digest = ?", name, name)
+        found = self._entries("acceptance_digest = ? OR order_digest = ?", name, name)
+        return found or [entry for entry in self._entries("1") if name in entry.acceptance_names]
 
     def accepted(self, quote_digest: str) -> Entry | None:
         return next(iter(self._entries("quote_digest = ? AND state != 'refused'", quote_digest)), None)
@@ -328,7 +331,10 @@ class _Book:
 
     def quote(self, quote_digest: str) -> Record | None:
         row = self.store.row("SELECT record FROM sales_quotes WHERE digest = ?", (quote_digest,))
-        return row and _load(row["record"])
+        if row is not None:
+            return _load(row["record"])
+        return next((quote for quote in (_load(item["record"]) for item in self.store.rows(
+            "SELECT record FROM sales_quotes")) if exchange._named(quote_digest, quote)), None)
 
     def last_quote_end(self, caller: str) -> datetime | None:
         row = self.store.row("SELECT MAX(expires_at) AS last FROM sales_quotes WHERE caller = ?", (caller,))
@@ -342,6 +348,15 @@ class _Book:
 
     def other(self, identity: str) -> list[Record]:
         return [row for ask in self._others for row, _ in ask(identity)]
+
+    def payments(self, identity: str, since: datetime) -> list[Record]:
+        found = []
+        for row in self.store.rows("SELECT * FROM sales_payments WHERE issuer = ? AND amount != '0'", (identity,)):
+            result = _load(row["result"])
+            if result["result"] == "booked" and parse_time(result["recorded_at"]) >= since:
+                found.append({"type": "wwap.payment", "digest": row["digest"],
+                              "open": records.money(row["asset_id"], row["exponent"], 0)})
+        return found
 
     def use_nonce(self, caller: str, nonce: str, until: datetime, at: datetime) -> bool:
         with self.store.within() as tx:
@@ -829,7 +844,7 @@ class _Party(ABC):
     def _used(self, identity: str, key: str, asset: tuple[str, int]) -> int:
         """What a working key has used of its total here, with its payments (WIR-022)."""
         bought = sum(entry.used for entry in _Book(self).of_party(identity) if entry.caller == identity
-                     and entry.asset == asset and entry.working_key == key)
+                     and entry.asset == asset and key in (entry.working_key, *entry.working_keys))
         return bought + sum(int(row["amount"]) for row in self.store.rows(
             "SELECT amount FROM sales_payments WHERE issuer = ? AND working_key = ? AND asset_id = ? AND exponent = ?",
             (identity, key, *asset)))
@@ -1453,7 +1468,7 @@ class Service(_Party):
         action that took place: its caller has to learn of it, and an operation in state `accepted` has failed.
         """
         elsewhere = entry.price and not entry.kept_here
-        late = elsewhere and self._is_late(entry)
+        late = bool(entry.price) and self._is_late(entry)
         if late:
             answer = {**answer, "extensions": {"charge/1": ["0"] * len(entry.agreed)},
                       "critical_extensions": ["charge/1"]}
@@ -1463,6 +1478,8 @@ class Service(_Party):
 
         def store(tx: Transaction) -> Entry:
             kept = self._rules().store_answer(entry.caller, entry.operation_key, self._at(), answer)
+            if kept.state in _FINAL and kept.state != "ready":
+                return kept
             if elsewhere and not late and self._is_late(entry):
                 raise _SignedTooLate
             number = self._row(entry)["id"]
@@ -1714,7 +1731,7 @@ class Service(_Party):
             tx.execute("UPDATE sales_operations SET answer = NULL WHERE id = ?", (kept["id"],))
             for message in self._messages(entry, "answer"):
                 self.store.outbox.finish(message.id, "refused")
-            _Book(self).save(replace(_read_entry(kept), answer_stored=False, to_charge=None))
+            _Book(self).save(replace(_read_entry(kept), answer_stored=False, answer_in_time=False, to_charge=None))
             return self._rules().finish(entry.caller, entry.operation_key, "failed", self._at(),
                                         code="NOT_DELIVERED_IN_TIME")
         return self._decide(decide)

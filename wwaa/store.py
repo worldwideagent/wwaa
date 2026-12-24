@@ -1714,11 +1714,11 @@ class EvidenceStore:
         else:
             checked, full_at = row["checked_losses"], row["full_at"]
         if purpose == "spend" and checked < self._store.losses:
-            raise Refused("NOT_CURRENT", "Records were lost here. The working keys of this identity have to be "
-                                         "checked again with the identity before they can spend")
+            raise Refused("BUSY", "Records were lost here. The working keys of this identity have to be "
+                                  "checked again with the identity before they can spend", retry_after_seconds=60)
         if full_at is not None and all(int(item["identity_sequence"]) <= full_at for item in delegation.records):
-            raise Refused("NOT_CURRENT", "There is no room for another revocation of this identity. Its working keys "
-                                         "count again after a change of its identity keys")
+            raise Refused("NOT_AUTHORIZED", "There is no room for another revocation of this identity. Its working keys "
+                                            "count again after a change of its identity keys")
 
     def confirm(self, name: str, *, asked_at: datetime | None = None) -> None:
         """Say that the identity itself has answered a question about its present keys and revocations.
@@ -1811,10 +1811,13 @@ class EvidenceStore:
         """
         now = self._store.clock.now()
         signer = record.get(data.registry("record-types")[expected_type]["signer"])
-        row = self._store.row("SELECT seen_at FROM identities WHERE identity = ?", (signer,))
+        row = self._store.row("SELECT seen_at, checked_losses, full_at FROM identities WHERE identity = ?", (signer,))
         seen = encoding.parse_time(row["seen_at"]) if row else now
         found = identity.verdict(lambda: self.verify(record, expected_type, known_extensions=known_extensions),
                                  seen, now, max_age)
+        if found.result == "current" and row is not None and (
+                row["checked_losses"] < self._store.losses or row["full_at"] is not None):
+            return identity.Verdict("as-of", seen)
         if found.result != "refused":
             return found
         kept = self._store.row("SELECT verified_at FROM statements WHERE digest = ? AND type = ?",

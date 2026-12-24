@@ -10,7 +10,7 @@
     {"name": "subject-to-availability/1", "meaning": "In a quote, true: the provider has not set the stock or capacity aside and may still decline. Always critical", "reference": "core.md 7.2", "status": "active"},
     {"name": "reversible-until/1", "meaning": "In a receipt with status booked, the instant after which the rail cannot reverse the payment. Never critical", "reference": "core.md 7.4", "status": "active"},
     {"name": "charge/1", "meaning": "In an answer, the amount to charge for each payee of the quote, in the same order: an array of amounts. Always critical", "reference": "core.md 8", "status": "active"},
-    {"name": "charge-until/1", "meaning": "In a receipt with still_chargeable above zero, the instant from which its issuer makes no charge any more. Never critical", "reference": "core.md 8", "status": "active"},
+    {"name": "charge-until/1", "meaning": "In a receipt, the instant from which its issuer makes no charge any more. It has no effect when still_chargeable is zero. Never critical", "reference": "core.md 8", "status": "active"},
     {"name": "records-lost/1", "meaning": "In a manifest, the instant after which the records of the issuer are incomplete. Never critical", "reference": "core.md 7.3", "status": "active"}
   ]
 }

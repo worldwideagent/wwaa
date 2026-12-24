@@ -21,6 +21,7 @@ MAX_MESSAGE_BYTES = 4_194_304
 # A record inside a message counts its own levels, and the message adds up to 4 (WIR-047).
 MAX_MESSAGE_DEPTH = MAX_DEPTH + 4
 DIGEST_ALGORITHM = "shake256-512"
+_DIGEST_ALGORITHMS = frozenset({DIGEST_ALGORITHM})
 
 _BRACKETS_AND_STRINGS = re.compile(r'"(?:[^"\\]++|\\.)*+"?|[\[{]+|[\]}]+', re.DOTALL)
 _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,15})")
@@ -131,19 +132,25 @@ def signed_bytes(record: Mapping[str, Any]) -> bytes:
     return f"{kind}/{version}".encode("ascii") + b"\x00" + canonical(body)
 
 
-def _digest(data: bytes) -> str:
-    whole = DIGEST_ALGORITHM.encode("ascii") + b"\x00" + data
-    return f"{DIGEST_ALGORITHM}:{hashlib.shake_256(whole).hexdigest(64)}"
+def supports_digest(algorithm: str) -> bool:
+    return algorithm in _DIGEST_ALGORITHMS
 
 
-def digest(record: Mapping[str, Any]) -> str:
-    """The name of a record. Signatures do not change it (WIR-012)."""
-    return _digest(signed_bytes(record))
+def _digest(data: bytes, algorithm: str) -> str:
+    if algorithm not in _DIGEST_ALGORITHMS:
+        raise Refused("UNSUPPORTED_SUITE", f"The digest algorithm {algorithm} is not implemented here")
+    whole = algorithm.encode("ascii") + b"\x00" + data
+    return f"{algorithm}:{hashlib.shake_256(whole).hexdigest(64)}"
 
 
-def raw_digest(data: bytes) -> str:
-    """The digest of exact bytes, such as a file or an answer (WIR-012)."""
-    return _digest(b"wwap.raw/1\x00" + bytes(data))
+def digest(record: Mapping[str, Any], algorithm: str = DIGEST_ALGORITHM) -> str:
+    """The name of a record under the named algorithm. Signatures do not change it (WIR-012, 013)."""
+    return _digest(signed_bytes(record), algorithm)
+
+
+def raw_digest(data: bytes, algorithm: str = DIGEST_ALGORITHM) -> str:
+    """The digest of exact bytes under the named algorithm (WIR-012, 013)."""
+    return _digest(b"wwap.raw/1\x00" + bytes(data), algorithm)
 
 
 def b64(data: bytes) -> str:
