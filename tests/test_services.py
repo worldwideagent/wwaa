@@ -456,6 +456,37 @@ def test_a_key_that_was_changed_in_time_is_no_loss():
     assert len(page.matches) == 1 and page.complete and not after.dropped
 
 
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_conflict_survives_the_loss_of_one_side(order):
+    body = offers()[0] | {"rails": []}
+    accepted = {"a", "b"}
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    d.ingest(publish(body, lambda _: "a"))
+    d.ingest(publish(body | {"release": "v2"}, lambda _: "b"))
+    accepted.remove("b")
+    after = d
+    for _ in range(3):  # the running directory, its successor, and the successor of that one
+        page = after.search(CAP, trials=True, **ARGS)
+        assert not page.matches and not page.complete and page.reasons == ("conflict",)
+        after = Directory.restore(after.snapshot()[::order], verify, incomplete=after.incomplete, dropped=after.dropped)
+    after.ingest(publish(body | {"sequence": 2}, lambda _: "a"))
+    page = after.search(CAP, trials=True, **ARGS)
+    assert page.complete and len(page.matches) == 1
+
+
+def test_a_third_body_of_a_conflict_is_not_forgotten():
+    body = offers()[0] | {"rails": []}
+    accepted = {"a", "b", "c"}
+    verify = lambda issuer, message, signature: signature in accepted
+    d = Directory(verify)
+    for signature in sorted(accepted):
+        d.ingest(publish(body | {"release": signature}, lambda _: signature))
+    accepted = {"c"}
+    page = d.search(CAP, trials=True, **ARGS)
+    assert not page.matches and not page.complete and page.reasons == ("witness_overflow",)
+
+
 def test_a_dropped_signature_concerns_its_own_key_only():
     body = offers()[0] | {"rails": []}
     accepted = set(map(str, range(9)))

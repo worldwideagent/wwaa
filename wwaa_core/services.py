@@ -298,24 +298,31 @@ class Directory:
     def restore(cls, records, verify, eligible=None, *, incomplete=False, dropped=()):
         """Continue from snapshot(), incomplete and dropped of a predecessor.
 
-        A record whose signature is no longer accepted is not taken over. Its key stays
+        A record whose signature is no longer accepted offers nothing. Its key stays
         marked, so that no answer calls itself complete while this could hide a candidate.
+        A conflict stays one, also when only one of its records is still accepted.
         """
         directory = cls(verify, eligible, incomplete=incomplete)
         missing = [(tuple(key), sequence) for key, sequence in dropped]
+        refused = []
         for raw in records:
             try:
                 directory.ingest(raw)
             except (KeyError, TypeError, ValueError, UnicodeError):
                 try:
-                    body = parse_json(raw)
-                    _recognizable_header(body)
-                    key, sequence = _key(body), body["sequence"]
+                    packet = parse_json(raw)
+                    canon, signature = canonical_bytes(packet), packet.pop("signature")
+                    _recognizable_header(packet)
+                    _check(type(signature) is str and bool(signature), "missing signature")
+                    refused.append((_key(packet), packet["sequence"], digest(PROFILE + "/offer", packet), signature, canon))
                 except (KeyError, TypeError, ValueError, UnicodeError):
                     directory._inherited = True  # Nobody can say which key this was.
-                    continue
-                if key not in directory._heads or directory._heads[key][0] < sequence:
-                    missing.append((key, sequence))
+        for key, sequence, ref, signature, canon in refused:
+            held, heads = directory._heads.get(key, (0, {}))
+            if held < sequence:
+                missing.append((key, sequence))
+            elif held == sequence and len(heads) < 2 and ref not in heads:
+                heads[ref] = {signature: canon}  # The predecessor held a conflict, and it stays one.
         for key, sequence in missing:
             _check(len(key) == 4, "a dropped entry names issuer, role, capability and audience")
             for name in key:
