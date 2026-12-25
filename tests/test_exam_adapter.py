@@ -331,3 +331,21 @@ def test_requests_are_checked_after_their_names():
     assert status({"op": "capabilities"}) == status({"id": "1", "op": "capabilities", "more": 1}) == ("refused", "MALFORMED")
     assert status({"id": "1", "op": "directory.export", "input": {}}) == ("refused", "MALFORMED")
     assert status({"id": "1", "op": "offer.verify", "input": {"record": "{}"}}) == ("refused", "MALFORMED")
+
+
+def test_only_a_trust_list_that_allows_more_opens_the_gap_of_a_later_key():
+    entry = lambda **more: trust_entry("01" * 32) | {"roles": ["service"], "audiences": ["demo"]} | more
+    steps = lambda after: [{"ingest": signed(offer(), "01" * 32), "source": "s"}, {"trust": after}]
+    need = {name: offer()[name] for name in ("role", "capability", "audience")}
+    limited, other = entry(capabilities=[need["capability"]]), trust_entry("02" * 32)
+    wide = entry(roles=["service", "adapter"], audiences=["demo", "more"])
+    corners = [entry(), entry(roles=["adapter"], audiences=["more"])]
+    for less, more in (([limited], [entry()]), ([entry()], [entry(), other]), ([entry()], [wide]), (corners, [wide]),
+                       ([entry()], [entry(public_key=other["public_key"]), entry()])):
+        assert not exam.directory_run(2, less, steps(more), need)["complete"], more
+        assert exam.directory_export(2, less, steps(more))["refused"]
+        assert exam.directory_run(2, more, steps(less), need)["complete"], less
+    for same in ([entry(), entry()], [entry(), limited]):
+        assert exam.directory_run(2, [entry()], steps(same), need)["complete"], same
+    with pytest.raises(ValueError):
+        exam.Trust([entry(public_key=entry()["public_key"].upper())])

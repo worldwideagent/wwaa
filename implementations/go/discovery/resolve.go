@@ -7,12 +7,31 @@ import (
 	"slices"
 )
 
+// AuthChange replaces the authentication profile in a Step.
+// Construct it with ReplaceAuth so the caller explicitly states whether the
+// new profile accepts any signature that the old profile did not accept.
+type AuthChange struct {
+	auth        wire.Auth
+	keyAccepted bool
+}
+
+// ReplaceAuth returns a Step that replaces the authentication profile with a.
+// Set keyAccepted to true whenever a accepts any signature that the previous
+// authentication profile did not accept (a new key, a key accepted again, or a
+// key with a wider scope). Doing so opens the first-row gap (all
+// non-impossible answers are incomplete, and Export reports RefusedKey: true)
+// until a complete SourcesRead begins after this step. Set keyAccepted to
+// false only when the change only takes acceptance away or changes nothing.
+func ReplaceAuth(a wire.Auth, keyAccepted bool) Step {
+	return Step{Auth: &AuthChange{auth: a, keyAccepted: keyAccepted}}
+}
+
 type Step struct {
 	Ingest     *string        `json:"ingest"`
 	Source     string         `json:"source"`
 	Restart    bool           `json:"restart"`
 	Now        *uint64        `json:"now"`
-	Auth       wire.Auth      `json:"-"`
+	Auth       *AuthChange    `json:"-"`
 	Handover   *PortableState `json:"-"`
 	AllSources *[]string      `json:"-"`
 }
@@ -139,7 +158,13 @@ func play(now uint64, steps []Step, a wire.Auth) (*Journal, uint64, wire.Auth, e
 				return true
 			})
 		case s.Auth != nil:
-			a = s.Auth
+			if s.Auth.auth == nil {
+				return nil, now, a, wire.Err("RUN_INPUT")
+			}
+			a = s.Auth.auth
+			if s.Auth.keyAccepted {
+				j.NoteKeyAccepted()
+			}
 		case s.Now != nil:
 			if *s.Now > wire.Max {
 				return nil, now, a, wire.Err("RUN_INPUT")

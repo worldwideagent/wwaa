@@ -235,10 +235,17 @@ func TestAcceptedRecordPreventsInferredLoss(t *testing.T) {
 	if err != nil || !got.Complete || len(got.Candidates) != 1 {
 		t.Fatalf("accepted signature over the same body became a lost key: %#v %v", got, err)
 	}
-	// When the previously retired key is accepted again later, the record is usable again.
+	// When the previously retired key is accepted again later, the record is
+	// usable again, and telling the journal opens the first-row gap until sources are read.
+	imported.NoteKeyAccepted()
 	got, err = ResolveJournal(imported, 2, query, keyRing{publicKey(firstSeed)})
+	if err != nil || got.Complete || len(got.Candidates) != 1 {
+		t.Fatalf("re-accepted signature was lost or stayed complete across export/import: %#v %v", got, err)
+	}
+	imported.SourcesRead(func() bool { return true })
+	got, err = ResolveJournal(imported, 3, query, keyRing{publicKey(firstSeed)})
 	if err != nil || !got.Complete || len(got.Candidates) != 1 {
-		t.Fatalf("re-accepted signature was lost across export/import: %#v %v", got, err)
+		t.Fatalf("source read did not end gap after re-accepted signature: %#v %v", got, err)
 	}
 }
 
