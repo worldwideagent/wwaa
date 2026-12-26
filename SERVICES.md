@@ -2,7 +2,7 @@
 
 **CORE-104 review build.** Keep your API, business logic and settlement arrangements. Publish a scoped description under your own authority, or wrap your own authorized integration. A client can discover your capability without knowing your name. No registry, wallet, KNC balance, external account or specific model is needed to run these examples.
 
-[Protocol proposal](https://github.com/worldwideagent/wwaa-spec/tree/review/core-104-service-discovery/docs/proposals/service-discovery) · [Wire and evidence rules](https://github.com/worldwideagent/wwaa-spec/blob/review/core-104-service-discovery/docs/proposals/service-discovery/PROFILE.md) · [Scope](SCOPE.md)
+[Protocol proposal](https://github.com/worldwideagent/wwaa-spec/tree/review/core-104-inference-exchange/docs/proposals/service-discovery) · [Wire and evidence rules](https://github.com/worldwideagent/wwaa-spec/blob/review/core-104-inference-exchange/docs/proposals/service-discovery/PROFILE.md) · [Scope](SCOPE.md)
 
 ## 1. Run a local integration
 
@@ -20,7 +20,7 @@ python ./my-examiner/integration.py
 
 Use an unused directory whose parent already exists. Review generated code before running it. The checker treats every top-level `.json` file as an offer and does not execute files from that directory. Put non-offer terms and observations in a subdirectory such as `examination/`.
 
-A generic kit created with `python -m wwaa_core.service_starter init ./my-kit` writes one free observing service (`rails: []`) with no adapter or settlement role. Pass `--paid-example` to include the synthetic adapter and settlement example; the guide, the starter program and the offers of that example say that the settlement function is not implemented. The nine vertical starters and `service_demo` use that option. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers. For exact local fixture replay use `check ./my-examiner --now 1900000000`.
+A generic kit created with `python -m wwaa_core.service_starter init ./my-kit` writes one free observing service (`rails: []`) with no adapter or settlement role. Pass `--paid-example` to include the synthetic adapter and settlement example. The guide, the starter program and the settlement offer explain that the settlement function is not implemented. The ten vertical starters and `service_demo` use that option. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers. For exact local fixture replay use `check ./my-examiner --now 1900000000`.
 
 The folder check reports `offer_sponsored` for each offer, `routes` with the combined sponsorship of each matched route, and `implementation_verified: false`, `terms_resolved: false` and `independently_verified: false`.
 
@@ -35,8 +35,26 @@ The folder check reports `offer_sponsored` for each offer, `routes` with the com
 | `science` | science.revalidate | Withdrawal erases historical attribution |
 | `enterprise` | enterprise.examine | Deferred work bypasses the closed change window |
 | `economics` | economics.reconcile | Replayed evidence doubles the adapter share |
+| `inference` | inference.text.generate | A lost reply leads to a second execution even though only one debit appears |
 
 These are examples of the same open role contract. None is a required vendor, hosted connection, approved credential or reserved namespace. Change the capability and terms to reflect what you actually implement.
+
+### Distributed inference and compute exchange
+
+Use the [tenth CORE-104 examination](https://github.com/worldwideagent/wwaa-spec/blob/review/core-104-inference-exchange/docs/proposals/service-discovery/INFERENCE.md) to map the service, resource owner and settlement operator to separate responsibilities.
+
+```sh
+python -m wwaa_core.verticals init inference ./compute-kit
+python -m wwaa_core.service_starter check ./compute-kit --now 1900000000
+python ./compute-kit/integration.py
+python -m wwaa_core.verticals examine inference < ./compute-kit/native/correct.json
+```
+
+The synthetic service advertises `execute` for a pinned model revision. The adapter only observes. The example uses a member credit rail with six decimal places and a separately identified settlement operator. One credit represents USD 1 of usage for the example. The 10,000 input and 2,000 output tokens cost 29,500 microcredits against a 50,000 ceiling. There is no KNC payment or independent KNC support.
+
+Read `examination/README.md` for the scope and pricing. Resolve the release, terms and proof labels before accepting a real quote. Keep the lease, authorized execution route, enclave evidence, metering rules and private job records outside the discovery record. A matching offer does not authorize dispatch. Check current authority at the receiver, disallow silent fallback, and reconcile the original job after a lost reply. Inspect the capacity owner’s release and the settlement operator’s debit separately. An independent observer needs its own downstream test of the delivered result.
+
+Repeat the last command with `contradicting.json` and `incomplete.json`. Two executions contradict the example, and an unknown execution count leaves it inconclusive. The kit compares synthetic observations only. It runs no inference, leases no machines, verifies no hardware and settles no funds.
 
 ## 2. Adapt the generated files
 
@@ -161,7 +179,12 @@ import json
 from pathlib import Path
 from wwaa_core.verticals import PROFILES, checklist
 from wwaa_core.canonical import canonical_bytes
-cases = json.loads(Path("../wwaa-spec/docs/proposals/service-discovery/vectors.json").read_text())
+source = Path("../wwaa-spec/docs/proposals/service-discovery")
+cases = json.loads((source / "vectors.json").read_text())
+additional = json.loads((source / "inference-vectors.json").read_text())
+if set(cases) & set(additional):
+    raise SystemExit("Duplicate vertical slug")
+cases.update(additional)
 if canonical_bytes(cases) != canonical_bytes({k: checklist(k) for k in PROFILES}):
     raise SystemExit("SDK and specification disagree")
 print("Matched", len(cases), "vertical profiles")

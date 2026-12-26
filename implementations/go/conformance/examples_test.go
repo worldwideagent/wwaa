@@ -1,13 +1,14 @@
 package conformance
 
 import (
+	"encoding/json/v2"
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
 	"testing"
 )
 
 func TestPublished(t *testing.T) {
 	v, err := Run(Published())
-	if err != nil || len(v) != 27 {
+	if err != nil || len(v) != 30 {
 		t.Fatal(err, v)
 	}
 	for _, x := range v {
@@ -60,5 +61,39 @@ func TestMalformedObservations(t *testing.T) {
 	}
 	if _, err := Evaluate(c, wire.Object{"s": wire.Raw(`""`)}); err == nil {
 		t.Fatal("accepted empty text")
+	}
+}
+
+func TestHistoricalPackAndInference(t *testing.T) {
+	var cases map[string]Case
+	if err := json.Unmarshal(Published(), &cases); err != nil {
+		t.Fatal(err)
+	}
+	scenario := cases["inference"]
+	facts := scenario.Examples["MATCH"]
+	if scenario.Capability != "inference.text.generate" || string(facts["debited_microcredits"]) != "29500" {
+		t.Fatal("unexpected inference fixture")
+	}
+	facts["debited_microcredits"] = wire.Raw("null")
+	facts["executions_through_retry"] = wire.Raw("2")
+	got, err := Evaluate(scenario, facts)
+	if err != nil || got.Result != "CONTRADICTION" || len(got.Missing) != 1 || len(got.Contradictions) != 1 {
+		t.Fatal(got, err)
+	}
+	delete(cases, "inference")
+	raw, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old, err := Run(raw); err != nil || len(old) != 27 {
+		t.Fatal(old, err)
+	}
+	cases["unknown"] = scenario
+	raw, err = json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(raw); err == nil {
+		t.Fatal("ignored an unknown tenth case")
 	}
 }

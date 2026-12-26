@@ -12,7 +12,7 @@ import (
 //go:embed vectors.json
 var vectors []byte
 
-// Published returns the embedded nine published cases.
+// Published returns the embedded cases, including the optional inference examination.
 func Published() []byte { return slices.Clone(vectors) }
 
 type Predicate struct {
@@ -135,11 +135,20 @@ func Evaluate(c Case, facts wire.Object) (Comparison, error) {
 
 func Run(b []byte) ([]Comparison, error) {
 	var cases map[string]Case
-	if json.Unmarshal(b, &cases) != nil || len(cases) != 9 {
+	if json.Unmarshal(b, &cases) != nil {
 		return nil, wire.Err("VECTORS")
 	}
 	var out []Comparison
-	for _, slug := range []string{"standing", "memory", "discovery", "interop", "payment", "commerce", "science", "enterprise", "economics"} {
+	// Keep accepting the exact nine-case historical pack. An unknown tenth
+	// case must not be skipped or silently treated as inference.
+	slugs := []string{"standing", "memory", "discovery", "interop", "payment", "commerce", "science", "enterprise", "economics"}
+	if _, extended := cases["inference"]; extended {
+		slugs = append(slugs, "inference")
+	}
+	if len(cases) != len(slugs) {
+		return nil, wire.Err("VECTORS")
+	}
+	for _, slug := range slugs {
 		c := cases[slug]
 		if c.Schema != "WWAA-VERTICAL-EXAMPLE/0.1" || c.Slug != slug || c.Mode != "synthetic_only" || len(c.Examples) != 3 || len(c.Required) == 0 {
 			return nil, wire.Err("CASE")

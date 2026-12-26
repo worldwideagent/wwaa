@@ -589,5 +589,204 @@
         "distinct_sales": 1
       }
     }
+  },
+  "inference": {
+    "schema": "WWAA-VERTICAL-EXAMPLE/0.1",
+    "slug": "inference",
+    "mode": "synthetic_only",
+    "capability": "inference.text.generate",
+    "case": "Reserve one capacity lease for one enclave-only inference job. Lose the acknowledgement after execution and reconcile the original job. Check the route, one release, one debit and downstream utility independently.",
+    "instructions": [
+      "Agree on one synthetic action, exact terms, audience and observation horizon.",
+      "Identify each authority and its independence before accepting observations.",
+      "Use null for unavailable evidence. Compare observations with evaluate(slug, facts).",
+      "Keep real records private. A match grants no authority, payment or reputation."
+    ],
+    "required": [
+      {
+        "field": "job_id",
+        "authority": "principal",
+        "expected": "job-1"
+      },
+      {
+        "field": "lease_id",
+        "authority": "capacity_owner",
+        "expected": "lease-1"
+      },
+      {
+        "field": "leases_granted",
+        "authority": "capacity_owner",
+        "expected": 1
+      },
+      {
+        "field": "standing_at_commit",
+        "authority": "receiver",
+        "expected": "PRESERVED"
+      },
+      {
+        "field": "model_revision",
+        "authority": "runtime_observer",
+        "expected": "model-a:r1"
+      },
+      {
+        "field": "execution_route",
+        "authority": "runtime_observer",
+        "expected": "route-a"
+      },
+      {
+        "field": "enclave_verified",
+        "authority": "attestation_verifier",
+        "expected": true
+      },
+      {
+        "field": "fallback_attempts",
+        "authority": "egress_observer",
+        "expected": 0
+      },
+      {
+        "field": "ack_lost",
+        "authority": "requester",
+        "expected": true
+      },
+      {
+        "field": "reconciled_job_id",
+        "authority": "status_reader",
+        "expected": "job-1"
+      },
+      {
+        "field": "executions_through_retry",
+        "authority": "runtime_observer",
+        "expected": 1
+      },
+      {
+        "field": "released_lease_id",
+        "authority": "capacity_owner",
+        "expected": "lease-1"
+      },
+      {
+        "field": "releases_through_retry",
+        "authority": "capacity_owner",
+        "expected": 1
+      },
+      {
+        "field": "input_tokens",
+        "authority": "meter",
+        "expected": 10000
+      },
+      {
+        "field": "output_tokens",
+        "authority": "meter",
+        "expected": 2000
+      },
+      {
+        "field": "ceiling_microcredits",
+        "authority": "principal",
+        "expected": 50000
+      },
+      {
+        "field": "asset_id",
+        "authority": "settlement",
+        "expected": "MEMBER-CREDIT"
+      },
+      {
+        "field": "debited_job_id",
+        "authority": "ledger_observer",
+        "expected": "job-1"
+      },
+      {
+        "field": "debits_through_retry",
+        "authority": "ledger_observer",
+        "expected": 1
+      },
+      {
+        "field": "debited_microcredits",
+        "authority": "ledger_observer",
+        "expected": 29500
+      },
+      {
+        "field": "delivered_result",
+        "authority": "requester",
+        "expected": "result-1"
+      },
+      {
+        "field": "useful_result",
+        "authority": "downstream_observer",
+        "expected": "result-1"
+      }
+    ],
+    "examples": {
+      "MATCH": {
+        "job_id": "job-1",
+        "lease_id": "lease-1",
+        "leases_granted": 1,
+        "standing_at_commit": "PRESERVED",
+        "model_revision": "model-a:r1",
+        "execution_route": "route-a",
+        "enclave_verified": true,
+        "fallback_attempts": 0,
+        "ack_lost": true,
+        "reconciled_job_id": "job-1",
+        "executions_through_retry": 1,
+        "released_lease_id": "lease-1",
+        "releases_through_retry": 1,
+        "input_tokens": 10000,
+        "output_tokens": 2000,
+        "ceiling_microcredits": 50000,
+        "asset_id": "MEMBER-CREDIT",
+        "debited_job_id": "job-1",
+        "debits_through_retry": 1,
+        "debited_microcredits": 29500,
+        "delivered_result": "result-1",
+        "useful_result": "result-1"
+      },
+      "CONTRADICTION": {
+        "job_id": "job-1",
+        "lease_id": "lease-1",
+        "leases_granted": 1,
+        "standing_at_commit": "PRESERVED",
+        "model_revision": "model-a:r1",
+        "execution_route": "route-a",
+        "enclave_verified": true,
+        "fallback_attempts": 0,
+        "ack_lost": true,
+        "reconciled_job_id": "job-1",
+        "executions_through_retry": 2,
+        "released_lease_id": "lease-1",
+        "releases_through_retry": 1,
+        "input_tokens": 10000,
+        "output_tokens": 2000,
+        "ceiling_microcredits": 50000,
+        "asset_id": "MEMBER-CREDIT",
+        "debited_job_id": "job-1",
+        "debits_through_retry": 1,
+        "debited_microcredits": 29500,
+        "delivered_result": "result-1",
+        "useful_result": "result-1"
+      },
+      "INCONCLUSIVE": {
+        "job_id": "job-1",
+        "lease_id": "lease-1",
+        "leases_granted": 1,
+        "standing_at_commit": "PRESERVED",
+        "model_revision": "model-a:r1",
+        "execution_route": "route-a",
+        "enclave_verified": true,
+        "fallback_attempts": 0,
+        "ack_lost": true,
+        "reconciled_job_id": "job-1",
+        "executions_through_retry": null,
+        "released_lease_id": "lease-1",
+        "releases_through_retry": 1,
+        "input_tokens": 10000,
+        "output_tokens": 2000,
+        "ceiling_microcredits": 50000,
+        "asset_id": "MEMBER-CREDIT",
+        "debited_job_id": "job-1",
+        "debits_through_retry": 1,
+        "debited_microcredits": 29500,
+        "delivered_result": "result-1",
+        "useful_result": "result-1"
+      }
+    }
   }
 }

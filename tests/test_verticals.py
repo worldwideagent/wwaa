@@ -11,7 +11,7 @@ from wwaa_core import service_starter, verticals
 
 
 SLUGS = ("standing", "memory", "discovery", "interop", "payment",
-         "commerce", "science", "enterprise", "economics")
+         "commerce", "science", "enterprise", "economics", "inference")
 
 
 @pytest.mark.parametrize("slug", SLUGS)
@@ -83,6 +83,43 @@ def test_refusal_does_not_establish_reason_or_outcome():
     )
 
 
+def test_inference_offer_requires_paid_execution_and_separate_capacity_evidence(tmp_path):
+    folder = tmp_path / "compute"
+    verticals.initialize("inference", folder)
+    offer = json.loads((folder / "service.json").read_text())
+    assert (offer["capability"], offer["effect"]) == ("inference.text.generate", "execute")
+    assert (offer["terms"], offer["proof"]) == ("inference-terms-v1", "inference-proof-v1")
+    assert (folder / "examination/README.md").is_file()
+    facts = verticals.checklist("inference")["examples"]["MATCH"]
+    assert offer["release"] == facts["model_revision"]
+    for name in ("service", "adapter", "settlement"):
+        rail, = json.loads((folder / f"{name}.json").read_text())["rails"]
+        assert rail["rail_id"] == "demo:member-book"
+        assert rail["asset_id"] == facts["asset_id"] == "MEMBER-CREDIT"
+        assert rail["exponent"] == 6
+        assert {"reserve", "status", "reconcile", "refund"} <= set(rail["operations"])
+    due, remainder = divmod(
+        facts["input_tokens"] * 1_800_000 + facts["output_tokens"] * 5_750_000, 1_000_000
+    )
+    assert remainder == 0
+    assert due == facts["debited_microcredits"] == 29_500 < facts["ceiling_microcredits"]
+    assert facts["job_id"] == facts["reconciled_job_id"] == facts["debited_job_id"]
+    assert facts["lease_id"] == facts["released_lease_id"]
+    assert facts["delivered_result"] == facts["useful_result"]
+
+
+def test_billing_does_not_establish_utility_or_justify_duplicate_execution():
+    facts = verticals.checklist("inference")["examples"]["MATCH"]
+    facts["useful_result"] = None
+    assert verticals.evaluate("inference", facts) == dict(
+        status="INCONCLUSIVE", missing=["useful_result"], contradicted=[]
+    )
+    facts["executions_through_retry"] = 2
+    assert verticals.evaluate("inference", facts) == dict(
+        status="CONTRADICTION", missing=["useful_result"], contradicted=["executions_through_retry"]
+    )
+
+
 def test_cli_does_not_overwrite(tmp_path, capsys):
     folder = tmp_path / "kit"
     args = ["init", "science", str(folder)]
@@ -111,9 +148,10 @@ def test_module_commands():
         }
 
 
-def test_observe_cli_compares_independent_input_without_attesting_it():
-    args = [sys.executable, "-B", "-m", "wwaa_core.verticals", "examine", "payment"]
-    examples = verticals.checklist("payment")["examples"]
+@pytest.mark.parametrize("slug", ["payment", "inference"])
+def test_observe_cli_compares_independent_input_without_attesting_it(slug):
+    args = [sys.executable, "-B", "-m", "wwaa_core.verticals", "examine", slug]
+    examples = verticals.checklist(slug)["examples"]
     for status, code in (("MATCH", 0), ("CONTRADICTION", 2), ("INCONCLUSIVE", 3)):
         result = subprocess.run(args, input=json.dumps(examples[status]).encode(),
                                 capture_output=True, timeout=15)

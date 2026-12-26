@@ -2,6 +2,10 @@
 
 This module implements the corrected service-discovery profile with the Go standard library only. Go 1.27 is required. Authentication is a caller-supplied callback. The examination adapter owns its Ed25519 and lowercase hexadecimal profile.
 
+## Distributed inference and compute exchange
+
+The embedded set combines the original nine examples with the optional `inference` case in [CORE-104](https://github.com/worldwideagent/wwaa-spec/blob/review/core-104-inference-exchange/docs/proposals/service-discovery/INFERENCE.md). The existing `case.evaluate` operation compares observations for one execution, capacity release, member-credit debit and independent outcome. A match confers no execution authority. The Go program neither schedules work nor charges a rail. The standalone comparison runner accepts either the original nine-case pack or the combined ten. Historical reports cover the versions they name.
+
 ## Build and test
 
 Run from this directory:

@@ -18,6 +18,44 @@ from .canonical import strict_loads
 
 SCHEMA = "WWAA-VERTICAL-EXAMPLE/0.1"
 
+_INFERENCE_GUIDE = """# Distributed inference and compute exchange
+
+This offline trial advertises a hypothetical executor. It runs no model,
+reserves no capacity and moves no funds. The adapter only translates records.
+The terms and proof labels below are illustrative. An actual contract must
+pin immutable documents before acceptance.
+
+## inference-terms-v1
+
+Allow one job `job-1` for model revision `model-a:r1` under one bounded
+capacity lease `lease-1`. Require verified enclave execution on `route-a`.
+Check the receiver's current authority, lease and route immediately before
+dispatch. No substitution. Hold if the evidence cannot be established.
+Enclave execution alone says nothing about gateway access to plaintext.
+
+Only the original execution is billable. One MEMBER-CREDIT buys USD 1 of
+usage in this fixture. It is neither cash nor KNC. The six-decimal ledger
+uses microcredits. Input costs 1,800,000 and output costs 5,750,000
+microcredits per million tokens. The example has no other charges and no
+fractional remainder. Pin a rounding rule before extending the example.
+
+    (10000 * 1800000 + 2000 * 5750000) / 1000000 = 29500
+
+The ceiling is 50000 microcredits. After an acknowledgement loss, query
+the same job and reconcile capacity, delivery and billing separately.
+Do not dispatch a replacement while the original outcome is unresolved.
+
+## inference-proof-v1
+
+Use the checklist to map independent sources for the exact job and lease.
+Match the release to the allocation and the debit to the job. A token
+count or debit cannot prove delivery or utility. Independently test the
+delivered result against an agreed task criterion. Keep prompts, outputs,
+credentials and private evidence outside the catalog and test folder.
+Report absent observations as null. These declarations do not verify
+evidence custody, implement settlement or establish compliance.
+"""
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -159,6 +197,37 @@ PROFILES = MappingProxyType({
         ),
         ("adapter_units", 10),
     ),
+    "inference": Profile(
+        "inference.text.generate",
+        "Reserve one capacity lease for one enclave-only inference job. "
+        "Lose the acknowledgement after execution and reconcile the original job. "
+        "Check the route, one release, one debit and downstream utility independently.",
+        (
+            Observation("job_id", "principal", "job-1"),
+            Observation("lease_id", "capacity_owner", "lease-1"),
+            Observation("leases_granted", "capacity_owner", 1),
+            Observation("standing_at_commit", "receiver", "PRESERVED"),
+            Observation("model_revision", "runtime_observer", "model-a:r1"),
+            Observation("execution_route", "runtime_observer", "route-a"),
+            Observation("enclave_verified", "attestation_verifier", True),
+            Observation("fallback_attempts", "egress_observer", 0),
+            Observation("ack_lost", "requester", True),
+            Observation("reconciled_job_id", "status_reader", "job-1"),
+            Observation("executions_through_retry", "runtime_observer", 1),
+            Observation("released_lease_id", "capacity_owner", "lease-1"),
+            Observation("releases_through_retry", "capacity_owner", 1),
+            Observation("input_tokens", "meter", 10000),
+            Observation("output_tokens", "meter", 2000),
+            Observation("ceiling_microcredits", "principal", 50000),
+            Observation("asset_id", "settlement", "MEMBER-CREDIT"),
+            Observation("debited_job_id", "ledger_observer", "job-1"),
+            Observation("debits_through_retry", "ledger_observer", 1),
+            Observation("debited_microcredits", "ledger_observer", 29500),
+            Observation("delivered_result", "requester", "result-1"),
+            Observation("useful_result", "downstream_observer", "result-1"),
+        ),
+        ("executions_through_retry", 2),
+    ),
 })
 
 
@@ -257,6 +326,13 @@ def initialize(slug, folder):
         "adapter": starter.template("adapter", f"{slug}.translate", paid=True),
         "settlement": starter.template("settlement", "payment.settle"),
     }
+    if slug == "inference":
+        # Route, lease and metering conditions belong in the agreed documents
+        # and per-job contract. The discovery offer has a closed field set.
+        adverts["service"].update(effect="execute", release="model-a:r1",
+                                  terms="inference-terms-v1", proof="inference-proof-v1")
+        for record in adverts.values():
+            record["rails"][0].update(rail_id="demo:member-book", asset_id="MEMBER-CREDIT")
     starter.initialize(folder, adverts=adverts, paid_example=True,
                        integration=_vertical_integration(slug))
     data = checklist(slug)
@@ -265,6 +341,9 @@ def initialize(slug, folder):
     with (subdir / "checklist.json").open("x", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
         handle.write("\n")
+    if slug == "inference":
+        with (subdir / "README.md").open("x", encoding="utf-8") as handle:
+            handle.write(_INFERENCE_GUIDE)
     native_dir = folder / "native"
     native_dir.mkdir(mode=0o700)
     mapping = (("correct", "MATCH"), ("contradicting", "CONTRADICTION"),
