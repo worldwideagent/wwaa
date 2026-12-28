@@ -14,6 +14,7 @@ from wwaa.standard.ledger import (
     groups,
     histories,
     purchases,
+    reads,
     replacements,
     results,
     routes,
@@ -167,16 +168,38 @@ def state(case):
     return {"row": states.row_at(case["state"], case["key"], case["nodes"])}
 
 
+def read(case):
+    if "body" in case:
+        reads.check_body(case["body"], reply=case["reply"])
+        return {"body": "success"}
+    if "newest" in case:
+        return {"positions": list(map(str, reads.positions(case["entries"], case["newest"])))}
+    if "asked" in case:
+        reads.check_writer(case["asked"], case["writer"])
+        return {"answers": True}
+    if "asker" in case:
+        term = case.get("term", "first")
+        if isinstance(term, str):
+            term = GROUPS["reads"]["records"][term]
+        entry = case.get("entry") if case.get("what", "entry") == "entry" else None
+        if entry is not None:
+            forms.check(entry, "wwap.entry")
+        return {"given": reads.can_read(term, case["asker"], entry=entry, signers=case.get("signers", ()),
+                                        books=case.get("books", ()), proposed=case.get("next_term"),
+                                        consents=case.get("consents", ()), verify=assumed(case))}
+    return {"found": sorted(reads.read_objects(case["names"], case["objects"]))}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
-       "conflicts": conflict, "comparisons": comparison, "states": state}
+       "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 543
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 608
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -436,3 +459,39 @@ def test_row_leaf_has_exactly_one_pair_per_key_in_order():
         with pytest.raises(Refused) as refusal:
             states.row_at({"count": "2", "root": raw_digest(wrong)}, key, [b64(wrong)])
         assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_anonymous_book_read():
+    data = GROUPS["reads"]
+    public = next(c["entry"] for c in data["cases"] if c["id"] == "everyone-reads-a-limit")
+    private = next(c["entry"] for c in data["cases"] if c["id"] == "owner-reads-an-entry")
+    term = data["records"]["first"]
+    assert reads.can_read(term, None, entry=public)
+    assert not reads.can_read(term, None, entry=private)
+    assert not reads.can_read(term, None)
+
+
+def test_a_proposal_without_verified_consent_gives_no_access():
+    data = GROUPS["reads"]
+    term = data["records"]["first"]
+    case = next(c for c in data["cases"] if c["id"] == "next-term-member-after-quorum-node")
+    proposal = dict(proposed=case["next_term"], consents=case["consents"])
+    assert not reads.can_read(term, case["asker"], **proposal)
+    assert not reads.can_read(term, case["asker"], **proposal, verify=lambda _: None)
+    assert reads.can_read(term, case["asker"], **proposal, verify=assumed(case))
+
+
+def test_one_position_can_answer_two_names():
+    data = GROUPS["reads"]
+    case = next(c for c in data["cases"] if c["id"] == "newest-entries-of-two-names")
+    one, two = case["newest"]
+    entries = [{"position": "10", "names": [{"name": one}, {"name": two}]},
+               {"position": "9", "names": [{"name": one}]}]
+    assert reads.positions(entries, [one, two]) == [10]
+
+
+def test_book_read_binds_an_object_to_the_request():
+    case = next(c for c in GROUPS["reads"]["cases"] if c["id"] == "everything")
+    names, objects = case["names"], case["objects"]
+    assert set(reads.read_objects(names, reversed(objects)).values()) == set(map(unb64, objects))
+    assert reads.read_objects(names, []) == {}
