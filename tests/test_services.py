@@ -634,13 +634,17 @@ def test_a_signing_key_accepted_later_leaves_a_gap_until_all_sources_were_read()
         page = d.search(CAP, trials=True, **ARGS)
         return len(page.matches), page.complete, page.reasons
 
+    def restart(previous):
+        return Directory.restore(previous.snapshot(), verify, incomplete=previous.incomplete,
+                                 dropped=previous.dropped, unreadable=previous.unreadable)
+
     d = Directory(verify)
     d.refresh(source, lambda _: manifest, all_sources=True)
     assert ask(d) == (1, True, ()) and not d.incomplete  # The withdrawal was refused, its key is unknown.
     accepted.add("new")
     d.key_accepted()
     assert ask(d) == (1, False, ("new_key",)) and d.incomplete
-    after = Directory.restore(d.snapshot(), verify, incomplete=d.incomplete, dropped=d.dropped)
+    after = restart(d)
     assert ask(after) == (1, False, ("handover",))
     # Nothing but a complete reading of every source ends it.
     after.refresh(source, lambda _: b"{", all_sources=True)
@@ -648,6 +652,10 @@ def test_a_signing_key_accepted_later_leaves_a_gap_until_all_sources_were_read()
     for reader in (d, after):
         reader.refresh(source, lambda _: manifest, all_sources=True)
         assert ask(reader) == (0, True, ()) and not reader.incomplete
+
+    again = restart(after)
+    assert again.ingest(old) == "STALE"
+    assert ask(again) == (0, True, ())
 
     # A key that is accepted during the reading can have come too late for a part of it.
     accepted.remove("new")
