@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 import pytest
 from wwaa import Agent, Money
-from wwaa.errors import NoReply
+from wwaa.errors import NoReply, OutcomeUnknown
 from wwaa.net import Internet
 from wwaa.net.http_server import HttpServer
 from wwaa.standard.encoding import digest, raw_digest, unb64
@@ -57,13 +57,13 @@ def papers(lookup):
 
 
 @contextmanager
-def provide(seller, effects, price, *, drop=False, host="127.0.0.1"):
+def provide(seller, effects, price, *, drop=None, host="127.0.0.1"):
     lookups = []
 
     class Endpoint:
         def handle(self, operation, body):
             result = seller.handle(operation, body)
-            if operation == "accept" and drop and result["operation"]["state"] == "ready":
+            if operation == drop and result["operation"]["state"] == {"accept": "ready", "close": "refused"}[drop]:
                 os._exit(73)  # Child only. No reply, no cleanup or final database flush.
             if operation == "lookup":
                 lookups.append(result)
@@ -86,17 +86,17 @@ def provide(seller, effects, price, *, drop=False, host="127.0.0.1"):
                "ca": base64.b64encode(root).decode("ascii")}, lookups
 
 
-def until_commit(folder, password, effects, price, pipe, host):
+def until_commit(folder, password, effects, price, pipe, host, drop):
     with Agent.create(folder, "seller", passphrase=password) as seller:
-        with provide(seller, effects, price, drop=True, host=host) as (address, _):
+        with provide(seller, effects, price, drop=drop, host=host) as (address, _):
             pipe.send(address)
             threading.Event().wait(120)
 
 
-def start_purchase(out, folder, password, effects, price, host="127.0.0.1"):
+def start_purchase(out, folder, password, effects, price, host="127.0.0.1", *, drop="accept"):
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=until_commit, args=(folder, password, effects, price, writer, host))
+    worker = ctx.Process(target=until_commit, args=(folder, password, effects, price, writer, host, drop))
     with reader, writer:
         worker.start()
         try:
@@ -142,6 +142,36 @@ def check_sale(seller, effects, lookups, bought, price):
     assert receipt_digest(sale.receipt) == bought["receipt"]
 
 
+def refusal(reply):
+    operation = reply["operation"]
+    assert operation["state"] == "refused" and operation["code"] == "CLOSED_BY_CALLER"
+    assert reply["answer"] is reply["receipt"] is reply["content"] is None and not reply["with"]
+    return {"acceptance": operation["acceptance_digest"], "refusal": digest(operation),
+            "quote": "", "answer": "", "content": "", "receipt": ""}
+
+
+def check_closed(seller, effects, lookups, closed):
+    reply, = lookups
+    assert refusal(reply) == closed
+    assert not effects.exists()
+    sale, = seller.desk.sales()
+    assert sale.state == "refused" and sale.receipt is None
+    # The provider never accepted this operation, so it has no price or currency.
+    assert sale.price is sale.charged is sale.returned is sale.still_chargeable is None
+
+
+@prices
+def test_python_provider_closed_first(tmp_path, price):
+    folder, password, effects = tmp_path / "provider", secrets.token_urlsafe(), tmp_path / "effects"
+    with peer("close-caller", price) as caller:
+        initial = start_purchase(caller.stdin, folder, password, effects, price, drop="close")
+        with Agent.open(folder, passphrase=password) as seller:
+            with provide(seller, effects, price) as (address, lookups):
+                assert initial["identity"] == address["identity"] and initial["ca"] != address["ca"]
+                closed = report(caller, address)
+            check_closed(seller, effects, lookups, closed)
+
+
 class Trace(Internet):
     """Keep the actual messages so we can repeat them without changing a byte."""
 
@@ -164,22 +194,29 @@ class Trace(Internet):
         return reply
 
 
+def connection(server, transport=Trace):
+    line = server.stdout.readline()
+    assert line.startswith("{"), line
+    address = json.loads(line)
+    url = address["url"]
+    origin = urlsplit(url)
+    assert origin.scheme == "https" and origin.hostname == "127.0.0.1" and origin.port
+    trusted = base64.b64decode(address["ca"], validate=True)
+    trace = transport(url, ssl.create_default_context(cadata=trusted))
+    trace.identity = address["identity"]
+    return trace
+
+
 @prices
 def test_python_caller(tmp_path, price):
     with peer("provider", price) as server:
-        line = server.stdout.readline()
-        assert line.startswith("{"), line
-        address = json.loads(line)
-        url = address["url"]
-        origin = urlsplit(url)
-        assert origin.scheme == "https" and origin.hostname == "127.0.0.1" and origin.port
-        trusted = base64.b64decode(address["ca"], validate=True)
-        trace = Trace(url, ssl.create_default_context(cadata=trusted))
+        trace = connection(server)
+        url = trace.address
         password = secrets.token_urlsafe()
         folder = tmp_path / "caller"
         question = "café / 東京 " + secrets.token_urlsafe(16)
         with Agent.create(folder, "buyer", passphrase=password, transport=trace, limit=price, quick=True) as buyer:
-            assert buyer.add_provider(url) == address["identity"]
+            assert buyer.add_provider(url) == trace.identity
             result = buyer.ask(url, "echo", question)
             assert trace.lost == ["accept"]
             assert result.text == question and result.paid == price and result.operation.settled
@@ -214,7 +251,58 @@ def test_python_caller(tmp_path, price):
         assert len(buyer.history()) == 1 and len(trace.calls) == count
 
 
-def serve_segment(price):
+class Delayed(Trace):
+    """Keep the first acceptance in transit until the buyer has closed it."""
+
+    def send(self, locator, operation, body, **options):
+        if operation == "accept":
+            assert locator == self.address and not hasattr(self, "delayed")
+            self.delayed = body
+            raise NoReply()
+        try:
+            reply = super().send(locator, operation, body, **options)
+        except Refused as error:
+            if operation == "lookup" and error.code == "OPERATION_NOT_FOUND":
+                self.missing = True
+            raise
+        if operation == "close":
+            self.closed = reply
+        return reply
+
+    def deliver(self):
+        return super().send(self.address, "accept", self.delayed)
+
+
+@prices
+def test_python_caller_closed_first(tmp_path, price):
+    folder, password = tmp_path / "caller", secrets.token_urlsafe()
+    with peer("close-provider", price) as server:
+        trace = connection(server, Delayed)
+        with Agent.create(folder, "buyer", passphrase=password, transport=trace, limit=price, quick=True) as buyer:
+            assert buyer.add_provider(trace.address) == trace.identity
+            # One attempt, then a lookup. The miss leaves the hold intact (WIR-039).
+            for _ in range(2):
+                with pytest.raises(OutcomeUnknown) as pending:
+                    buyer.ask(trace.address, "echo", "in transit", wait=0)
+            op = pending.value.operation
+            assert trace.missing and op.held == price and not op.settled
+            assert op.acceptance_digest == digest(trace.delayed["record"])
+            still = buyer.close_operation(op)
+            assert trace.lost == ["close"] and not still.settled and still.held == price
+        with Agent.open(folder, passphrase=password, transport=trace, quick=True) as buyer:
+            closed = buyer.close_operation(op.operation_key)
+            assert closed.state == "refused" and closed.settled and closed.held.amount == 0
+            assert not buyer.open_operations() and not buyer.store.outbox.waiting()
+            first, again = [body for action, body in trace.calls if action == "close"]
+            assert first == again
+            late = trace.deliver()
+            buyer.store.evidence.verify(late["operation"], "wwap.operation")
+            assert refusal(late) == refusal(trace.closed)
+            assert len(buyer.history()) == 1
+        assert report(server) == refusal(late)
+
+
+def serve_segment(price, *, close=False):
     """Exchange only addresses and the final digest comparison over the two consoles."""
     if not __debug__:
         raise RuntimeError("The test requires Python assertions")
@@ -222,7 +310,7 @@ def serve_segment(price):
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
         folder, password, effects = path / "provider", secrets.token_urlsafe(), path / "effects"
-        initial = start_purchase(sys.stdout, folder, password, effects, price, host)
+        initial = start_purchase(sys.stdout, folder, password, effects, price, host, drop="close" if close else "accept")
         with Agent.open(folder, passphrase=password) as seller:
             with provide(seller, effects, price, host=host) as (address, lookups):
                 assert initial["identity"] == address["identity"]
@@ -230,11 +318,15 @@ def serve_segment(price):
                 assert initial["url"] != address["url"]
                 print(json.dumps(address), flush=True)
                 bought = json.loads(input())
-            check_sale(seller, effects, lookups, bought, price)
-            print("PASS one signed purchase after restart", flush=True)
+            if close:
+                check_closed(seller, effects, lookups, bought)
+                print("PASS signed refusal after restart", flush=True)
+            else:
+                check_sale(seller, effects, lookups, bought, price)
+                print("PASS one signed purchase after restart", flush=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["--segment-provider"], ["--segment-provider", "--free"]):
-        raise SystemExit("Use --segment-provider [--free] on the isolated test segment")
-    serve_segment(FREE if "--free" in sys.argv else PRICE)
+    if sys.argv[1:2] != ["--segment-provider"] or set(sys.argv[2:]) - {"--free", "--close"}:
+        raise SystemExit("Use --segment-provider [--free] [--close] on the isolated test segment")
+    serve_segment(FREE if "--free" in sys.argv else PRICE, close="--close" in sys.argv)
