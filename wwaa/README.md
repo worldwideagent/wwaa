@@ -25,14 +25,14 @@ can take a little time. No native liboqs or payment account is required.
 
 | Folder or file | Content |
 | --- | --- |
-| `standard/` | Records, digests, signatures, identities, one exchange, orders, the rules of the mesh and a book reader. `standard/data` is a copy of schemas and registries |
+| `standard/` | Records, digests, signatures, identities, one exchange, orders, the rules of the mesh, a book reader and liquidity observations. `standard/data` is a copy of schemas and registries |
 | `mesh/`, `net/` | A node of the mesh and its connections |
 | `agent.py`, `wallet.py`, `service.py`, `policy.py`, `rails.py` | An agent that offers and buys work, with limits that its owner sets |
 | `keys.py`, `signing.py`, `store.py` | Keys and storage |
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft f1bebbc](https://github.com/worldwideagent/wwaa-spec/tree/f1bebbc9bcd8a7ad4b05fb9f0de55f2f553bb50f/standard).
+This checkout uses [WWAP draft 7d3aeda](https://github.com/worldwideagent/wwaa-spec/tree/7d3aeda88ea931f98f00757b9484925eaeae5f18/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -42,6 +42,7 @@ not imply that this SDK implements the corresponding service.
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,297 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Liquidity | 230 | Groups, balance lots, coverage, work, prices, unmet demand, reporting periods and revisions |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -49,7 +50,7 @@ command compares to its source. The first works offline with this copy alone.
 
 ```sh
 python scripts/sync_standard.py --check
-python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh ledger --check
+python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh ledger liquidity --check
 python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
@@ -455,6 +456,39 @@ priority if due. `replacements.check_wait` checks the departing member, the
 shape of the proposal and the time left for a reply. Supply the observations
 from your own records. None of these functions gathers evidence, signs
 anything or starts a rescue.
+
+## Check a liquidity observation
+
+A report describes one period. Choose the policy and its issuer in advance.
+Verify the sources, the book history and the grouping of identities before
+preparing the private input. With Core identity evidence in `known` and a
+verification time in `now`, a reader can check a report offline.
+
+```python
+from wwaa.standard import identity, liquidity
+
+identity.check_statement(policy, "wwap.liquidity-policy", known, now)
+identity.check_statement(report, "wwap.liquidity-observation", known, now)
+liquidity.check_observation(policy, report)       # check the policy and period
+liquidity.check_observation(policy, report, cut)  # replay with private evidence
+summary = liquidity.public_summary(policy, report, cut)
+```
+
+`liquidity.book_evidence` takes the verified entries of one book from position
+zero, an asset and the times in LQO-011. Put its source row in `sources` with
+`part` set to `balances`. Keep any lots it supplies, even if coverage ends one
+second early. In that case `liquidity.compute(policy, cut)` reports
+`BALANCES_MISSING` and leaves stocks unknown.
+
+Keep the input, signed reports and all revisions private. The unsigned
+summary shows only the five fields allowed for a small market. For a
+revision it returns `None`. Announce only that a revision exists. Even in
+a large market the difference could name a single participant. Use
+`liquidity.compare` on checked observations. If they conflict, retain both
+and repeat the calculation before relying on either.
+
+The reader needs no spending key. A finding must never trigger a change
+to a balance, fee, limit or order.
 
 ## Check a withdrawal on three hosts
 
