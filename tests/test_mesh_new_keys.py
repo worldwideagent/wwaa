@@ -160,6 +160,11 @@ def test_running_node_uses_new_signer_and_resigns_at_once_after_renew_key(net):
 
         # After effective_at (1 hour), desk still returns the node and both listings.
         net.advance(hours=2)
+        # LocalNetwork moved the wall clock alone. Observe and confirm the
+        # deliberate jump before expecting either node to sign again (MSH-031).
+        for node in (me, desk):
+            node.status()
+            node.confirm_clock()
         assert desk.find_node(me_agent.identity)["revision"] == node_after["revision"]
         assert [item["listing_id"] for item in desk.find("/ops/cryo").records] == ["cryostat"]
         assert [item["listing_id"] for item in desk.find("/ops/pumps").records] == ["pumps"]
@@ -174,6 +179,17 @@ def test_running_node_uses_new_signer_and_resigns_at_once_after_renew_key(net):
         valves = me.offer("valves", topics=["/ops/valves"], title="Valve help")
         assert _key_ids(valves) == {direct.key_id}
         assert me._look(lambda core: core.keeping.holder.get(digest(valves), me_agent.clock.now())) is not None
+
+
+def test_offer_waits_for_confirmation_after_a_wall_clock_jump(net):
+    _, me = _taking_part(net, "me")
+    with me:
+        net.advance(hours=2)
+        assert me.status().warnings
+        with pytest.raises(MeshError, match="signs nothing"):
+            me.offer("valves", topics=["/ops/valves"], title="Valve help")
+        me.confirm_clock()
+        assert me.offer("valves", topics=["/ops/valves"], title="Valve help")["listing_id"] == "valves"
 
 
 def test_set_limit_replaces_key_on_running_node(net):

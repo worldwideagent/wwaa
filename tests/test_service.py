@@ -1749,15 +1749,18 @@ def test_waiting_work_stands_in_the_queue_once(seller, buyer):
     def set_up(desk):
         @desk.service("check", price=credit("2.00"), background=True)
         def check(question: str) -> str:
-            assert go_on.wait(5)
+            assert go_on.wait(90)
             return "The north wall."
     place = seller(set_up)
-    bought = [buyer.buy(place.desk)[1] for _ in range(10)]  # Eight of them can run at once
-    for _ in range(3):
-        for acceptance in bought:
-            assert buyer.lookup(place.desk, acceptance)["operation"]["state"] == "accepted"
-    assert place.desk._helpers._work_queue.qsize() == 2
-    go_on.set()
+    # Hold the eight workers until the queue is inspected, even on a busy host.
+    try:
+        bought = [buyer.buy(place.desk)[1] for _ in range(10)]  # Eight of them can run at once
+        for _ in range(3):
+            for acceptance in bought:
+                assert buyer.lookup(place.desk, acceptance)["operation"]["state"] == "accepted"
+        assert place.desk._helpers._work_queue.qsize() == 2
+    finally:
+        go_on.set()
     place.desk.close()
     assert [buyer.lookup(place.desk, item)["operation"]["state"] for item in bought] == ["ready"] * 10
 
