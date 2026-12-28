@@ -12,7 +12,7 @@ from ..encoding import format_time, parse_time
 from ..records import Record
 from . import rules
 from .bundled import form, require
-from .forms import read_list
+from .forms import check, read_list
 from .names import Region
 from .slots import Slot
 
@@ -187,7 +187,14 @@ class Choices:
     def follow(self, listing: Record, raw: bytes, at: datetime, *, agreed: bool = False,
                classes: Collection[str] | None = None) -> tuple[int, bool]:
         """The caller verified the listing. Check the file before changing any choices."""
-        return self.revise(listing, read_list(listing, raw), at, agreed=agreed, classes=classes)
+        if listing.get("withdrawn") is True:
+            # A withdrawal has no file to fetch. Keep its revision so an
+            # older announcement cannot bring the entries back (MSH-070).
+            check(listing, "wwap.listing")
+            entries = []
+        else:
+            entries = read_list(listing, raw)
+        return self.revise(listing, entries, at, agreed=agreed, classes=classes)
 
     def revise(self, listing: Record, entries: Iterable[Record], at: datetime, *, agreed: bool = False,
                classes: Collection[str] | None = None) -> tuple[int, bool]:

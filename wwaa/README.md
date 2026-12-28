@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 1667ff8](https://github.com/worldwideagent/wwaa-spec/tree/1667ff8997ec345549e6708896ad53a50b265479/standard).
+This checkout uses [WWAP draft 3c48657](https://github.com/worldwideagent/wwaa-spec/tree/3c4865736ae8678f9eab3fcd1fe04b79ac78c32d/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -40,7 +40,7 @@ not imply that this SDK implements the corresponding service.
 | --- | ---: | --- |
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
-| Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
+| Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 628 of 1,240 | Membership, certificates, reads, public lists, row proofs, histories, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
