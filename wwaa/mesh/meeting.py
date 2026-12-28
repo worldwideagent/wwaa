@@ -496,7 +496,8 @@ class Meeting:
 
     def _prove(self, node: str, record: Record, place: Mapping[str, Any], carried: Carried, pinned: bool,
                sources: frozenset[str]) -> None:
-        now, first = self.base.now(), not len(self.contacts)
+        now = self.base.now()
+        first = not any(item.live(now) for item in self.contacts)
         self._proven[node] = _Proven(record, carried.address, pinned, now)
         self._proven.move_to_end(node)
         while len(self._proven) > _REMEMBERED:

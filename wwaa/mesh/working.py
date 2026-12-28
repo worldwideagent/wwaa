@@ -105,7 +105,7 @@ class Working:
         self._visited = {Region.parse(name) for name in base.state("neighbours_visited", [])}
         meeting.lost.append(self._lost)
         self._tidied = base.now()
-        self._had_contact = len(meeting.contacts) > 0
+        self._had_contact = meeting.live() > 0
         self._tasks = {PUBLISH: _Task(self._publish), COPY: _Task(self._copy), CHECK: _Task(self._check),
                        HAND_OVER: _Task(self._hand_over), EXPLORE: _Task(self._explore),
                        CANDIDATE: _Task(self._candidate)}
@@ -113,6 +113,11 @@ class Working:
         owning.changed.append(self._go_on)
 
     # The timer, MSH-036
+
+    def card(self) -> None:
+        """Begin the count again, including when this node stops before its next turn."""
+        self.timer.card()
+        self.base.set_state("hurried", [])
 
     def _timer_time(self) -> datetime:
         """Use elapsed time while running, anchored once for waits across restarts (MSH-031)."""
@@ -144,13 +149,12 @@ class Working:
         while (left := end - self.base.forward()) > 0:
             self._wake.clear()
             if len(self.meeting.contacts):
+                if not self._had_contact and self.timer.publish_first(
+                        self.meeting.live(), self.owning.keys.fewest_copies):
+                    # A proof while idle wakes the timer. Count the publication like any other turn.
+                    return False
                 if self._changed:
                     return True
-                if not self._had_contact:
-                    # The first contact is there, and the first action of a new node follows soon.
-                    self._had_contact = True
-                    end = min(end, self.base.forward() + self._draw(rules.NEW_NODE_WAIT))
-                    continue
             try:
                 await asyncio.wait_for(self._wake.wait(), left)
             except asyncio.TimeoutError:
@@ -161,9 +165,10 @@ class Working:
         """One action. Returns the seconds until the next one."""
         meeting, now = self.meeting, self.base.now()
         self.before_action()
-        self._had_contact = self._had_contact or len(meeting.contacts) > 0
+        live = meeting.live()
+        self._had_contact = self._had_contact or live > 0
         copies = self.owning.keys.fewest_copies if len(meeting.contacts) else None
-        task = self.timer.next(self._work(), meeting.live(), now, copies, met=self._had_contact)
+        task = self.timer.next(self._work(), live, now, copies, met=len(meeting.contacts) > 0)
         self.base.set_state("hurried", [format_time(at) for at in self.timer.hurried])
         self.base.flush()
         if now - self._tidied >= _TIDY:

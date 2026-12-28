@@ -21,7 +21,7 @@ from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1291                                # in 37 groups. Change it with the edition of the vectors
+CASES = 1295                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -582,6 +582,27 @@ def first_publication(case):
         if next(item for item in found if item["id"] == chosen.node)["status"] in ("kept", "known"):
             publication.kept(chosen)
     return {"before_the_lookup": [item["id"] for item in before], "after_the_lookup": after}
+
+
+@pytest.mark.parametrize("case", [c for c in GROUPS["timers"]["cases"] if "before_the_start" in c],
+                         ids=lambda case: case["id"])
+def test_startup_on_the_running_timer(case):
+    """Exercise the same examples as the rule functions with a real sequence of turns."""
+    timer = upkeep.Timer(START, (after(-age) for age in case["before_the_start"]))
+    for turn in range(case["actions"] + 1):
+        if turn == case.get("before_the_card"):
+            timer.card()
+        if turn < case["actions"]:
+            timer.next([], 4, START, 4)  # Even a well connected turn counts.
+    live, copies = case["live"], min(case["copies"].values(), default=None)
+    immediate = timer.wait(0, live, copies) == (0, 0)
+    action = timer.next([], live, START, copies)
+    if "first_contact" in case:
+        assert immediate == case["expect"]["at_once"]
+    if immediate:
+        assert action == upkeep.PUBLISH
+    if "new" in case["expect"]:
+        assert timer.new == case["expect"]["new"]
 
 
 def run_timers(case):

@@ -487,6 +487,7 @@ class Core:
                                             for place in record["at"]])
             return await self._introduce(f"pack {raw_digest(raw)}", nodes)
         card_record = joining.read_card(raw, self.base.mesh)
+        self.working.card()
         return await self._introduce(f"card {digest(card_record)}",
                                      {peer["id"]: peer["at"] for peer in card_record["peers"]})
 
