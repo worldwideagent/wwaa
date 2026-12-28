@@ -2,11 +2,21 @@
 from datetime import timedelta
 
 import pytest
-
 from test_mesh_support import NOW, PIN, later, listing, node, refused, who, witness
 from wwaa.standard.errors import Refused
-from wwaa.standard.mesh import (addresses, books, contacts, joining, limits, lookup, names, publishing, rules, tree,
-                                upkeep)
+from wwaa.standard.mesh import (
+    addresses,
+    books,
+    contacts,
+    joining,
+    limits,
+    lookup,
+    names,
+    publishing,
+    rules,
+    tree,
+    upkeep,
+)
 from wwaa.standard.mesh.names import WHOLE_SPACE, Region
 
 KEY = names.key_of("id", who("wanted"))
@@ -193,6 +203,48 @@ def test_open_questions_change_nothing_about_the_rules():
     search.answered("n0", everybody.values())
     assert search.take().node == "n8" and search.take() is None
     assert "n39" not in search.asked
+
+
+def test_an_empty_checked_answer_does_not_start_another_batch():
+    used = []
+
+    def starts():
+        for number in range(22):
+            used.append(number)
+            yield named(f"n{number}")
+
+    search = lookup.Lookup(Region.of(KEY), 0, starts())
+    original = [search.take().node for _ in range(8)]
+    assert search.take() is None and len(used) == 8
+    for peer in original[:-1]:
+        search.silent(peer)
+    assert search.take() is None and len(used) == 8
+    search.answered(original[-1])
+    assert search.take() is None and search.end == "nobody left"
+    assert search.report.answers == 1 and search.asked == original and len(used) == 8
+
+
+def test_reserves_preserve_start_order_and_stop_at_the_question_limit():
+    # One address group. L must rise before the next peer can be asked.
+    contacts = [contact(f"n{i}", "same", since=i) for i in range(73)]
+    contacts += [contact("other", "same", since=80, sources=["card 2"])]
+    key = Region.of(KEY)
+    expected = lookup.choose_starts(contacts, key, 0)
+    search = lookup.Lookup(key, 0, lookup.start_order(contacts, key, 0))
+    while (peer := search.take()) is not None:
+        search.silent(peer.node)
+    assert search.asked[:8] == [peer.node for peer in expected]
+    assert search.asked == ["n0", "other", *(f"n{i}" for i in range(1, 63))]
+    assert search.end == "64 asked" and not search.answers
+
+
+def test_the_last_batch_does_not_retry_self_or_duplicates():
+    peers = [named(f"n{i}") for i in range(10)]
+    starts = [*peers[:8], peers[0], named("self"), *peers[8:], peers[-1]]
+    search = lookup.Lookup(Region.of(KEY), 0, starts, me="self")
+    while (peer := search.take()) is not None:
+        search.silent(peer.node)
+    assert search.end == "nobody left" and search.asked == [p.node for p in peers]
 
 
 def test_silence_ends_with_no_answer_and_never_says_that_nothing_exists():

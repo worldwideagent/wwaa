@@ -1,8 +1,9 @@
 """Whom to ask and whom to name: levels, `near` and lookups (MSH-020, MSH-033, MSH-034)."""
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import islice
 from statistics import median_low
 from typing import Any
 
@@ -10,7 +11,6 @@ from . import rules
 from .addresses import limit_applies, under_group_limit
 from .contacts import Contact
 from .names import WHOLE_SPACE, Region
-
 
 # Levels, section 2 and MSH-020
 
@@ -114,6 +114,15 @@ class Report:
                 f"{self.leave_out} of them left something out by choice")
 
 
+def _distinct(starts: Iterable[Named], me: str | None) -> Iterator[Named]:
+    seen = set()
+    for named in starts:
+        key = named.node, named.address
+        if named.node != me and key not in seen:
+            seen.add(key)
+            yield named
+
+
 class Lookup:
     """One lookup of a key. It decides whom to ask, and when it is over.
 
@@ -138,8 +147,8 @@ class Lookup:
         self.end: str | None = None
         """`done`, `64 asked` or `nobody left` when the lookup is over."""
         self._me = me
-        self._starts = list({named.node + "@" + named.address: named for named in starts}.values())
-        self._paths = [_Path(start) for start in self._starts[:rules.LOOKUP_PATHS]]
+        self._starts = _distinct(starts, me)
+        self._paths = [_Path(start) for start in islice(self._starts, rules.LOOKUP_PATHS)]
         self._turn = 0
         self._found_in_round = False
         self._from_one_group = rules.LOOKUP_FROM_ONE_GROUP
@@ -187,15 +196,19 @@ class Lookup:
         if not self._found_in_round:
             left = [named for path in self._paths for answer in path.answers for named in answer
                     if not self._was_asked(named)]
-            more = [named for named in self._starts if named.node not in self.asked]
             if left:
                 self._from_one_group += 1
-            elif not self.answers and more:
-                for path, named in zip(self._paths, more):
+            elif not self.answers and (more := self._next_starts()):
+                for path, named in zip(self._paths, more, strict=False):
                     path.add([named])
             else:
                 self.end = "done" if self._ready() else "nobody left"
         self._turn, self._found_in_round = 0, False
+
+    def _next_starts(self) -> list[Named]:
+        # Only a lookup with no checked answers reaches this fallback.
+        remaining = (named for named in self._starts if named.node not in self.asked)
+        return list(islice(remaining, len(self._paths)))
 
     def _was_asked(self, named: Named) -> bool:
         if named.node == self._me:
@@ -297,7 +310,12 @@ def _first_paths(starts: Iterable[Named]) -> list[Named]:
 
 
 def choose_starts(contacts: Iterable[Contact], key: Region, reference: int) -> list[Named]:
-    """Up to 8 contacts to begin with, from different sources where possible (MSH-033).
+    """The first contact of each path, up to eight (MSH-033)."""
+    return list(islice(start_order(contacts, key, reference), rules.LOOKUP_PATHS))
+
+
+def start_order(contacts: Iterable[Contact], key: Region, reference: int) -> Iterator[Named]:
+    """Rank contacts as needed, from different sources where possible (MSH-033).
 
     Among equal ones the higher level comes first, then the one known longer. All contacts
     that nobody introduced count for one source, so that strangers do not come first.
@@ -305,13 +323,11 @@ def choose_starts(contacts: Iterable[Contact], key: Region, reference: int) -> l
     left = sorted(contacts, key=lambda item: item.since)
     left.sort(key=lambda item: level(item.region, key, reference), reverse=True)
     used: Counter[str] = Counter()
-    chosen: list[Contact] = []
-    while left and len(chosen) < rules.LOOKUP_PATHS:
+    while left:
         item = min(left, key=lambda item: min(used[name] for name in item.sources or {rules.NO_SOURCE}))
         left.remove(item)
         used.update(item.sources or {rules.NO_SOURCE})
-        chosen.append(item)
-    return [Named(item.node, item.region, item.group, item.at) for item in chosen]
+        yield Named(item.node, item.region, item.group, item.at)
 
 
 def region_to_ask(key: str, region: Region | None, bits: int = rules.MAX_BITS) -> Region:

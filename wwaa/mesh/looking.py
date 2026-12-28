@@ -9,7 +9,7 @@ from ..standard.errors import Refused
 from ..standard.mesh import rules
 from ..standard.mesh.finding import LISTING, asks_for
 from ..standard.mesh.forms import read_content
-from ..standard.mesh.lookup import Lookup, Named, Report, choose_starts, region_to_ask
+from ..standard.mesh.lookup import Lookup, Named, Report, region_to_ask, start_order
 from ..standard.mesh.names import Region, key_of, keys_of, region_or_none
 from ..standard.mesh.signing import signer_of
 from ..standard.mesh.slots import current, slot_of
@@ -87,7 +87,7 @@ class Looking:
         """One lookup, with up to 8 questions at a time. `heard` gets each good answer."""
         meeting = self.meeting
         key, reference = Region.of(sought.key), meeting.reference
-        lookup = Lookup(key, reference, choose_starts(meeting.contacts, key, reference),
+        lookup = Lookup(key, reference, start_order(meeting.contacts, key, reference),
                         me=self.base.me, wanted=sought.wanted)
         seen: set[Any] = set()
         asking: dict[asyncio.Task[Answer | None], Named] = {}
