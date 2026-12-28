@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 448f4c0](https://github.com/worldwideagent/wwaa-spec/tree/448f4c0676851f5ef194e44fc84909a95c740369/standard).
+This checkout uses [WWAP draft 7580283](https://github.com/worldwideagent/wwaa-spec/tree/75802834647c86bf9ab4615b9d4ed835a17e6603/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 1,024 of 1,260 | Restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Ledger | 1,043 of 1,265 | Writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -291,6 +291,25 @@ stored note again before signing. If the place is newer, discard any
 pending statement and recover under LDG-011. Save the recovered state.
 The result lists statement kinds to consider. Each still needs its own
 checks, including personal confirmation of a specific rescue.
+
+### Choose a history after a refused turn
+
+Supply the current term, authenticated member replies and the entries of
+your checked prefix. The signature checker must distinguish an earlier
+signature that still proves a decision from one it cannot verify.
+
+```python
+from wwaa.standard.ledger import turns
+
+choice = turns.next_start(term, replies, tried, base=prefix, verify=verify)
+if choice.start is not None:
+    tried.append({"start": choice.start, "last_covered": choice.last_covered})
+```
+
+Begin with an empty list of attempts. A newer covered checkpoint may
+allow the same history again. A missing start means wait for more
+evidence. Check the complete history before writing and obtain a quorum
+on the new turn. A choice alone grants no authority.
 
 ### Check one row of a book
 
