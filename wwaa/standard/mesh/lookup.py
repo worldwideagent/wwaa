@@ -104,11 +104,14 @@ class Report:
     answers: int
     covering: int
     groups: int
+    leave_out: int = 0
 
     def __str__(self) -> str:
         if not self.answers:
             return "no answer"
-        return f"not found by {self.covering} nodes in {self.groups} address groups"
+        return (f"not found by {self.covering} nodes in {self.groups} address groups, "
+                f"nor by {self.answers - self.covering} others. "
+                f"{self.leave_out} of them left something out by choice")
 
 
 class Lookup:
@@ -144,6 +147,7 @@ class Lookup:
         self._open: dict[str, tuple[_Path, Named]] = {}
         self._since_newest = 0
         self._covering: dict[str, str] = {}
+        self._leave_out: set[str] = set()
         self._silent: dict[str, str] = {}
 
     # Who is next
@@ -220,7 +224,8 @@ class Lookup:
     # What came back
 
     def answered(self, node: str, named: Iterable[Named] = (), *, covers: bool = False, revision: int | None = None,
-                 listings: int = 0, region: Region | None | object = _NOT_STATED, group: str | None = None) -> None:
+                 listings: int = 0, leaves_out: bool = False,
+                 region: Region | None | object = _NOT_STATED, group: str | None = None) -> None:
         """A checked answer came. Its own region and reached group replace the earlier claims."""
         path, asked = self._closed(node)
         self._silent.pop(node, None)
@@ -231,6 +236,8 @@ class Lookup:
         asked = Named(node, asked.region if region is _NOT_STATED else region, group or asked.group,
                       asked.at, asked.address)
         self.answers.append((asked, revision))
+        if leaves_out:
+            self._leave_out.add(node)
         self.listings += listings
         if revision is not None and (self.found is None or revision > self.found):
             self.found, self._since_newest = revision, 0
@@ -282,7 +289,7 @@ class Lookup:
 
     @property
     def report(self) -> Report:
-        return Report(len(self.answers), len(self._covering), len(set(self._covering.values())))
+        return Report(len(self.answers), len(self._covering), len(set(self._covering.values())), len(self._leave_out))
 
 
 def _first_paths(starts: Iterable[Named]) -> list[Named]:

@@ -264,24 +264,10 @@ def test_a_holder_keeps_the_newest_statement_of_each_signer_and_every_proof():
     assert books.newest_of_each([turns[0], turns[1]]) == [turns[1]]
 
 
-# Schema of this package beside the bundled standard
-
-def test_words_that_the_schema_check_does_not_know_are_checked_in_the_forms():
-    definitions = json.loads((Path(bundled.__file__).parents[1] / "data" / "mesh" / "mesh.schema.json")
-                             .read_text(encoding="utf-8"))["$defs"]
-
-    def places(part, where):
-        if isinstance(part, dict):
-            for name, value in part.items():
-                if name in bundled.CHECKED_IN_FORMS:
-                    yield where
-                yield from places(value, f"{where}.{name}")
-        elif isinstance(part, list):
-            for value in part:
-                yield from places(value, where)
-
-    assert {place for name, part in definitions.items() for place in places(part, name)} \
-        == {"wwap.listing.properties.facts", "filter/1"}
+def test_all_mesh_definitions_compile_with_the_shared_schema_reader():
+    from wwaa.standard import data
+    for name in data.schemas()[bundled.SCHEMA]["$defs"]:
+        assert callable(bundled.form(name))
     refused("MALFORMED", listing, facts={f"urn:example:f{number}": True for number in range(33)})
     refused("MALFORMED", question, "/0", extensions={"filter/1": {}})
 

@@ -25,6 +25,7 @@ MARK_LIFE = 90 * DAY
 
 # Messages. MSH-019, MSH-021, MSH-022. Fixed
 MAX_PUT_OBJECTS = 16
+MAX_TERM_EVIDENCE = 80
 MAX_PUT_BYTES = 1_048_576
 NEAR_PLACES = 16
 
@@ -190,3 +191,19 @@ PARCELS_REMEMBERED = 16_384                 # names of delivered parcels for one
 NAMES_TO_COMPARE = 65_536                   # names to hash while looking for the parcels of one `delivered`
 ADDRESSES_REMEMBERED = 16_384               # addresses and groups with a count of their own in one `Allowance`
 SHARE_OF_ONE_GROUP = 4                      # an address group may use as much as 4 addresses
+
+# Advisories kept per followed issuer (MSH-071).
+MAX_ADVISORIES = 1024
+
+# Refusal lists and reports (MSH-066 to MSH-070).
+MAX_LIST_BYTES = 16_777_216
+MAX_LIST_LIFE = 400 * DAY
+MAX_REPORT_BYTES = 16_384
+OMISSIONS_PER_KEY = 1024
+LISTS_NAMED = 8
+REVIEW_ABOVE = 16
+REVIEW_FRACTION = 20
+REPORT_ROOM = 256
+REPORT_LIFE = 30 * DAY
+REPORT_REFUSAL = 7 * DAY
+OBJECTION_WINDOW = 300

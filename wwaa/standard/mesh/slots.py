@@ -84,6 +84,7 @@ class Place:
     drawn: int = 0
     groups: tuple[str, ...] = ()
     known: bool = True
+    by_the_issuer: bool = False
 
 
 def places_kept(offered: Sequence[Place], *, topic: bool, own_key: bool,
@@ -96,11 +97,16 @@ def places_kept(offered: Sequence[Place], *, topic: bool, own_key: bool,
     held: dict[Hashable, Place] = {}
 
     def leaving() -> Hashable:
-        brought = Counter(group for place in held.values() for group in place.groups)
-        counts_for = {slot: min(place.groups or ("",), key=lambda group: (brought[group], group))
-                      for slot, place in held.items()}
+        # A notice of the subject's issuer takes no part, even in the group counts.
+        candidates = [p for p in held.values() if not p.by_the_issuer]
+        if not candidates:
+            return next(reversed(held))
+        brought = Counter(group for place in candidates for group in place.groups)
+        counts_for = {p.slot: min(p.groups or ("",), key=lambda group: (brought[group], group))
+                      for p in candidates}
         count = Counter(counts_for.values())
-        most = [slot for slot in held if count[counts_for[slot]] == max(count.values())]
+        highest = max(count.values())
+        most = [slot for slot, group in counts_for.items() if count[group] == highest]
         return max(most[len(most) // 2:], key=lambda slot: held[slot].drawn)
 
     for place in offered:

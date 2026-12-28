@@ -6,6 +6,7 @@ import json
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import cache
+from itertools import count as serial
 from pathlib import Path
 
 import pytest
@@ -14,14 +15,13 @@ from wwaa.standard.encoding import b64, canonical, digest, parse_time, raw_diges
 from wwaa.standard.errors import Refused
 from wwaa.standard.identity import Evidence, gather
 from wwaa.standard.mesh import (addresses, books, carrying, contacts, finding, forms, holding, joining, lookup,
-                                mailbox, names, publishing, rules, signing, slots, tree, upkeep)
+                                mailbox, names, publishing, reports, rules, signing, slots, tree, upkeep)
 from wwaa.standard.mesh.bundled import require
 from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1035                                # in 32 groups. Change it with the edition of the vectors
-NOT_YET = frozenset()
+CASES = 1281                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -150,6 +150,10 @@ def run_bodies(case):
     for place, size in enumerate(case.get("fill", ())):
         body["objects"] = [*body["objects"], b64(bytes([place]) * size)]
     forms.check_question(case["operation"], body)
+    if case["operation"] == "report":
+        if "reply" in case:
+            forms.check_report_reply(body, case["reply"])
+        return {"accepted": True}
     if "reply" not in case:
         return {"names": forms.object_names(body)}
     if case["operation"] == "put":
@@ -184,27 +188,87 @@ def signed_by(step, evidence=None):
 
 def run_slots(case):
     holder, evidence = new_holder(), set(case["signers"]) if "signers" in case else None
+    choices, report_ids = holder.choices, serial()
+    inbox = reports.Inbox(choices, room=case.get("room", rules.REPORT_ROOM), acts_on=case.get("acts_on", ()))
 
     def step(item):
-        if item["do"] == "evidence-arrives":
+        action = item["do"]
+        if action == "evidence-arrives":
             evidence.update(item["signers"])
             return {"accepted": True}
-        if item["do"] == "dropped":
+        if action == "dropped":
             holder.remove(digest(item["record"]))
             return {"accepted": True}
+        if action == "agrees-to-keep":
+            choices.agree(item["file"], item["pieces"])
+            return {"accepted": True}
         now = parse_time(item["at"])
-        if item["do"] == "offered":
+        if action == "offered":
             result = holder.offer(item["record"], now, signed_by(item, evidence), book=item.get("book")).members()
             return {name: result[name] for name in ("status", "code", "known")}
-        assert item["do"] == "asked"
-        page = holder.find(item["question"], now)
-        return {"items": [entry["name"] for entry in page.items], "with": len(page.records), "more": page.more,
-                "covers": True}
+        if action == "asked":
+            question = item["question"]
+            page = holder.find(question, now)
+            if question["issuer"]:
+                inbox.signed(question["issuer"], question["nonce"], now)
+            answer = {"items": [entry["name"] for entry in page.items], "with": len(page.records), "more": page.more,
+                      "covers": question["region"] is not None}
+            if page.left_out:
+                answer["left-out/1"] = page.left_out
+            return answer
+        if action == "offered-object":
+            held = choices.accept_object(item["name"], now)
+            return {"status": "kept" if held else "refused", "code": None if held else "NOT_WANTED", "known": None}
+        if action == "get-object":
+            error = holder.get_error(item["name"], now)
+            if error:
+                return {"error": error}
+        elif action == "offered-many":
+            for i in range(item["count"]):
+                record = dict(item["record"], listing_id=f"offer-{i}")
+                assert holder.offer(record, now, signed_by(item, evidence)).status == "kept"
+        elif action in ("refuse", "keep-by-choice"):
+            choices.decide(item["about"], action == "refuse", now, reason=item.get("reason"),
+                           until=parse_time(item["until"]) if item.get("until") else None)
+        elif action == "refusal-ends":
+            choices.end(item["about"], now)
+        elif action == "new-revision":
+            count, ask = choices.revise(item["listing"], item["entries"], now, agreed=item.get("agreed", False),
+                                        classes=item.get("classes"))
+            return {"would_refuse": count, "asks_the_operator": ask}
+        elif action == "leave-list":
+            choices.leave(item["issuer"], item["listing_id"], now)
+        elif action == "operator-decides":
+            inbox.decide(item["about"], item["refuse"], now, reason=item.get("reason"), text=item.get("text"))
+        elif action == "reported":
+            reply = inbox.receive(item["report"], item["group"], now)
+            forms.check_report_reply(item["report"], reply)
+            return {k: reply[k] for k in ("state", "at", "text")}
+        elif action == "reported-many":
+            counts = Counter()
+            for _ in range(item["count"]):
+                report = dict(item["report"], report_id=f"many-{next(report_ids):020d}")
+                answer = outcome(inbox.receive, report, item["group"], now)
+                counts[answer.get("state") or answer["error"]] += 1
+            return dict(counts)
+        else:
+            raise AssertionError(action)
+        return {"accepted": True}
     return step
 
 
+run_refusals = run_followed_lists = run_slots
+
+
+def run_reports(case):
+    if "steps" in case:
+        return run_slots(case)
+    return {"sends_to": reports.destinations(case["class"], case["returned"], case["answers"])}
+
+
 def run_places(case):
-    offered = [slots.Place(item["slot"], item["issuer"], item["drawn"], (item["group"],), item.get("known", True))
+    offered = [slots.Place(item["slot"], item["issuer"], item["drawn"], (item["group"],), item.get("known", True),
+                           item.get("by_the_issuer", False))
                for item in case["offered"]]
     kept = slots.places_kept(offered, topic=case.get("topic", False), own_key=case["own_key"], places=case["places"])
     return {"kept": [place.slot for place in kept]}
@@ -448,14 +512,15 @@ def run_lookups(case):
             reached = node.get("reached", asked.group)
             search.answered(asked.node, map(named, node.get("near", ())), revision=node.get("revision"),
                             covers=node.get("covers", stated is not None and stated.contains(key)),
-                            listings=node.get("listings", 0), region=stated, group=reached)
+                            listings=node.get("listings", 0), region=stated, group=reached,
+                            leaves_out=node.get("leaves_out", False))
         else:
             search.silent(asked.node)
     own = case.get("own_revision")
     revision = max((value for value in (search.found, own) if value is not None), default=None)
     return {"asked": search.asked, "end": search.end, "covering": search.report.covering,
             "groups": search.report.groups, "others": len(search.answers) - search.report.covering,
-            "revision": revision}
+            "revision": revision, **({"leave_out": search.report.leave_out} if search.report.leave_out else {})}
 
 
 # What a node does by itself
@@ -493,7 +558,32 @@ def run_restarts(case):
     return step
 
 
+def first_publication(case):
+    key = Region.parse(case["key"])
+
+    def named(item):
+        return lookup.Named(item["id"], region_or_none(item["region"]), item["id"])
+
+    before = [item for item in case["met"]
+              if publishing.first_offer(case["first_turn"], named(item).region, key)]
+    found = case["found_by_lookup"]
+    known = [named(item) for item in before if item["status"] in ("kept", "known")]
+    known.extend(named(item) for item in found if item["returned"])
+    # Choosing a region gives a different revision. No previous copy counts.
+    publication = publishing.Publication(map(named, found), key, 0, () if case.get("chooses") else known)
+    after = []
+    while (chosen := publication.take()) is not None:
+        after.append(chosen.node)
+        if next(item for item in found if item["id"] == chosen.node)["status"] in ("kept", "known"):
+            publication.kept(chosen)
+    return {"before_the_lookup": [item["id"] for item in before], "after_the_lookup": after}
+
+
 def run_timers(case):
+    if "first_turn" in case:
+        return first_publication(case)
+    if "others_wait" in case:
+        return {"asks_for_notices": upkeep.asks_for_notices(case["since"], case["others_wait"])}
     if "first_contact" in case:
         new = upkeep.is_new(case["actions"], case["before_the_start"], case["live"], case["copies"])
         return {"at_once": upkeep.at_once(new, case["actions"], case["copies"])}
@@ -521,7 +611,7 @@ def run_timers(case):
         return {"wait": list(upkeep.wait_after(case["moved"], case["live"], new=case["new"],
                                                leaves=case.get("leaves", False), first=case.get("first", False)))}
     if "life" in case:
-        return {"signs_next": publishing.signs_next(case["life"], case["withdrawn"])}
+        return {"signs_next": publishing.signs_next(case["life"], case["withdrawn"], case.get("delegation"))}
     if "passed" in case:
         return {"after": publishing.publish_after(case["passed"], case["withdrawn"])}
     if "readings" in case:
@@ -537,7 +627,8 @@ def run_timers(case):
         return {"keys": out}
     last, out, few = case["last"], [], case.get("done", 0)
     for turn in range(case["turns"]):
-        task = upkeep.next_task(last, case["work"], case["live"], few, case["new"],
+        new = case["new"] and turn < case.get("new_for", case["turns"])
+        task = upkeep.next_task(last, case["work"], case["live"], few, new,
                                 case.get("first", False) and turn == 0)
         few += case["live"] < rules.FEW_CONTACTS
         last = task if type(task) is int else last
@@ -654,9 +745,10 @@ def run_books(case):
     listed = [of("books", name) for name in case["listed"]]
     listed += [{"type": "wwap.book", "version": 1, "term": f"another {number}"}
                for number in range(case.get("other_terms", 0))]
-    book = digest(of("books", "book"))
+    book = digest(of("books", case.get("of", "book")))
     record = of("books", case["record"])
-    books.check_book_record(record, book, listed, case.get("consents", ()), case.get("given", ()))
+    books.check_book_record(record, book, listed, case.get("consents", ()), case.get("given", ()),
+                            statements=case.get("statements", ()))
     return {"accepted": True}
 
 
@@ -674,6 +766,9 @@ def run_heads(case):
             return {"accepted": True}
         if kind == "offer-record":
             heads.other()
+            return {"accepted": True}
+        if kind == "rescue-begins":
+            heads.rescue(of("heads", item["record"]), item["start"])
             return {"accepted": True}
         if kind == "term-begins":
             heads.begins(item["term"])
@@ -737,9 +832,55 @@ def run_bundles(case):
     return {"names": [name for body in carrying.read_payload(bundle.payload) for name in forms.object_names(body)]}
 
 
+def run_refusal_lists(case):
+    return {"entries": len(forms.read_list(case["listing"], case["file"].encode()))}
+
+
+def run_advisories(case):
+    from wwaa.standard.mesh import advisories
+    from wwaa.standard.encoding import format_time
+
+    if "notice" in case:
+        return {"fits": advisories.fits(case["notice"])}
+    policy = advisories.Advisories(case.get("suites", ("ml-dsa-65", "slh-dsa-shake-128s")))
+    shown = []
+
+    def step(item):
+        action, at = item["do"], parse_time(item["at"])
+        if action == "follow" or action == "leave":
+            policy.follow(item["issuer"], item.get("feed"), at)
+        elif action == "keep":
+            policy.keep(item["target"], item["name"], at)
+        elif action == "choose":
+            policy.choose(item["number"], at)
+        elif action == "delegation-ends":
+            policy.end(item["issuer"], item["delegation"], parse_time(item["effective_at"]), at)
+        elif action == "advisory-arrives":
+            visible = policy.receive(item["notice"], at, feed=item.get("feed"), by=item.get("by"))
+            if visible is not None:
+                shown.append(visible)
+        elif action == "many-arrive":
+            for i in range(item["count"]):
+                now = at + timedelta(seconds=i)
+                value = dict(item["notice"]["extensions"]["advisory/1"], name=f"w{i:04d}")
+                record = dict(item["notice"], issued_at=format_time(now), subject=raw_digest(canonical(value)),
+                              extensions={"advisory/1": value})
+                policy.receive(record, now, feed=item["feed"])
+        elif action == "kept-of":
+            state = policy.state(at)
+            names = {row["name"] for row in state["kept"] if row["issuer"] == item["issuer"]}
+            return {"kept": len(names), "of_these": sorted(names.intersection(item["names"])),
+                    "effects": state["effects"], "told": state["told"]}
+        else:
+            assert action == "state"
+            return {**policy.state(at), "shown": list(shown)}
+        return {"accepted": True}
+
+    return step
+
+
 RUN = {name.removeprefix("run_").replace("_", "-"): function for name, function in list(globals().items())
        if name.startswith("run_")}
-DONE: set[tuple[str, str]] = set()
 ANY_ORDER = {"listed"}
 
 
@@ -748,38 +889,23 @@ def wanted(expect):
 
 
 def test_every_group_has_a_function_and_every_case_its_own_name():
-    assert set(RUN) == set(GROUPS) and len(GROUPS) == 32
+    assert set(RUN) == set(GROUPS) and len(GROUPS) == 37
     assert all(group["group"] == name for name, group in GROUPS.items())
     every = [(name, case["id"]) for name, group in GROUPS.items() for case in group["cases"]]
     assert len(every) == len(set(every)) == CASES
 
 
-@pytest.mark.parametrize("group", GROUPS)
-def test_group(group):
-    """All cases of one group. A message names each one that fails."""
-    wrong = []
-    for case in GROUPS[group]["cases"]:
-        if case["id"] in NOT_YET:
-            continue
-        if "steps" not in case:
-            pairs = [(outcome(RUN[group], case), case["expect"])]
-        else:
-            assert case["steps"]
-            step = RUN[group](case)
-            pairs = [(outcome(step, item), item["expect"]) for item in case["steps"]]
-        wrong += [(case["id"], place, got, expect) for place, (got, expect) in enumerate(pairs)
-                  if got != wanted(expect)]
-        DONE.add((group, case["id"]))
-    assert not wrong, "\n".join(map(str, wrong[:10]))
-
-
-def test_no_case_was_left_out(request):
-    ran = {item.callspec.params["group"] for item in request.session.items
-           if item.function is test_group and item.path == request.path}
-    if ran != set(GROUPS):
-        pytest.skip("Only some groups were selected")
-    if len({group for group, _ in DONE}) == len(GROUPS):
-        assert len(DONE) == CASES - len(NOT_YET)
+@pytest.mark.parametrize(("group", "case"),
+                         [pytest.param(name, case, id=f"{name}-{case['id']}")
+                          for name, data in GROUPS.items() for case in data["cases"]])
+def test_case(group, case):
+    if "steps" not in case:
+        assert outcome(RUN[group], case) == wanted(case["expect"])
+        return
+    assert case["steps"]
+    run = RUN[group](case)
+    for i, step in enumerate(case["steps"]):
+        assert outcome(run, step) == wanted(step["expect"]), i
 
 
 def test_the_size_of_a_record_counts_its_signatures():

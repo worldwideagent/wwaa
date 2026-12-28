@@ -28,5 +28,6 @@ include = ["wwaa_core", "wwaa_client", "audit_targets", "register_0_client"]
 "share/wwaa-sdk/spec/v5.6" = ["spec/v5.6/*.md", "spec/v5.6/*.txt"]
 
 [tool.pytest.ini_options]
+markers = ["slow: extended network simulations and capacity tests"]
 testpaths = ["tests"]
 pythonpath = ["."]
