@@ -21,7 +21,7 @@ from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1295                                # in 37 groups. Change it with the edition of the vectors
+CASES = 1299                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -233,7 +233,8 @@ def run_slots(case):
         elif action == "refusal-ends":
             choices.end(item["about"], now)
         elif action == "new-revision":
-            count, ask = choices.revise(item["listing"], item["entries"], now, agreed=item.get("agreed", False),
+            raw = b"".join(sorted(canonical(entry) + b"\n" for entry in item["entries"]))
+            count, ask = choices.follow(item["listing"], raw, now, agreed=item.get("agreed", False),
                                         classes=item.get("classes"))
             return {"would_refuse": count, "asks_the_operator": ask}
         elif action == "leave-list":

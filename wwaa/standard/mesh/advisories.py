@@ -139,7 +139,9 @@ class Advisories:
         for slot, choice in list(self._latest.items()):
             issuer = slot[0]
             if self._revoked(issuer, choice.delegation, at):
-                del self._latest[slot]
+                # Keep the latest instant. Replaying a replaced advisory
+                # cannot give it effect again when this authority ends.
+                self._latest[slot] = _Choice(choice.key, choice.issued, at, "", None)
             elif choice.record and choice.begins <= at and choice.key[:2] not in self.protected:
                 voters[choice.key].append(issuer)
         threshold = self.number or (1 if len(self.feeds) == 1 else 2)
@@ -160,7 +162,7 @@ class Advisories:
         self._since = {k: t for k, t in enough.items() if k not in blocked}
 
     def _bound(self, issuer: str, at: datetime) -> None:
-        keys = [k for k in self._latest if k[0] == issuer]
+        keys = [k for k, item in self._latest.items() if k[0] == issuer and item.record]
         if len(keys) <= rules.MAX_ADVISORIES:
             return
         def priority(k: Key):

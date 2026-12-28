@@ -80,3 +80,19 @@ def test_an_objection_has_its_own_short_window_after_restart(offset, expected):
     assert restored.receive(report, "one", at)["state"] == expected
     assert bool(restored.pending()) == (expected == "received")
     assert again.choices.left_out(WHOLE_SPACE, (), at) is None
+
+
+def test_a_list_withdrawal_ends_the_entries_without_a_file():
+    place = holder()
+    offered = listing()
+    assert place.offer(offered, NOW, good).status == "kept"
+    chosen, raw = publication(0, entry(offered, "spam"))
+    assert place.choices.follow(chosen, raw, NOW, agreed=True) == (1, False)
+    now = later(days=1)
+    assert place.get_error(digest(offered), now) == "NOT_WANTED"
+    gone = listing("curator", at=now, kind="module", withdrawn=True)
+    assert place.choices.follow(gone, b"", now) == (0, False)
+    place = reload_holder(place, now)
+    refused("NOT_CURRENT", place.choices.follow, chosen, raw, now)
+    assert place.get(digest(offered), now) is None
+    assert place.offer(offered, now, good).status == "kept"
