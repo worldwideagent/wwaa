@@ -8,8 +8,10 @@ import pytest
 from core_support import delegation, key, key_objects, person, revocation, use_marks
 from core_support import attach as mark
 from trade_support import GROUPS, cases, example, new_hold, outcome, stored, view, who
-from wwaa.standard import identity, records, trade
+from wwaa.standard import encoding, identity, order_terms, records, trade
 from wwaa.standard.encoding import digest, format_time, parse_time
+from wwaa.standard.hold_history import HoldHistory
+from wwaa.standard.accounts import Accounts, Purchase
 
 # Members that name a person. The vectors use words where records have digests.
 PEOPLE = {"arbiter", "audience", "caller", "creditor", "debtor", "decider", "evaluator", "event_by", "from", "holder",
@@ -43,7 +45,10 @@ def key_of(members):
 
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
-    assert len(GROUPS) == 29 and all(f'cases("{group}")' in source for group in GROUPS)
+    assert len(GROUPS) == 33 and all(f'cases("{group}")' in source for group in GROUPS)
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 893
+    for group in GROUPS.values():
+        assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-TRADE" and document["cases"] for document in GROUPS.values())
 
 
@@ -59,8 +64,11 @@ def test_shares(case):
 def test_source_shares(case):
     total, shares = 0, []
     for sale in case["sales"]:
-        total += int(sale)
-        shares.append(trade.share_due(total, sum(shares), case["share_ppm"]))
+        # All the quotes in a group saw the same running total.
+        amounts = [int(n) for n in sale] if isinstance(sale, list) else [int(sale)]
+        paid = sum(shares)
+        shares.extend(trade.share_due(total + n, paid, case["share_ppm"]) for n in amounts)
+        total += sum(amounts)
     assert [str(share) for share in shares] == case["expect"]
 
 
@@ -79,7 +87,11 @@ def test_source_charges(case):
 def test_reviews(case):
     works = {name: trade.Work(work["issuer"], tuple(work["sources"])) for name, work in case["modules"].items()}
     notices = {notice["digest"]: notice for notice in case["notices"]}
-    assert sorted(trade.needs_review(works, notices)) == sorted(case["expect"])
+    if "use" in case:
+        needs = trade.review_on_use(case["use"], works, notices, case["marked"])
+        assert {"needs_review": needs} == case["expect"]
+    else:
+        assert sorted(trade.needs_review(works, notices)) == sorted(case["expect"])
 
 
 @pytest.mark.parametrize("case", cases("notice-replies"))
@@ -92,7 +104,8 @@ def test_notice_replies(case):
 # Orders and holds
 
 def consents_of(case):
-    return {who(name): trade.Consent(tuple(consent["slice_ids"]), tuple(consent["events"]))
+    return {who(name): trade.Consent(tuple(consent["slice_ids"]), tuple(consent["events"]),
+                                     named(consent.get("statement")))
             for name, consent in case["consents"].items()}
 
 
@@ -102,15 +115,41 @@ def test_orders(case):
         order = named(case["order"])
         trade.check_order(order)
         terms = [example("wwap.work-terms", **named(entry)) for entry in case.get("terms", ())]
-        trade.check_consents(order, consents_of(case), parse_time(case["at"]), terms=terms)
+        models = {key: named(model) for key, model in case.get("models", {}).items()}
+        notices = {n["digest"]: {**n, "issuer": who(n["issuer"])} for n in case.get("notices", [])}
+        trade.check_consents(order, consents_of(case), parse_time(case["at"]), terms=terms,
+                             models=models, notices=notices)
         trade.check_quote_payees(order, named(case["payees"]))
         return {"accepted": True, "latest": format_time(trade.latest_hold(order))}
     assert outcome(run) == case["expect"]
 
 
+@pytest.mark.parametrize("case", cases("arbiters"))
+def test_arbiters(case):
+    assert outcome(lambda: order_terms.arbiter_facts(case["order"], case["accepted"])) == case["expect"]
+
+
+@pytest.mark.parametrize("case", cases("later-deadlines"))
+def test_later_deadlines(case):
+    end = trade.latest_after(case["order"], case["slice_id"], case["deadline"])
+    assert {"latest": format_time(end)} == case["expect"]
+
+
 @pytest.mark.parametrize("case", cases("assisted-orders"))
 def test_assisted_orders(case):
     assert accepted(lambda: trade.check_assisted_order(case["order"])) == case["expect"]
+
+
+@pytest.mark.parametrize("case", cases("hold-histories"))
+def test_hold_histories(case):
+    def read():
+        history = HoldHistory(issuer=case["issuer"], subject=case["subject"], payees=case["payees"])
+        for item in case["holds"]:
+            history.add_verified(item["digest"], item)
+        claim = history.claim(case["who"])
+        return {"consistent": claim.consistent, "owed": str(claim.owed), "held": str(claim.held),
+                "released": str(claim.released), "returned": str(claim.returned)}
+    assert outcome(read) == case["expect"]
 
 
 def run_step(hold, step):
@@ -121,8 +160,15 @@ def run_step(hold, step):
         members["delegations"] = {name: key_of(value) for name, value in members["delegations"].items()}
     if step["do"] == "ask":
         members = {"person": members["issuer"]}
-    if step["do"] == "answer":
+    if step["do"] in ("dispute", "answer") and "digest" in members:
         members["record"] = members.pop("digest")
+    if "noted" in members:
+        members["noted"] = parse_time(members["noted"])
+    if step["do"] == "settle":
+        delegation = members.pop("delegation", None)
+        offer = dict(type="wwap.settlement", version=1, order_digest=hold.subject,
+                     settlement_id="offer", **members)
+        return hold.settlement(parse_time(step["at"]), offer, delegation)
     if step["do"] == "pause":
         return hold.pause(parse_time(step["begins"]), parse_time(step["at"]))
     return getattr(hold, step["do"])(parse_time(step["at"]), **members)
@@ -205,124 +251,168 @@ def test_order_receipts(case):
 
 # The accounts of a record keeper
 
+@pytest.mark.parametrize("case", cases("key-totals"))
+def test_key_totals(case):
+    def run():
+        def commitment(item):
+            return trade.Spending(**named(item))
+        amount = trade.key_total(key_of(case["delegation"]), commitment(case["new"]), map(commitment, case["done"]))
+        return {"total": str(amount)}
+    assert outcome(run) == case["expect"]
+
+
 class Books:
-    """A record keeper in memory. Each method does in one step what a real one does in one transaction."""
+    """Translate short vector names to the verified records that the keeper uses."""
 
     def __init__(self, case):
-        self.keeper, self.asset = who(case["record_keeper"]), case["asset"]
-        self.free = {name: int(amount) for name, amount in case["free"].items()}
-        self.receipts = {name: records.build(
-            "wwap.receipt", receipt_id=name, revision=item["revision"], previous=None, issuer=self.keeper,
-            caller=who(item["caller"]), provider=who(item["provider"]), operation_key="operation-1",
-            acceptance_digest=who("acceptance"), answer_digest=None, rail="clearing",
-            charged=self.money(item["charged"]), returned=self.money(item["returned"]),
-            still_chargeable=self.money("0"), status="booked", recorded_at="2027-01-01T00:00:00Z",
-            payees=[{"identity": who(item["provider"]), "role": "provider", "amount": item["charged"]}])
-            for name, item in case["receipts"].items()}
-        self.debts = case["obligations"]
-        self.debts_open = {name: int(item["open"]) for name, item in self.debts.items()}
-        self.decisions, self.booked = named(case["decisions"]), {}
-        self.names = {who(name): name for name in ("ana", "ben", "buyer", "designer", "shop", "newcomer")}
-        self.payments, self.used = {}, {}
-        self.allowances, self.presented, self.purchases = {}, {}, {}
+        self.book = Accounts(case["record_keeper"], **case["asset"], free={k: int(v) for k, v in case["free"].items()})
+        self.asset = case["asset"]
+        self.receipts = json.loads(json.dumps(case["receipts"]))
+        self.debts, self.decisions = case["obligations"], case["decisions"]
+        self.booked, self.revoked, self.labels = [], set(), {}
 
-    def money(self, amount):
-        return {**self.asset, "amount": amount}
+    def key(self, members):
+        if members is None:
+            return None
+        if members["delegation_id"] in self.revoked:
+            return identity.Delegation(who("signer"), members["delegation_id"], ())
+        return key_of(members)
 
-    def payable(self, name, payment):
+    def revoke(self, at, delegation_id):
+        self.revoked.add(delegation_id)
+        return "revoked"
+
+    def payable(self, name, at=None):
+        prior = sum(amount for target, amount, when in self.booked if target == name and (at is None or when <= at))
         if name in self.receipts:
-            return trade.payable_receipt(self.receipts[name])
+            item = self.receipts[name]
+            return trade.Payable(item["provider"], item["caller"], **self.asset,
+                                 open=int(item["charged"]) - int(item["returned"]))
         if name in self.debts:
-            debt = named({"debtor": self.debts[name]["debtor"], "creditor": self.debts[name]["creditor"]})
-            return trade.payable_debt({**debt, "amount": self.money("150")}, self.debts_open[name])
+            item = self.debts[name]
+            left = int(item["open"]) - prior - self.book.paid_on_debt(name, at)
+            return trade.Payable(item["debtor"], item["creditor"], **self.asset, open=max(0, left))
         if name in self.decisions:
-            order = {"caller": who("buyer"), "price": self.money("138000")}
-            return trade.payable_award(self.decisions[name], order, payment["issuer"], self.booked.get(name, 0))
-        return None
+            item = self.decisions[name]["owed"][0]
+            return trade.Payable(item["from"], item["to"], **self.asset, open=int(item["amount"]) - prior)
+        if name and name.startswith("receipt of "):
+            row = self.book.purchases[name.removeprefix("receipt of ")]
+            if row["status"] == "charged":
+                return trade.Payable(row["provider"], row["caller"], **self.asset,
+                                     open=row["amount"] - row["returned"])
 
-    def spend(self, owner, amount, keys):
-        self.free[owner] -= amount
-        if keys is not None:
-            self.used[keys.key_id] = self.used.get(keys.key_id, 0) + amount
+    def remember(self, record, kind):
+        body = {**record, "type": "wwap." + kind, "version": 1}
+        label = body.pop("digest")
+        self.labels[label] = digest(body)
+        return body
 
     def pay(self, at, payment, delegation=None):
-        words = {"issuer": payment["issuer"], "payee": payment["payee"]}
-        payment, keys = {**named(payment), "type": "wwap.payment", "version": 1}, key_of(delegation)
-        payment["issued_at"] = "2027-01-01T00:00:00Z"
-        place = words["issuer"], payment["payment_id"]
-        result = trade.decide_payment(
-            payment, record_keeper=self.keeper, at=at, free=self.free.get(words["issuer"], 0),
-            pays=self.payable(payment["for"], payment), earlier=self.payments.get(place), delegation=keys,
-            used=0 if keys is None else self.used.get(keys.key_id, 0))
-        if place in self.payments:
-            return result
-        self.payments[place] = digest(payment), result
-        if result == "booked":
-            amount, name = int(payment["amount"]["amount"]), payment["for"]
-            self.spend(words["issuer"], amount, keys)
-            self.free[words["payee"]] = self.free.get(words["payee"], 0) + amount
-            if name in self.receipts:
-                self.receipts[name] = trade.refunded(self.receipts[name], amount, at)
-            elif name in self.debts:
-                self.debts_open[name] -= amount
-            elif name is not None:
-                self.booked[name] = self.booked.get(name, 0) + amount
+        record = self.remember({"issued_at": "2027-01-01T00:00:00Z", **payment}, "payment")
+        target = payment["for"]
+        refund = target.removeprefix("receipt of ") if target and target.startswith("receipt of ") else None
+        first = digest(record) not in self.book.payments
+        result = self.book.pay(at, record, pays=self.payable(target), delegation=self.key(delegation), refund_of=refund)
+        if first and result == "booked" and target is not None:
+            amount = int(payment["amount"]["amount"])
+            if target in self.receipts:
+                item = self.receipts[target]
+                item.update(returned=str(int(item["returned"]) + amount), revision=str(int(item["revision"]) + 1))
+            else:
+                self.booked.append((target, amount, at))
         return result
 
+    def sent(self, at, paper):
+        return self.book.sent(at, {**paper, "for": self.labels.get(paper["for"], paper["for"])})
+
+    def not_sent(self, at, payment):
+        return self.book.not_sent(at, self.labels.get(payment, payment))
+
+    def tick(self, at):
+        return "refused" if self.book.expire(at) else None
+
+    def taken_back(self, at, account, amount):
+        self.book.taken_back(account, amount)
+
     def allow(self, at, allowance, signed_by):
-        name, owner = allowance["digest"], allowance["owner"]
-        if name in self.allowances:
-            return "signed"
-        record = {**named(allowance), "not_before": "2027-01-01T00:00:00Z", "issued_at": "2027-01-01T00:00:00Z",
-                  "expires_at": "2027-01-19T00:00:00Z"}
-        given = {who(person): key_of(members) for person, members in signed_by.items()}
-        keys = given.get(who(owner))
-        trade.accept_allowance(record, given, record_keeper=self.keeper, at=at, free=self.free[owner],
-                               used=0 if keys is None else self.used.get(keys.key_id, 0))
-        self.spend(owner, int(allowance["ceiling"]["amount"]), keys)
-        self.allowances[name] = record
+        record = self.remember({"issued_at": "2027-01-01T00:00:00Z", "overflow": "share", **allowance}, "allowance")
+        return self.book.allow(at, record, {name: self.key(key) for name, key in signed_by.items()})
+
+    def pause(self, at, begins):
+        self.book.pause(parse_time(begins), at)
         return "signed"
 
-    def present(self, at, payment):
-        allowance, record = self.allowances[payment["allowance_digest"]], named(payment)
-        for name, (caller, provider, _) in self.purchases.items():
-            trade.check_not_charged(allowance, record, {name}, caller=caller, provider=provider)
-        self.presented[payment["digest"]] = allowance, record
-        return "presented"
+    def list_open(self, at, owner):
+        self.book.settle(at)
+        self.book.expire(at)
+        other = self.book.open_amounts(owner)
+        return {"other": {key: str(other[name]) for key, name in self.labels.items() if name in other},
+                "balances": str(self.book.free[owner])}
 
-    def reserve(self, at, acceptance):
-        name, price = acceptance["digest"], int(acceptance["price"]["amount"])
-        caller, provider = who(acceptance["caller"]), who(acceptance["provider"])
-        trade.check_not_paid_offline(self.presented.values(), {name}, caller=caller, provider=provider)
-        self.free[acceptance["caller"]] -= price
-        self.purchases[name] = caller, provider, price
-        return "set-aside"
+    @staticmethod
+    def purchase(terms):
+        return Purchase(terms["digest"], **{k: v for k, v in terms.items() if k not in ("type", "digest")})
+
+    def reserve(self, at, acceptance, delegation=None):
+        return self.book.reserve(at, self.purchase(acceptance), self.key(delegation))
+
+    def charge(self, at, acceptance, answer=None):
+        return self.book.charge(acceptance["digest"], (answer or {}).get("charge/1"))
+
+    def close(self, at, acceptance):
+        return self.book.close(acceptance["digest"])
+
+    def present(self, at, payment, named=None, delegation=None, answer=None):
+        allowance = self.labels.get(payment["allowance_digest"], payment["allowance_digest"])
+        record = self.remember({"sequence": "1", **payment, "allowance_digest": allowance}, "offline-payment")
+        purchase, debt = None, None
+        if named and named["type"] == "wwap.acceptance":
+            purchase = self.purchase(named)
+        if named and named["type"] == "wwap.obligation" and named["digest"] == payment["pays"]:
+            debt = self.payable(payment["pays"], parse_time(payment["issued_at"]))
+        return self.book.present(at, record, purchase=purchase, debt=debt, delegation=self.key(delegation),
+                                 amounts=(answer or {}).get("charge/1"))
 
     def show(self, result):
-        def entry(pays):
-            return [[self.names[pays.debtor], self.names[pays.creditor], str(pays.open)]]
-        opened = {name: entry(trade.payable_receipt(receipt)) for name, receipt in self.receipts.items()}
-        opened |= {name: entry(self.payable(name, None)) for name in self.debts}
-        opened |= {name: entry(self.payable(name, {"issuer": item["owed"][0]["from"]}))
-                   for name, item in self.decisions.items()}
-        return {"result": result, "free": {name: str(amount) for name, amount in self.free.items()},
-                "receipts": {name: {"returned": receipt["returned"]["amount"], "revision": receipt["revision"]}
-                             for name, receipt in self.receipts.items()},
-                "open": opened,
-                "allowances": {name: item["ceiling"]["amount"] for name, item in self.allowances.items()},
-                "purchases": {name: str(price) for name, (_, _, price) in self.purchases.items()},
-                "presented": sorted(self.presented)}
+        def entries(rows, status):
+            return {name: str(row["amount"]) for name, row in rows.items() if row["status"] == status}
+
+        names = {name: word for word, name in self.labels.items()}
+        receipts = {n: {"returned": r["returned"], "revision": r["revision"]} for n, r in self.receipts.items()}
+        receipts.update({"receipt of " + n: {"returned": str(row["returned"]), "revision": str(row["revision"])}
+                         for n, row in self.book.purchases.items() if row["revision"]})
+        opened = {name: [[p.debtor, p.creditor, str(p.open)]]
+                  for name in {*receipts, *self.debts, *self.decisions} if (p := self.payable(name)) is not None}
+        outgoing = {names[k]: str(v["amount"]) for k, v in self.book.payments.items() if v["result"] is None}
+        shown = {"result": result, "free": {k: str(v) for k, v in self.book.free.items()},
+                 "receipts": receipts, "open": opened,
+                 "allowances": {names[k]: str(v["left"]) for k, v in self.book.allowances.items() if not v["settled"]},
+                 "purchases": entries(self.book.purchases, "set-aside"),
+                 "charged": entries(self.book.purchases, "charged"),
+                 "presented": sorted(names[k] for k, v in self.book.presentations.items() if v["paid"] is None)}
+        if outgoing:
+            shown["outgoing"] = outgoing
+        if self.book.owes:
+            shown["owes"] = {k: str(v) for k, v in self.book.owes.items()}
+        return shown
 
 
+@pytest.mark.parametrize("kept", [False, True], ids=["in-memory", "stored-after-each-step"])
 @pytest.mark.parametrize("case", cases("accounts"))
-def test_accounts(case):
+def test_accounts(case, kept):
     books = Books(case)
     for step in case["steps"]:
         members = {name: value for name, value in step.items() if name not in ("do", "at", "expect")}
+        before = books.book.to_dict()
 
         def run():
             return books.show(getattr(books, step["do"])(parse_time(step["at"]), **members))
-        assert outcome(run) == step["expect"], step
+        actual = outcome(run)
+        assert actual == step["expect"], step
+        if "error" in actual:
+            assert books.book.to_dict() == before
+        if kept:
+            books.book = Accounts.from_dict(json.loads(json.dumps(books.book.to_dict())))
 
 
 # Debts and set-off
@@ -332,9 +422,16 @@ def test_debts(case):
     def run():
         obligation = {**case["obligation"], "amount": {"amount": case["obligation"]["amount"]}}
         changes = {change["digest"]: change for change in case["changes"]}
-        reductions = [trade.Reduction(entry.get("decision") or entry.get("payment") or entry["offline_payment"],
-                                      int(entry["amount"]), parse_time(entry["recorded_at"]))
-                      for entry in (*case["reductions"], *case["payments"])]
+        reductions = []
+        for entry in (*case["reductions"], *case["payments"]):
+            at = parse_time(entry["recorded_at"])
+            if "offline_payment" in entry:
+                item = trade.offline_reduction(obligation, entry["offline_payment"], entry["owner"], entry["payee"],
+                                               int(entry["amount"]), int(entry["paid"]) if entry.get("paid") else None, at)
+                if item:
+                    reductions.append(item)
+            else:
+                reductions.append(trade.Reduction(entry.get("decision") or entry["payment"], int(entry["amount"]), at))
         return str(trade.open_part(obligation, changes, reductions, case["obligation"]["can_expire"]))
     assert outcome(run) == case["expect"]
 
@@ -355,8 +452,10 @@ def test_passed_debts(case):
 
 
 @pytest.mark.parametrize("case", cases("clearing"))
-def test_clearing(case):
-    assert accepted(lambda: trade.check_clearing(case)) == case["expect"]
+def test_clearing(case, monkeypatch):
+    if "algorithms" in case:
+        monkeypatch.setattr(encoding, "_DIGEST_ALGORITHMS", frozenset(case["algorithms"]))
+    assert accepted(lambda: trade.check_clearing(case, case.get("obligations", ()))) == case["expect"]
 
 
 @pytest.mark.parametrize("case", cases("reservations"))
@@ -385,7 +484,8 @@ def test_allowances(case):
     pauses = [tuple(map(parse_time, pause)) for pause in case["pauses"]]
     present_by = trade.after_pauses(parse_time(case["present_by"]), pauses)
     payments = [trade.Presented(entry["digest"], int(entry["sequence"]), int(entry["amount"]),
-                                parse_time(entry["presented_at"])) for entry in case["payments"]]
+                                parse_time(entry["presented_at"]), int(entry["charged"]) if "charged" in entry else None)
+                for entry in case["payments"]]
     done = trade.settle_allowance(int(case["ceiling"]), case["overflow"], present_by, payments)
     assert {"present_by": format_time(present_by), "total": str(done.total), "returned": str(done.returned),
             "paid": {name: str(amount) for name, amount in done.paid.items()}} == case["expect"]
@@ -396,17 +496,16 @@ def test_offline_payments(case, marks):
     allowance = {**named(case["allowance"]), "holder": key_objects(case["allowance"]["holder"])[0], "overflow": "share",
                  "allowance_id": "allowance-1", "issued_at": "2027-01-01T00:00:00Z"}
     del allowance["digest"]
-    allowance = records.build("wwap.allowance", **allowance)
-    members = {name: value for name, value in named(case["payment"]).items() if name != "signed_by"}
-    if members["allowance_digest"] == case["allowance"]["digest"]:
-        members["allowance_digest"] = digest(allowance)
-
     def run():
+        signed = records.build("wwap.allowance", **allowance)
+        members = {name: value for name, value in named(case["payment"]).items() if name != "signed_by"}
+        if members["allowance_digest"] == case["allowance"]["digest"]:
+            members["allowance_digest"] = digest(signed)
         given = {who(name): key_of(given) for name, given in case["allowance_signed_by"].items()}
-        trade.check_allowance(allowance, given)
+        trade.check_allowance(signed, given)
         payment = mark({**members, "type": "wwap.offline-payment", "version": 1}, key(case["payment"]["signed_by"]))
         before = case["before"] and (case["before"]["digest"], int(case["before"]["sequence"]))
-        trade.check_offline_payment(allowance, payment, before=before, spent=int(case["spent"]))
+        trade.check_offline_payment(signed, payment, before=before, spent=int(case["spent"]))
     assert accepted(run) == case["expect"]
 
 
@@ -517,7 +616,10 @@ def test_trial_steps(case, kept):
 
         def run():
             if step["do"] == "reserve":
-                new = trade.Hold(order, hold_id="hold-1", subject=digest(order), acceptance_digest=who("yes"), at=at)
+                new = trade.Hold(order, hold_id="hold-1", subject=digest(order), acceptance_digest=who("yes"),
+                                 at=at, cover=cover)
+            elif step["do"] == "ask":
+                new = trade.lookup_hold(hold, who(step["issuer"]), at)
             elif hold is None:
                 assert step["do"] == "tick"
                 new = None
@@ -614,4 +716,4 @@ def test_follow_ups(case):
 
 @pytest.mark.parametrize("case", cases("forms"))
 def test_forms(case):
-    assert accepted(lambda: records.check(case["record"], case["expected_type"])) == case["expect"]
+    assert accepted(lambda: records.check(case["record"], case["expected_type"], trade.EXTENSIONS)) == case["expect"]

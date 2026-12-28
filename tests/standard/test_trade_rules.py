@@ -13,6 +13,7 @@ from wwaa.standard.encoding import canonical, digest, raw_digest
 from wwaa.standard.errors import Contradiction
 
 FAST = "slh-dsa-shake-128f"
+DAY = 86_400
 
 
 def states(hold):
@@ -242,8 +243,17 @@ def test_an_order_for_a_person_without_a_device_is_an_order_first():
     refused("BINDING_MISMATCH", trade.check_assisted_order, {**good, "price": money(6)})
 
 
+def statement(order):
+    people = {order["caller"], order["issuer"], order["record_keeper"], *trade.people_to_ask(order)}
+    people.discard(order["arbiter"])
+    return {"ties": [{"identity": name, "relations": ["none-known"], "orders": "0"} for name in sorted(people)],
+            "decided_by": "person", "contact": "mailto:disputes@example.org"}
+
+
 def consent_to(order, name, **members):
     part = trade.part_of(order, who(name))
+    if who(name) == order["arbiter"]:
+        members.setdefault("extensions", {"arbiter-statement/1": statement(order)})
     return example("wwap.order-consent", **{"order_digest": digest(order), "issuer": who(name),
                                             "slice_ids": list(part.slice_ids), "events": list(part.events), **members})
 
@@ -262,7 +272,8 @@ def test_consents_name_the_order_and_can_be_withdrawn_in_time():
 def test_everyone_with_a_payment_or_a_duty_agrees_to_the_whole_of_it():
     order = an_order(part("a", "maker", 60, "judge"), part("b", "seller", 40, "buyer"))
     assert trade.people_to_ask(order) == [who("maker"), who("judge"), who("arbiter")]
-    given = {who(name): trade.part_of(order, who(name)) for name in ("maker", "judge", "arbiter")}
+    given = {who(name): trade.part_of(order, who(name)) for name in ("maker", "judge")}
+    given[who("arbiter")] = trade.Consent(statement=statement(order))
     trade.check_consents(order, given, when(1))
     for name in given:
         less = {person: consent for person, consent in given.items() if person != name}
@@ -344,17 +355,17 @@ def test_somebody_with_a_duty_sees_it_before_a_consent():
                      part("c", "maker", 1, "buyer", 500), object_within_seconds=7)
     judge, arbiter = trade.duty_facts(order, who("judge")), trade.duty_facts(order, who("arbiter"))
     assert [entry.slice_id for entry in judge.states] == ["a", "b"] and not judge.decides_disputes
-    assert judge.latest == when(300 + 3 * 40), "every dispute can stop the deadline once more"
+    assert judge.latest == when(300 + 3 * DAY), "every dispute can stop the deadline once more"
     assert trade.duty_facts(table(arbiter=None), who("maker")).latest == when(200), "nothing stops this deadline"
     with pytest.raises(ValueError, match="no duty"):
         trade.duty_facts(table(), who("stranger"))
-    assert (arbiter.states, arbiter.decides_disputes, arbiter.decide_within_seconds) == ((), True, 40)
+    assert (arbiter.states, arbiter.decides_disputes, arbiter.decide_within_seconds) == ((), True, DAY)
     assert arbiter.latest == trade.latest_hold(order) and arbiter.if_undecided == "caller"
 
 
 def test_the_caller_sees_the_longest_wait_and_what_is_paid_without_the_last_part():
     facts = trade.order_facts(table(object_within_seconds=7))
-    assert facts.latest_hold == when(300 + 7 + 3 * 40) and not facts.seller_keeps_the_record
+    assert facts.latest_hold == when(300 + 7 + 3 * DAY) and not facts.seller_keeps_the_record
     assert trade.latest_hold(table(arbiter=None)) == when(300)
     assert facts.paid_without_last == 90 and len(facts.slices) == 3
     twins = an_order(part("a", "maker", 60, "buyer", 300), part("b", "designer", 30, "buyer", 300),
@@ -468,8 +479,8 @@ def test_a_record_keeper_takes_no_hold_that_can_outlast_its_service():
     hold = confirmed(order, service_until=trade.latest_hold(order))
     refused("NOT_AVAILABLE", moved, hold, "a", 901)
     hold = hold.settle(when(3), signers=[who("buyer")], slice_id="b", to_payee="1", to_caller="0", deadline=None)
-    assert moved(hold, "a", 940).next_change == when(940)
-    refused("NOT_AVAILABLE", moved, hold, "a", 941)
+    assert moved(hold, "a", 900 + DAY).next_change == when(900 + DAY)
+    refused("NOT_AVAILABLE", moved, hold, "a", 901 + DAY)
 
 
 def test_terms_of_a_source_come_in_place_of_its_consent():
@@ -578,13 +589,13 @@ def test_a_message_that_arrives_again_changes_nothing():
     claim = {"dispute_id": "d", "issuer": who("maker"), "slice_ids": ["a"], "record": who("claim")}
     stopped = stated.dispute(when(5), **claim)
     assert stopped.dispute(when(6), **claim) is stopped
-    refused("NOT_CURRENT", stopped.dispute, when(6), **{**claim, "record": who("other claim")})
+    refused("OPERATION_KEY_CONFLICT", stopped.dispute, when(6), **{**claim, "record": who("other claim")})
     award = {"dispute_id": "d", "issuer": who("arbiter"),
              "awards": [{"slice_id": "a", "to_payee": "1", "to_caller": "59", "met": True}]}
-    ended = stopped.decide(when(25), **award)
-    assert ended.decide(when(26), **award) is ended
+    ended = stopped.decide(when(5 + DAY // 2), **award)
+    assert ended.decide(when(6 + DAY // 2), **award) is ended
     other = {**award, "awards": [{**award["awards"][0], "met": False}]}
-    refused("NOT_CURRENT", ended.decide, when(26), **other)
+    refused("NOT_CURRENT", ended.decide, when(6 + DAY // 2), **other)
     assert [step.revision for step in (hold, stated, stopped, ended)] == [2, 3, 4, 5]
 
 
@@ -623,8 +634,8 @@ def test_each_dispute_has_its_own_time():
     hold = confirmed(an_order(part("a", "maker", 5, deadline=900), part("b", "designer", 5, deadline=900)))
     for second, name in ((2, "a"), (5, "b")):
         hold = hold.dispute(when(second), dispute_id=name, issuer=who("buyer"), slice_ids=[name])
-    assert states(hold.tick(when(42))) == {"a": "final", "b": "stopped"}
-    assert states(hold.tick(when(45))) == {"a": "final", "b": "final"}
+    assert states(hold.tick(when(2 + DAY))) == {"a": "final", "b": "stopped"}
+    assert states(hold.tick(when(5 + DAY))) == {"a": "final", "b": "final"}
 
 
 def test_the_clock_of_the_record_keeper_never_undoes_a_decision():
@@ -681,13 +692,13 @@ def test_a_dispute_names_open_slices_once_and_its_name_is_used_once():
         refused("MALFORMED", hold.dispute, when(2), **{**claim, "slice_ids": names})
     refused("BINDING_MISMATCH", hold.dispute, when(2), **{**claim, "slice_ids": ["x"]})
     stopped = hold.dispute(when(2), **claim)
-    refused("NOT_CURRENT", stopped.dispute, when(3), **{**claim, "slice_ids": ["b"]})
+    refused("OPERATION_KEY_CONFLICT", stopped.dispute, when(3), **{**claim, "slice_ids": ["b"]})
     refused("NOT_CURRENT", stopped.dispute, when(3), **{**claim, "dispute_id": "e"})
     refused("NOT_CURRENT", hold.tick(when(100)).dispute, when(101), **claim)
     apart = confirmed(an_order(part("a", "maker", 5), part("b", "maker", 5, deadline=900))).tick(when(100))
     refused("NOT_CURRENT", apart.dispute, when(101), **{**claim, "slice_ids": ["a", "b"]})
-    refused("BINDING_MISMATCH", stopped.decide, when(22), dispute_id="e", issuer=who("arbiter"), awards=[])
-    refused("BINDING_MISMATCH", stopped.decide, when(22), dispute_id="d", issuer=who("arbiter"), awards=[])
+    refused("BINDING_MISMATCH", stopped.decide, when(2 + DAY // 2), dispute_id="e", issuer=who("arbiter"), awards=[])
+    refused("BINDING_MISMATCH", stopped.decide, when(2 + DAY // 2), dispute_id="d", issuer=who("arbiter"), awards=[])
     refused("BINDING_MISMATCH", stopped.answer, when(3), dispute_id="e", issuer=who("maker"), record="x")
 
 
@@ -696,8 +707,8 @@ def test_a_decision_and_its_dispute_can_list_the_slices_in_any_order():
     hold = hold.dispute(when(2), dispute_id="d", issuer=who("buyer"), slice_ids=["b", "a"])
     awards = [{"slice_id": name, "to_payee": "5", "to_caller": "0", "met": True} for name in ("b", "a")]
     for given in (awards, awards[::-1]):
-        assert hold.decide(when(22), dispute_id="d", issuer=who("arbiter"), awards=given).released == 10
-    refused("BINDING_MISMATCH", hold.decide, when(22), dispute_id="d", issuer=who("arbiter"), awards=awards[:1] * 2)
+        assert hold.decide(when(2 + DAY // 2), dispute_id="d", issuer=who("arbiter"), awards=given).released == 10
+    refused("BINDING_MISMATCH", hold.decide, when(2 + DAY // 2), dispute_id="d", issuer=who("arbiter"), awards=awards[:1] * 2)
 
 
 def answered(hold, dispute, *names, at=3):
@@ -709,7 +720,7 @@ def answered(hold, dispute, *names, at=3):
 def test_an_arbiter_hears_everyone_or_waits_for_half_of_its_time():
     award = {"dispute_id": "d", "issuer": who("arbiter"),
              "awards": [{"slice_id": "b", "to_payee": "30", "to_caller": "0", "met": True}]}
-    for time_to_decide, half in ((40, 20), (41, 21)):
+    for time_to_decide, half in ((DAY, DAY // 2), (DAY + 1, DAY // 2 + 1)):
         hold = confirmed(table(decide_within_seconds=time_to_decide))
         stopped = hold.dispute(when(2), dispute_id="d", issuer=who("designer"), slice_ids=["b"])
         assert stopped.can_answer("d") == [who("buyer"), who("seller"), who("carrier")], "the carrier waits for it"
@@ -735,11 +746,13 @@ def test_an_answer_counts_once_and_shows_no_new_revision():
     assert heard is not stopped and heard.revision == stopped.revision and view(heard) == view(stopped)
     assert answered(heard, "d", "maker") is heard and stored(heard).record() == heard.record()
     refused("NOT_CURRENT", heard.answer, when(4), dispute_id="d", issuer=who("maker"), record=who("second"))
-    for name in ("buyer", "arbiter", "stranger"):
+    later = answered(heard, "d", "buyer")
+    assert later.revision == heard.revision
+    for name in ("arbiter", "stranger"):
         refused("NOT_AUTHORIZED", answered, heard, "d", name)
-    ended = heard.tick(when(42))
-    assert answered(ended, "d", "maker", at=43) is ended, "the same answer again gets the current hold"
-    refused("NOT_CURRENT", answered, ended, "d", "seller", at=43)
+    ended = heard.tick(when(2 + DAY))
+    assert answered(ended, "d", "maker", at=3 + DAY) is ended, "the same answer again gets the current hold"
+    refused("NOT_CURRENT", answered, ended, "d", "seller", at=3 + DAY)
 
 
 def test_what_a_payee_owes_stays_within_what_it_received():
@@ -749,7 +762,7 @@ def test_what_a_payee_owes_stays_within_what_it_received():
 
     def decide(hold, dispute, name, amount, *owed):
         entries = [{"from": who(payer), "to": who(to), "amount": str(value)} for payer, to, value in owed]
-        return hold.decide(when(23), dispute_id=dispute, issuer=who("arbiter"), owed=entries,
+        return hold.decide(when(3 + DAY // 2), dispute_id=dispute, issuer=who("arbiter"), owed=entries,
                            awards=[{"slice_id": name, "to_payee": "0", "to_caller": str(amount), "met": True}])
     for owed in (("maker", "buyer", 61), ("maker", "seller", 1), ("designer", "buyer", 1), ("designer", "buyer", 0)):
         refused("BINDING_MISMATCH", decide, hold, "d", "b", 30, owed)
@@ -769,7 +782,7 @@ def test_each_payee_owes_no_more_than_its_own_share():
     award = [{"slice_id": "c", "to_payee": "0", "to_caller": "5", "met": False}]
     owed = [{"from": who(name), "to": who("buyer"), "amount": amount} for name, amount in (("maker", "1"),
                                                                                            ("designer", "2"))]
-    done = hold.decide(when(23), dispute_id="d", issuer=who("arbiter"), awards=award, owed=owed)
+    done = hold.decide(when(3 + DAY // 2), dispute_id="d", issuer=who("arbiter"), awards=award, owed=owed)
     assert done.owed == owed
 
 
@@ -779,12 +792,12 @@ def test_a_slice_that_another_one_stopped_shows_the_latest_end_of_a_dispute():
     hold = confirmed(both).dispute(when(2), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
     hold = hold.dispute(when(9), dispute_id="e", issuer=who("buyer"), slice_ids=["b"])
     until = {entry["slice_id"]: entry["until"] for entry in hold.slices}
-    assert until == {"a": time(42), "b": time(49), "c": time(49)}
+    assert until == {"a": time(2 + DAY), "b": time(9 + DAY), "c": time(9 + DAY)}
     own = hold.dispute(when(10), dispute_id="f", issuer=who("maker"), slice_ids=["c"])
-    assert own.slices[2]["until"] == time(50), "its own dispute decides"
-    hold = hold.tick(when(42))
-    assert {entry["slice_id"]: entry["until"] for entry in hold.slices} == {"a": None, "b": time(49), "c": time(49)}
-    assert hold.tick(when(49)).cause("c") == "dependency", "the rules apply to it again when the last stop ends"
+    assert own.slices[2]["until"] == time(10 + DAY), "its own dispute decides"
+    hold = hold.tick(when(2 + DAY))
+    assert {entry["slice_id"]: entry["until"] for entry in hold.slices} == {"a": None, "b": time(9 + DAY), "c": time(9 + DAY)}
+    assert hold.tick(when(9 + DAY)).cause("c") == "dependency", "the rules apply to it again when the last stop ends"
 
 
 def test_an_event_during_a_dispute_can_still_be_disputed_afterwards():
@@ -792,7 +805,8 @@ def test_an_event_during_a_dispute_can_still_be_disputed_afterwards():
                      object_within_seconds=100)
     hold = confirmed(order).dispute(when(2), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
     hold = hold.event(when(10), slice_id="b", issuer=who("buyer"), result="met")
-    assert (states(hold)["b"], hold.slices[1]["result"], hold.slices[1]["until"]) == ("stopped", "met", time(42))
+    assert (states(hold)["b"], hold.slices[1]["result"], hold.slices[1]["until"]) == ("stopped", "met", time(2 + DAY))
+    hold = answered(hold, "d", "seller", "maker", at=11)
     award = [{"slice_id": "a", "to_payee": "5", "to_caller": "0", "met": True}]
     hold = stored(hold).decide(when(30), dispute_id="d", issuer=who("arbiter"), awards=award)
     assert (hold.slices[1]["state"], hold.slices[1]["until"]) == ("stated", time(130)), "the whole time begins now"
@@ -813,18 +827,18 @@ def test_a_date_that_had_passed_before_a_dispute_does_not_move():
     assert hold.slices[1]["until"] == time(15) and hold.next_change == when(900), "b waits for a"
     hold = hold.dispute(when(20), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
     award = [{"slice_id": "a", "to_payee": "5", "to_caller": "0", "met": True}]
-    assert hold.decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award).state == "finished"
+    assert answered(hold, "d", "seller", "maker", at=22).decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award).state == "finished"
     # The same when the dispute arrived at the last instant of that time.
     hold = confirmed(order).event(when(5), slice_id="b", issuer=who("buyer"), result="met")
     hold = hold.dispute(when(15), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
-    assert hold.decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award).state == "finished"
+    assert answered(hold, "d", "seller", "maker", at=22).decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award).state == "finished"
     # The slice still shows the old date while it waits for a third one.
     order = an_order(part("a", "maker", 5, "buyer", 900), part("b", "maker", 5, "buyer", 900, "a", "c"),
                      part("c", "maker", 5, "buyer", 900), object_within_seconds=10)
     for begins in (15, 20):
         hold = confirmed(order).event(when(5), slice_id="b", issuer=who("buyer"), result="met")
         hold = hold.dispute(when(begins), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
-        hold = hold.decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award)
+        hold = answered(hold, "d", "seller", "maker", at=22).decide(when(45), dispute_id="d", issuer=who("arbiter"), awards=award)
         assert (hold.slices[1]["state"], hold.slices[1]["until"]) == ("stated", time(15))
 
 
@@ -880,26 +894,28 @@ HOUR = 3_600
 
 def test_a_pause_gives_everybody_an_hour_more_than_it_lasted():
     order = an_order(part("a", "maker", 5, "buyer", 1000), part("b", "maker", 5, "maker", 1000),
-                     part("c", "maker", 5, "buyer", 5000), object_within_seconds=500, decide_within_seconds=1000,
+                     part("c", "maker", 5, "buyer", 5000), object_within_seconds=500,
                      confirm_by=time(600))
     hold = confirmed(order).event(when(100), slice_id="b", issuer=who("maker"), result="met")
     hold = hold.dispute(when(200), dispute_id="d", issuer=who("buyer"), slice_ids=["c"])
     after = hold.pause(when(300), when(900))
     more = 600 + HOUR
-    assert [entry["until"] for entry in after.slices] == [time(1000 + more), time(600 + more), time(1200 + more)]
-    assert after.next_decision("d") == when(700 + more)
+    assert [entry["until"] for entry in after.slices] == [time(1000 + more), time(600 + more), time(200 + DAY + more)]
+    assert after.next_decision("d") == when(200 + DAY // 2 + more)
     assert after.pause(when(300), when(900)) is after and after.revision == hold.revision + 1
     award = [{"slice_id": "c", "to_payee": "5", "to_caller": "0", "met": True}]
-    ended = after.decide(when(700 + more), dispute_id="d", issuer=who("arbiter"), awards=award)
+    ended = after.decide(when(200 + DAY // 2 + more), dispute_id="d", issuer=who("arbiter"), awards=award)
     assert ended.released == 10, "the time for objections to b has ended as well"
     assert hold.pause(when(250), when(550)) is hold and hold.next_change == when(600), "300 seconds are no pause"
 
 
 def test_a_pause_does_not_move_what_had_passed_before_it():
     order = an_order(part("a", "maker", 5, "buyer", 100), part("b", "maker", 5, "buyer", 5000))
-    hold = confirmed(order).pause(when(100), when(1000))
+    equal = confirmed(order).pause(when(100), when(1000))
+    assert equal.slices[0]["until"] == time(1000 + HOUR)
+    hold = confirmed(order).pause(when(101), when(1000))
     assert states(hold) == {"a": "final", "b": "waiting"} and hold.recorded_at == when(1000)
-    assert hold.slices[1]["until"] == time(5000 + 900 + HOUR)
+    assert hold.slices[1]["until"] == time(5000 + 899 + HOUR)
     assert new_hold(order).pause(when(5), when(1000)).state == "lapsed", "confirm_by never moves"
     early = new_hold(an_order(part("a", "maker", 5, "buyer", 100), confirm_by=time(90))).pause(when(1), when(80))
     assert early.slices[0]["until"] == time(100)
@@ -908,19 +924,24 @@ def test_a_pause_does_not_move_what_had_passed_before_it():
     assert (held.state, held.slices[0]["until"]) == ("reserved", time(1000 + 799 + HOUR))
 
 
-def test_a_pause_does_not_move_a_time_that_had_just_ended():
+def test_a_pause_moves_a_time_at_its_first_note_but_not_before():
     order = an_order(part("a", "maker", 5, "buyer", 5000), part("b", "maker", 5, "buyer", 5000, "a"),
-                     object_within_seconds=10, decide_within_seconds=2000)
-    for begins in (15, 20):
+                     object_within_seconds=10)
+    for begins in (15, 16):
         hold = confirmed(order).event(when(5), slice_id="b", issuer=who("buyer"), result="met")
         hold = hold.pause(when(begins), when(1000))
+        if begins == 15:
+            assert hold.slices[1]["until"] == time(1000 + HOUR)
+            continue
         assert hold.slices[1]["until"] == time(15)
         ended = hold.event(when(1010), slice_id="a", issuer=who("buyer"), result="met").tick(when(1020))
         assert ended.state == "finished", "b waited for a, and not for its objections"
     hold = confirmed(order).dispute(when(100), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
-    hold = hold.pause(when(1100), when(2000))
-    assert hold.next_decision("d") == when(1100), "the arbiter could decide already"
-    assert hold.slices[0]["until"] == time(2100 + 900 + HOUR)
+    half = 100 + DAY // 2
+    for start in (half, half + 1):
+        after = hold.pause(when(start), when(start + 900))
+        assert after.next_decision("d") == when(half + (900 + HOUR if start == half else 0))
+        assert after.slices[0]["until"] == time(100 + DAY + 900 + HOUR)
 
 
 def test_a_pause_that_ends_before_it_begins_does_not_let_time_pass():
@@ -929,13 +950,15 @@ def test_a_pause_that_ends_before_it_begins_does_not_let_time_pass():
 
 
 def test_an_event_in_a_dispute_with_a_pause_keeps_its_whole_time():
-    order = an_order(part("a", "maker", 5, "buyer", 9000), object_within_seconds=500, decide_within_seconds=1000)
+    order = an_order(part("a", "maker", 5, "buyer", 9000), object_within_seconds=500)
     hold = confirmed(order).dispute(when(100), dispute_id="d", issuer=who("buyer"), slice_ids=["a"])
     hold = hold.event(when(150), slice_id="a", issuer=who("buyer"), result="not-met").pause(when(200), when(700))
     award = [{"slice_id": "a", "to_payee": "5", "to_caller": "0", "met": True}]
-    refused("NOT_CURRENT", hold.decide, when(600 + 500 + HOUR - 1), dispute_id="d", issuer=who("arbiter"), awards=award)
-    assert hold.slices[0]["until"] == time(1100 + 500 + HOUR)
-    assert hold.tick(when(1100 + 500 + HOUR)).cause("a") == "undecided"
+    half = 150 + DAY // 2 + 500 + HOUR
+    refused("NOT_CURRENT", hold.decide, when(half - 1), dispute_id="d", issuer=who("arbiter"), awards=award)
+    assert hold.decide(when(half), dispute_id="d", issuer=who("arbiter"), awards=award).released == 5
+    assert hold.slices[0]["until"] == time(150 + DAY + 500 + HOUR)
+    assert hold.tick(when(150 + DAY + 500 + HOUR)).cause("a") == "undecided"
 
 
 def test_a_hold_says_what_ended_each_slice():
@@ -1003,8 +1026,9 @@ def test_the_hold_takes_only_records_about_its_own_order():
         heard = heard.receive(when(5), {**reply, "issuer": who(name)})
     award = {"slice_id": "a", "to_payee": "60", "to_caller": "0", "met": True}
     decision = example("wwap.decision", issuer=who("arbiter"), order_digest=digest(order), awards=[award], owed=[],
-                       dispute_id=dispute["dispute_id"])
+                       dispute_id=dispute["dispute_id"], issued_at=time(5))
     refused("NOT_CURRENT", stopped.receive, when(5), decision)
+    refused("NOT_CURRENT", heard.receive, when(5), {**decision, "issued_at": time(3)})
     assert heard.receive(when(5), decision).released == 60
 
 
@@ -1172,7 +1196,7 @@ def test_two_holds_that_cannot_both_be_true_are_proof():
         trade.check_hold_change(first, later)
         assert trade.hold_that_counts(later, first) == later
     open_again = {**third, "slices": [third["slices"][0], *first["slices"][1:]], "state": "confirmed", "revision": "4"}
-    trade.check_hold_change(open_again, {**third, "revision": "5"})  # a slice that was final stays the same
+    trade.check_hold_change(open_again, {**third, "revision": "5", "previous": digest(open_again)})  # a slice that was final stays the same
     dearer = {**third, "revision": "9", "slices": [{**third["slices"][0], "released": "61"}, *third["slices"][1:]]}
     assert trade.hold_that_counts(third, dearer) == third, "of two that contradict each other the lower one counts"
     taken_back = {**third, "revision": "9", "slices": first["slices"]}  # final slices never open again
@@ -1197,7 +1221,7 @@ def test_the_states_of_a_hold_follow_each_other():
     for one in states:
         for other in states:
             pair = {**record, "state": one}, {**record, "state": other, "revision": "7"}
-            if one == other or other in later.get(one, ()):
+            if one == other and one in ("reserved", "confirmed") or other in later.get(one, ()):
                 trade.check_hold_change(*pair)
             else:
                 with pytest.raises(Contradiction):
@@ -1563,7 +1587,7 @@ def test_an_offline_payment_keeps_to_its_allowance(monkeypatch):
     trade.check_offline_payment(named, a_payment(named))
     trade.check_offline_payment(allowance, a_payment(allowance, amount=money(1)))
     for code, change in (("BINDING_MISMATCH", {"allowance_digest": who("x")}),
-                         ("BINDING_MISMATCH", {"amount": money(0)}),
+                         ("MALFORMED", {"amount": money(0)}),
                          ("BINDING_MISMATCH", {"amount": money(101)}), ("NOT_CURRENT", {"issued_at": time(-1)}),
                          ("NOT_CURRENT", {"issued_at": time(50)}),
                          ("ASSET_MISMATCH", {"amount": money(5, {**UNIT, "exponent": 2})})):
@@ -1894,7 +1918,8 @@ def test_the_order_of_a_first_job_protects_the_worker():
                    [rest, sure, part("third", "worker", 1, "judge", event="approved")]):
         price = money(sum(int(item["amount"]) for item in slices))
         refused("BINDING_MISMATCH", trade.check_trial, *first_job(order={"slices": slices, "price": price}))
-    for change in ({"arbiter": None}, {"arbiter": who("sponsor")}, {"arbiter": who("judge")},
+    refused("BINDING_MISMATCH", first_job, order={"arbiter": who("judge")})
+    for change in ({"arbiter": None}, {"arbiter": who("sponsor")},
                    {"object_within_seconds": 172_799}, {"if_undecided": "caller"}):
         refused("BINDING_MISMATCH", trade.check_trial, *first_job(order=change))
     trial, work = first_job()
@@ -2043,7 +2068,7 @@ def test_a_pledge_fits_its_round_and_its_money():
         refused("BINDING_MISMATCH", trade.check_pledge, a_round(), {**pledge, **change}, record)
     ended = held.tick(when(70)).record()
     refused("NOT_CURRENT", trade.check_pledge, a_round(),
-            {**pledge, "hold_digest": digest({**ended, "revision": "1"})}, {**ended, "revision": "1"})
+            {**pledge, "hold_digest": digest({**ended, "revision": "1", "previous": None})}, {**ended, "revision": "1", "previous": None})
     for change in ({"subject": who("x")}, {"issuer": who("x")}, {"revision": "2"}, {"acceptance_digest": who("x")}):
         other = {**record, **change}
         refused("BINDING_MISMATCH", trade.check_pledge, a_round(), {**pledge, "hold_digest": digest(other)}, other)
@@ -2091,7 +2116,10 @@ def test_a_pause_gives_a_pledge_more_time_too():
     assert (later.until, later.revision, later.slices[0]["until"]) == (when(70 + 940 + HOUR), 2, time(4610))
     assert later.pause(when(60), when(1000)) is later and later.first == hold.first
     assert later.result(when(4609), a_result(pledge), [pledge]).released == 20, "the pledge names the first revision"
-    assert hold.pause(when(70), when(1000)).returned == 20 and hold.pause(when(1), when(60)) is hold
+    assert hold.pause(when(71), when(1000)).returned == 20 and hold.pause(when(1), when(60)) is hold
+    edge = stored(hold.pause(when(70), when(1000)))
+    assert edge.until == when(1000 + HOUR)
+    assert edge.pause(when(1200), when(1600)).until == when(1400 + HOUR)
 
 
 def test_only_the_decider_decides_a_round_and_in_time():
@@ -2172,7 +2200,7 @@ def test_the_caller_sees_what_its_record_pays_out():
 
 def test_every_record_that_somebody_acts_on_has_a_receiver():
     without = {"wwap.module", "wwap.work-terms", "wwap.order-consent", "wwap.hold", "wwap.obligation",
-               "wwap.obligation-change", "wwap.funding-round", "wwap.presentation"}
+               "wwap.obligation-change", "wwap.funding-round", "wwap.presentation", "wwap.request"}
     assert set(trade.SUBMIT_TO) | without == set(FORMS) and not without & set(trade.SUBMIT_TO)
     assert trade.SUBMIT_TO["wwap.pledge"] == trade.SUBMIT_TO["wwap.clearing-consent"] == ("decider",)
     for receiver, kinds in (("payee", ["payment-presented"]), ("caller", ["trial"]), ("evaluator", ["trial"]),
