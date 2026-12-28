@@ -5,11 +5,9 @@ in a certificate is evidence only after its path reaches the covered head.
 """
 from dataclasses import dataclass
 
-from ..encoding import digest, unb64
-from ..mesh import tree
-from ..mesh.rules import TILE_NAMES
+from ..encoding import digest
 from ..records import Record, require
-from . import groups
+from . import groups, histories
 from .forms import check
 from .groups import CheckSignature, authorized, bound
 
@@ -58,17 +56,9 @@ def check_head(head: Record, term: Record, book: str, verify: CheckSignature) ->
 def check_path(book: str, tip: Record, entry: Record, tiles: list[str]) -> int:
     """Ledger sends separate tiles. Check the boundaries before using the common tree."""
     check(entry, "wwap.entry")
-    position, size = int(entry["position"]), int(tip["size"])
-    bound(entry["book"] == book and 0 <= position < size)
-    index, width = position, size
-    parts = []
-    for item in tiles:
-        chunk = unb64(item)
-        index //= TILE_NAMES
-        bound(len(chunk) == tree.tile_bytes(width, index))
-        width = (width + TILE_NAMES - 1) // TILE_NAMES
-        parts.append(chunk)
-    tree.check_path(digest(entry), position, size, b"".join(parts), tip["root"])
+    position = int(entry["position"])
+    bound(entry["book"] == book)
+    bound(histories.leaf(tip, position, tiles) == digest(entry))
     return position
 
 
