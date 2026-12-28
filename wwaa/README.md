@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 3c48657](https://github.com/worldwideagent/wwaa-spec/tree/3c4865736ae8678f9eab3fcd1fe04b79ac78c32d/standard).
+This checkout uses [WWAP draft 3f855b3](https://github.com/worldwideagent/wwaa-spec/tree/3f855b37a971fc1ece6123375f255c4fc4eb97d4/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 736 of 1,240 | Replay, carry-over, membership, certificates, reads, public lists, row proofs, histories, pauses, conflicts, limits, routes and quotes |
+| Ledger | 766 of 1,249 | Rebuilding, retention, carry-over, membership, certificates, reads, public lists, row proofs, histories, pauses, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -141,6 +141,48 @@ payments in transit and other rows. The copy checks the local arithmetic.
 You must still verify the checkpoint, term changes and the authority behind
 each entry, including outside payments, transfer certificates and pauses.
 A copy gives no right to write to the book.
+
+### Rebuild from several holders
+
+First verify the checkpoints and their term chains against your trusted
+book. Use the newest term, then epoch, size and issue time. Fetch its tiles
+and read the entry digests in order. Entries can arrive in any order.
+
+```python
+from wwaa.standard.ledger import rebuild
+
+result = rebuild.report(book_name, checkpoints, names, entries, first_term=first_term)
+```
+
+Show the size and age from `size` and `issued_at`. Ask for each position in
+`missing` before relying on the state. Even without all the entries,
+`conflicts` identifies the checkpoints that disagree with the supplied
+history, by index in the original list. Keep the evidence and apply LDG-024.
+
+A longer history from an earlier term or epoch needs another comparison.
+For each index in `result.get("longer", [])`, request the proof in that
+longer history and check `histories.extends(newest, longer, tiles)`.
+A missing proof leaves the comparison open. Check rescue evidence
+separately. The report says nothing about entries beyond the covered size.
+
+### Review retention without deleting data
+
+Supply the newest covered checkpoint and every verified entry through it.
+Set the period from the current term. Owners should keep their own
+orders.
+
+```python
+from wwaa.standard.ledger import retention
+
+review = retention.review(checkpoint, entries,
+                          keep_seconds=term["keep_seconds"], first_term=first_term)
+released_here = review.allows(signed_record)
+```
+
+`review.positions` lists entries that no longer need their supporting
+records. The same record can be needed elsewhere. Use `allows` for that
+specific record and check other books separately. Keep entries with their
+digests forever. Book and turn records always stay.
 
 ### Check one row of a book
 
