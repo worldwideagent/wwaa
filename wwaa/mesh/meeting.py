@@ -74,6 +74,8 @@ class Meeting:
         """These are called with the name of each node that gave a well-formed answer."""
         self.met: list[Callable[[], Any]] = []
         """These are called when a candidate or a contact is there after there was none."""
+        self.lost: list[Callable[[Contact], Any]] = []
+        """These are called when a contact loses its place."""
         self._proven: OrderedDict[str, _Proven] = OrderedDict()
         self._stored: dict[str, Contact] = {}
         self.contacts = self._remembered(own_region)
@@ -123,7 +125,9 @@ class Meeting:
                 "address": proven.address, "record": proven.record,
                 "evidence": [*known.identity_records, *known.delegations, *known.revocations]})
         for node in self._stored.keys() - there.keys():
-            del self._stored[node]
+            lost = self._stored.pop(node)
+            for tell in self.lost:
+                tell(lost)
             base.keep(CONTACT, node, None)
         former = {item.node: item for item in self.contacts.former}
         for node, item in former.items():
