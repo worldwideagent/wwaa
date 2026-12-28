@@ -16,7 +16,8 @@ _NORMAL = ("checkpoint", "seen", "turn")
 class Place(Protocol):
     """Text outside every copy and backup of the member's storage."""
 
-    def read(self) -> str | None: ...
+    def read(self) -> str | None:
+        """Return the durable text, None if absent, or raise OSError if uncertain."""
 
     def replace(self, expected: str | None, text: str) -> bool:
         """Write durably if the text still equals expected, in one step."""

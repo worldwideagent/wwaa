@@ -302,7 +302,9 @@ def test_the_note_and_the_log_wait_for_the_disk(tmp_path, monkeypatch):
     monkeypatch.setattr(store_module.os, "replace", lambda *paths: (done.append("replace"), replace(*paths)))
     monkeypatch.setattr(store_module, "_flush_disk", lambda handle: done.append("wait for the drive"))
     FileNote(tmp_path / "note").write("a")
-    assert done == ["wait", "replace", "wait"] and (tmp_path / "note").stat().st_mode & 0o777 == 0o600
+    assert done == ["wait for the drive", "replace", "wait"] and (tmp_path / "note").stat().st_mode & 0o777 == 0o600
+    assert FileNote(tmp_path / "note").read() == "a"
+    assert done == ["wait for the drive", "replace", "wait", "wait"]
     done.clear()
     FileOwnerLog(tmp_path / "log").write(ENTRY)
     assert done == ["wait for the drive", "wait"]
@@ -887,6 +889,49 @@ def test_nothing_is_sent_while_the_note_cannot_be_written(folder, clock):
         store.outbox.send(number, sent.append)
         assert len(sent) == 1 and json.loads(note.text)["number"] == store.row("SELECT number FROM state")["number"]
         assert store.note_is_separate()
+
+
+def _fail_after_rename(patch, note):
+    before, sync = note.path.read_bytes(), store_module._sync_folder
+
+    def fail(folder):
+        if folder == note.path.parent and note.path.read_bytes() != before:
+            raise OSError("the directory did not confirm the new name")
+        sync(folder)
+
+    patch.setattr(store_module, "_sync_folder", fail)
+
+
+def test_no_statement_while_the_visible_note_is_not_durable(tmp_path, monkeypatch):
+    from wwaa.standard.ledger import notes
+
+    cases = json.loads((VECTORS.parent / "ledger" / "restarts.json").read_bytes())["cases"]
+    case = next(c for c in cases if c["id"] == "stop-stored-before-note")
+    prior, stop = case["accepted"], case["stored"]
+    note = FileNote(tmp_path / "outside" / "voter")
+    assert notes.publish(note, None, prior)
+    with monkeypatch.context() as patch:
+        _fail_after_rename(patch, note)
+        released = notes.publish(note, prior, stop)
+        assert json.loads(note.path.read_bytes()) == stop
+        assert not released
+        assert not notes.publish(FileNote(note.path), prior, stop)
+    assert notes.publish(FileNote(note.path), prior, stop)
+
+
+def test_no_delivery_while_the_visible_note_is_not_durable(tmp_path, clock, monkeypatch):
+    note, sent = FileNote(tmp_path / "outside" / "buyer"), []
+    with Store.create(tmp_path / "buyer", clock=clock, note=note) as store:
+        with monkeypatch.context() as patch:
+            _fail_after_rename(patch, note)
+            with pytest.raises(NoteNotWritten):
+                with store.transaction():
+                    number = store.outbox.add("a", "b", "accept", {})
+            with pytest.raises(NoteNotWritten):
+                store.outbox.send(number, sent.append)
+            assert not sent
+        store.outbox.send(number, sent.append)
+        assert len(sent) == 1
 
 
 def test_a_note_beside_the_store_is_not_separate(store, folder, clock, tmp_path):
