@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json/v2"
 	"fmt"
 	capabilities "github.com/worldwideagent/wwaa/implementations/go"
@@ -10,6 +12,7 @@ import (
 	"github.com/worldwideagent/wwaa/implementations/go/wire"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -115,14 +118,87 @@ func run(a []string) (any, error) {
 }
 
 const stateLimit = 32 << 20
+const storeVersion = "local-discovery-store/1"
 
 // candidateLimit is a local output cap. It is not a profile constant.
 const candidateLimit = 128
 
-var syncDirectory = syncDir
+var (
+	syncFile      = func(f *os.File) error { return f.Sync() }
+	linkFile      = os.Link
+	removeFile    = os.Remove
+	renameFile    = os.Rename
+	syncDirectory = syncDir
+)
 
-func save(path string, j *discovery.Journal, init bool) error {
-	b, e := j.Save()
+type storedState struct {
+	Version string    `json:"version"`
+	Journal wire.Raw  `json:"journal"`
+	Pins    wire.Pins `json:"pins"`
+}
+
+func readStateFile(path string) ([]byte, error) {
+	f, e := openState(path)
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	return read(f, stateLimit)
+}
+
+func loadStore(b []byte, auth wire.Pins) (*discovery.Journal, wire.Pins, bool, error) {
+	var top map[string]wire.Raw
+	if wire.Decode(b, &top) != nil || top == nil {
+		return nil, nil, false, wire.Err("STATE_SCHEMA")
+	}
+	verRaw, ok := top["version"]
+	if !ok {
+		return nil, nil, false, wire.Err("STATE_SCHEMA")
+	}
+	var ver string
+	if wire.Decode(verRaw, &ver) != nil {
+		return nil, nil, false, wire.Err("STATE_SCHEMA")
+	}
+	switch ver {
+	case storeVersion:
+		journalRaw, okJ := top["journal"]
+		pinsRaw, okP := top["pins"]
+		if len(top) != 3 || !okJ || !okP {
+			return nil, nil, false, wire.Err("STATE_SCHEMA")
+		}
+		var pins wire.Pins
+		if wire.Exact(pinsRaw, &pins) != nil {
+			return nil, nil, false, wire.Err("STATE_SCHEMA")
+		}
+		j, e := discovery.Restore(journalRaw, auth)
+		if e != nil {
+			return nil, nil, false, e
+		}
+		return j, pins, true, nil
+	case discovery.StateVersion:
+		j, e := discovery.Restore(b, auth)
+		if e != nil {
+			return nil, nil, false, e
+		}
+		return j, nil, false, nil
+	default:
+		return nil, nil, false, wire.Err("STATE_SCHEMA")
+	}
+}
+
+func save(path string, j *discovery.Journal, pins wire.Pins, init bool) error {
+	jb, e := j.Save()
+	if e != nil {
+		return wire.Err("STATE_CAPACITY")
+	}
+	if pins == nil {
+		pins = wire.Pins{}
+	}
+	b, e := wire.Canon(storedState{
+		Version: storeVersion,
+		Journal: wire.Raw(jb),
+		Pins:    pins,
+	})
 	if e != nil || len(b) > stateLimit {
 		return wire.Err("STATE_CAPACITY")
 	}
@@ -140,22 +216,22 @@ func save(path string, j *discovery.Journal, init bool) error {
 	}()
 	_, e = f.Write(b)
 	if e == nil {
-		e = f.Sync()
+		e = syncFile(f)
 	}
 	closeErr := f.Close()
 	if e != nil || closeErr != nil {
 		return wire.Err("STATE_WRITE")
 	}
 	if init {
-		if e = os.Link(tmpName, path); e != nil {
+		if e = linkFile(tmpName, path); e != nil {
 			return wire.Err("STATE_INSTALL")
 		}
 		removeTmp = false
-		if e = os.Remove(tmpName); e != nil {
+		if e = removeFile(tmpName); e != nil {
 			return wire.Err("STATE_INSTALL")
 		}
 	} else {
-		if e = os.Rename(tmpName, path); e != nil {
+		if e = renameFile(tmpName, path); e != nil {
 			return wire.Err("STATE_INSTALL")
 		}
 		removeTmp = false
@@ -164,6 +240,53 @@ func save(path string, j *discovery.Journal, init bool) error {
 		return wire.Err("STATE_SYNC")
 	}
 	return nil
+}
+
+var pinPublicEncoding = base64.RawURLEncoding.Strict()
+
+func validPinPublic(pub string) bool {
+	pk, err := pinPublicEncoding.DecodeString(pub)
+	return err == nil && len(pk) == ed25519.PublicKeySize && pinPublicEncoding.EncodeToString(pk) == pub
+}
+
+// pinsAcceptMore reports whether newPins.Verify accepts any (key, sequence, public key)
+// that oldPins.Verify did not accept.
+func pinsAcceptMore(oldPins, newPins wire.Pins) bool {
+	seenKeys := make(map[wire.Key]bool, len(newPins))
+	for _, np := range newPins {
+		if !np.Key.Valid() || seenKeys[np.Key] {
+			continue
+		}
+		seenKeys[np.Key] = true
+		points := make([]uint64, 0, 2*(len(oldPins)+len(newPins)))
+		addPoints := func(ps wire.Pins) {
+			for _, v := range ps {
+				if v.Key != np.Key || v.First == 0 || v.First > v.Last || v.First > wire.Max {
+					continue
+				}
+				hi := min(v.Last, wire.Max)
+				points = append(points, v.First)
+				if hi < wire.Max {
+					points = append(points, hi+1)
+				}
+			}
+		}
+		addPoints(oldPins)
+		addPoints(newPins)
+		slices.Sort(points)
+		points = slices.Compact(points)
+		for _, seq := range points {
+			newPin, newErr := newPins.At(np.Key, seq)
+			if newErr != nil || !validPinPublic(newPin.Public) {
+				continue
+			}
+			oldPin, oldErr := oldPins.At(np.Key, seq)
+			if oldErr != nil || oldPin.Public != newPin.Public {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type coverage struct {
@@ -187,11 +310,27 @@ type fetchedSource struct {
 }
 
 func discover(args []string) (any, error) {
-	init := args[0] == "--init"
-	if init {
-		args = args[1:]
+	var init, allSources bool
+	for len(args) > 0 {
+		switch args[0] {
+		case "--init":
+			if init {
+				return nil, wire.Err("USAGE")
+			}
+			init = true
+			args = args[1:]
+		case "--all-sources":
+			if allSources {
+				return nil, wire.Err("USAGE")
+			}
+			allSources = true
+			args = args[1:]
+		default:
+			goto parsed
+		}
 	}
-	if len(args) < 2 || len(args) > 10 {
+parsed:
+	if len(args) < 2 || len(args) > 10 || (allSources && len(args) < 3) {
 		return nil, wire.Err("USAGE")
 	}
 	var q discovery.Request
@@ -201,38 +340,49 @@ func discover(args []string) (any, error) {
 	if e := q.Validate(); e != nil {
 		return nil, e
 	}
-	path := args[1]
+	path := filepath.Clean(args[1])
 
 	var out response
-	left := budget
 	partial := false
-	fetched := make([]fetchedSource, 0, len(args[2:]))
-	for _, source := range args[2:] {
-		c := coverage{Source: source, Status: "unsearched"}
-		if left == 0 {
-			out.Truncated = true
-			partial = true
-			fetched = append(fetched, fetchedSource{source: source, coverage: c})
-			continue
-		}
-		b, e := fetch(source, left)
-		if e != nil {
-			c.Status = "unreachable"
-			partial = true
-			if e.Error() == "BYTE_LIMIT" || e.Error() == "READ" {
-				c.Status = "incomplete"
-				left = 0
+	fetchSources := func() []fetchedSource {
+		left := budget
+		fetched := make([]fetchedSource, 0, len(args[2:]))
+		for _, source := range args[2:] {
+			c := coverage{Source: source, Status: "unsearched"}
+			if left == 0 {
 				out.Truncated = true
+				partial = true
+				fetched = append(fetched, fetchedSource{source: source, coverage: c})
+				continue
 			}
-			fetched = append(fetched, fetchedSource{source: source, coverage: c})
-			continue
+			b, e := fetch(source, left)
+			if e != nil {
+				c.Status = "unreachable"
+				partial = true
+				if e.Error() == "BYTE_LIMIT" || e.Error() == "READ" {
+					c.Status = "incomplete"
+					left = 0
+					out.Truncated = true
+				}
+				fetched = append(fetched, fetchedSource{source: source, coverage: c})
+				continue
+			}
+			c.Status = "searched"
+			c.Bytes = len(b)
+			left -= len(b)
+			fetched = append(fetched, fetchedSource{source: source, coverage: c, data: b, ok: true})
 		}
-		c.Status = "searched"
-		c.Bytes = len(b)
-		left -= len(b)
-		fetched = append(fetched, fetchedSource{source: source, coverage: c, data: b, ok: true})
+		return fetched
 	}
 
+	var fetched []fetchedSource
+	if !allSources {
+		fetched = fetchSources()
+	}
+
+	// With --all-sources, take the exclusive store lock before reading the first
+	// source so no overlapping run can refuse a key or change the stored state
+	// after the reading began.
 	unlock, e := lockStore(path)
 	if e != nil {
 		return nil, e
@@ -246,39 +396,61 @@ func discover(args []string) (any, error) {
 
 	j := new(discovery.Journal)
 	if !init {
-		b, e := file(path, stateLimit)
+		b, e := readStateFile(path)
 		if e != nil {
 			return nil, e
 		}
-		j, e = discovery.Restore(b, q.Pins)
+		var prevPins wire.Pins
+		var hasPins bool
+		j, prevPins, hasPins, e = loadStore(b, q.Pins)
 		if e != nil {
 			return nil, e
+		}
+		if !hasPins || pinsAcceptMore(prevPins, q.Pins) {
+			j.NoteKeyAccepted()
 		}
 	} else if _, e := os.Lstat(path); !os.IsNotExist(e) {
 		return nil, wire.Err("STATE_EXISTS")
 	}
 
-	for _, item := range fetched {
-		c := item.coverage
-		if item.ok {
-			m, e := wire.Extract(item.data)
-			if e != nil {
-				c.Status = "incomplete"
-				partial = true
-			}
-			for _, r := range m.Catalog {
-				if err := j.Add(q.Pins, item.source, now(), r); err != nil {
-					c.Issues = append(c.Issues, err.Error())
-					if err.Error() != "STALE_SEQUENCE" {
-						partial = true
+	if allSources {
+		fetched = fetchSources()
+	}
+
+	ingest := func() bool {
+		allRead := len(fetched) > 0
+		for _, item := range fetched {
+			c := item.coverage
+			if !item.ok {
+				allRead = false
+			} else {
+				m, e := wire.Extract(item.data)
+				if e != nil {
+					c.Status = "incomplete"
+					partial = true
+					allRead = false
+				} else {
+					for _, r := range m.Catalog {
+						if err := j.Add(q.Pins, item.source, now(), r); err != nil {
+							c.Issues = append(c.Issues, err.Error())
+							if err.Error() != "STALE_SEQUENCE" {
+								partial = true
+							}
+						}
 					}
 				}
 			}
+			out.Coverage = append(out.Coverage, c)
 		}
-		out.Coverage = append(out.Coverage, c)
+		return allRead
+	}
+	if allSources {
+		j.SourcesRead(ingest)
+	} else {
+		ingest()
 	}
 
-	if e := save(path, j, init); e != nil {
+	if e := save(path, j, q.Pins, init); e != nil {
 		return nil, e
 	}
 	unlocked = true

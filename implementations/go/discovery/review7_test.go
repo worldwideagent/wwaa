@@ -357,12 +357,13 @@ func TestFiveGapTable(t *testing.T) {
 	})
 
 	t.Run("row3_reaccepting_key_without_arrival_does_not_end_gap", func(t *testing.T) {
+		r1By2 := mustReviewSign(t, o1, s2)
 		for _, mode := range []string{"handover", "restart"} {
 			t.Run(mode, func(t *testing.T) {
 				var j *Journal
 				var err error
 				if mode == "handover" {
-					j, err = ImportState(PortableState{Records: []string{string(r1)}}, noneRing, 2)
+					j, err = ImportState(PortableState{Records: []string{string(r1)}}, k2Ring, 2)
 				} else {
 					var orig Journal
 					if err := orig.Add(k1Ring, "origin", 1, r1); err != nil {
@@ -372,33 +373,56 @@ func TestFiveGapTable(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					j, err = Restore(saved, noneRing)
+					j, err = Restore(saved, k2Ring)
 				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Initially unaccepted -> incomplete.
-				if got, err := ResolveJournal(j, 2, q1, noneRing); err != nil || got.Complete {
+				// Initially unaccepted -> incomplete (row 3).
+				if got, err := ResolveJournal(j, 2, q1, k2Ring); err != nil || got.Complete {
 					t.Fatalf("initial row3 state was complete: %#v %v", got, err)
 				}
-				// Accepting key s1 again while nothing arrives: usable and complete NOW...
-				if got, err := ResolveJournal(j, 3, q1, k1Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
-					t.Fatalf("re-accepted key while nothing arrives not usable: %#v %v", got, err)
+				// Accepting key s1 again while nothing arrives: makes record usable,
+				// does NOT end row 3, and opens row 1 (incomplete until SourcesRead).
+				j.NoteKeyAccepted()
+				if got, err := ResolveJournal(j, 3, q1, k1Ring); err != nil || got.Complete || len(got.Candidates) != 1 {
+					t.Fatalf("re-accepted key while nothing arrives: %#v %v", got, err)
 				}
-				// ...but does NOT end the gap: retiring s1 again MUST still be incomplete!
+				if j.heads[o1.Key].unacceptedAt == 0 || !j.Statement().RefusedKey {
+					t.Fatalf("expected both row3 and row1 open: unacceptedAt=%d stmt=%#v", j.heads[o1.Key].unacceptedAt, j.Statement())
+				}
+				// Retiring s1 again is still incomplete.
 				if got, err := ResolveJournal(j, 4, q1, noneRing); err != nil || got.Complete || len(got.Candidates) != 0 {
-					t.Fatalf("re-accepting key without arrival wrongly ended row3 gap: %#v %v", got, err)
+					t.Fatalf("retiring re-accepted key became complete: %#v %v", got, err)
 				}
-
-				// Now an authentic record of the key at the same sequence arrives -> ENDS the gap!
-				if err := j.Add(k1Ring, "origin", 5, r1); err != nil {
+				// Authentic arrival at the same sequence ends row 3, NOT row 1.
+				if err := j.Add(k2Ring, "origin", 5, r1By2); err != nil {
 					t.Fatal(err)
 				}
-				// Retiring s1 again after authentic arrival MUST be complete!
-				if got, err := ResolveJournal(j, 6, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
-					t.Fatalf("authentic arrival did not end row3 gap: %#v %v", got, err)
+				if j.heads[o1.Key].unacceptedAt != 0 {
+					t.Fatalf("authentic arrival did not end row3 gap")
+				}
+				if got, err := ResolveJournal(j, 6, q1, noneRing); err != nil || got.Complete || len(got.Candidates) != 0 {
+					t.Fatalf("authentic arrival wrongly ended row1 gap: %#v %v", got, err)
+				}
+				// SourcesRead ends row 1.
+				j.SourcesRead(func() bool { return true })
+				if got, err := ResolveJournal(j, 7, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
+					t.Fatalf("SourcesRead did not end row1 gap: %#v %v", got, err)
 				}
 			})
+		}
+
+		// Authentic arrival signed by an already-accepted key ends row 3 directly without opening row 1.
+		jDirect, err := ImportState(PortableState{Records: []string{string(r1)}}, k2Ring, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := jDirect.Add(k2Ring, "origin", 3, r1By2); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ResolveJournal(jDirect, 4, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
+			t.Fatalf("authentic arrival with already-accepted key did not end row3 gap: %#v %v", got, err)
 		}
 	})
 
@@ -656,9 +680,13 @@ func TestRow3EndedByRestartOrHandoverWhenAccepted(t *testing.T) {
 				t.Fatalf("initial unaccepted state: got %#v err=%v, want incomplete", got, err)
 			}
 
-			// Key is accepted again -> usable and complete while accepted.
-			if got, err := ResolveJournal(j, 3, q1, k1Ring); err != nil || !got.Complete || len(got.Candidates) != 1 {
-				t.Fatalf("re-accepted key: got %#v err=%v, want 1 candidate complete", got, err)
+			// Key is accepted again -> usable, does not end row 3, opens row 1 (incomplete).
+			j.NoteKeyAccepted()
+			if got, err := ResolveJournal(j, 3, q1, k1Ring); err != nil || got.Complete || len(got.Candidates) != 1 {
+				t.Fatalf("re-accepted key: got %#v err=%v, want 1 candidate incomplete", got, err)
+			}
+			if j.heads[o1.Key].unacceptedAt == 0 || !j.Statement().RefusedKey {
+				t.Fatalf("expected row 3 and row 1 both open: unacceptedAt=%d stmt=%#v", j.heads[o1.Key].unacceptedAt, j.Statement())
 			}
 
 			// Without a second restart or handover, retiring the key again is incomplete.
@@ -666,8 +694,8 @@ func TestRow3EndedByRestartOrHandoverWhenAccepted(t *testing.T) {
 				t.Fatalf("without second restart/handover, retiring key became complete: %#v %v", got, err)
 			}
 
-			// Second restart while the kept signature is accepted ends the gap:
-			// retiring the key afterwards is complete.
+			// Second restart while the kept signature is accepted ends row 3,
+			// and does NOT end row 1: answers stay incomplete until SourcesRead.
 			saved2, err := j.Save()
 			if err != nil {
 				t.Fatal(err)
@@ -676,18 +704,44 @@ func TestRow3EndedByRestartOrHandoverWhenAccepted(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ResolveJournal(jAfterRestart, 4, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
-				t.Fatalf("after second restart while accepted, retiring key was incomplete: %#v %v", got, err)
+			if jAfterRestart.heads[o1.Key].unacceptedAt != 0 || !jAfterRestart.Statement().RefusedKey {
+				t.Fatalf("second restart while accepted must end row 3 and keep row 1: unacceptedAt=%d stmt=%#v", jAfterRestart.heads[o1.Key].unacceptedAt, jAfterRestart.Statement())
+			}
+			if got, err := ResolveJournal(jAfterRestart, 4, q1, k1Ring); err != nil || got.Complete || len(got.Candidates) != 1 {
+				t.Fatalf("after second restart while accepted, row 1 wrongly ended: %#v %v", got, err)
+			}
+			if got, err := ResolveJournal(jAfterRestart, 4, q1, noneRing); err != nil || got.Complete || len(got.Candidates) != 0 {
+				t.Fatalf("after second restart then retire, row 1 wrongly ended: %#v %v", got, err)
+			}
+			jAfterRestart.SourcesRead(func() bool { return true })
+			if got, err := ResolveJournal(jAfterRestart, 5, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
+				t.Fatalf("after second restart and SourcesRead, retiring key stayed incomplete: %#v %v", got, err)
 			}
 
-			// Handover while the kept signature is accepted ends the gap too:
-			// retiring the key afterwards is complete.
+			// Handover while the kept signature is accepted ends row 3 and NOT row 1 too.
 			jAfterHandover, err := ImportState(roundTripPortable(t, j.Export(k1Ring)), k1Ring, 3)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got, err := ResolveJournal(jAfterHandover, 4, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
-				t.Fatalf("after handover while accepted, retiring key was incomplete: %#v %v", got, err)
+			if jAfterHandover.heads[o1.Key].unacceptedAt != 0 || !jAfterHandover.Statement().RefusedKey {
+				t.Fatalf("handover while accepted must end row 3 and keep row 1: unacceptedAt=%d stmt=%#v", jAfterHandover.heads[o1.Key].unacceptedAt, jAfterHandover.Statement())
+			}
+			if got, err := ResolveJournal(jAfterHandover, 4, q1, k1Ring); err != nil || got.Complete || len(got.Candidates) != 1 {
+				t.Fatalf("after handover while accepted, row 1 wrongly ended: %#v %v", got, err)
+			}
+			jAfterHandover.SourcesRead(func() bool { return true })
+			if got, err := ResolveJournal(jAfterHandover, 5, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
+				t.Fatalf("after handover and SourcesRead, retiring key stayed incomplete: %#v %v", got, err)
+			}
+
+			// Handover from a predecessor with row 3 only (no row 1) to a successor
+			// that already accepts the kept signature ends row 3 with no row 1 gap.
+			cleanSucc, err := ImportState(PortableState{Records: []string{string(r1)}}, k1Ring, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := ResolveJournal(cleanSucc, 4, q1, noneRing); err != nil || !got.Complete || len(got.Candidates) != 0 {
+				t.Fatalf("clean handover where kept signature is accepted did not end row 3: %#v %v", got, err)
 			}
 		})
 	}

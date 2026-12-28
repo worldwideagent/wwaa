@@ -15,6 +15,12 @@ const manifestPath = "/wwap/manifest"
 const alias = "/.well-known/wwap.json"
 const budget = 4 << 20
 
+var fetchTimeout = 5 * time.Second
+var readSourceFile = file
+var newHTTPTransport = func() *http.Transport {
+	return &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384}
+}
+
 func read(r io.Reader, n int) ([]byte, error) {
 	b, e := io.ReadAll(io.LimitReader(r, int64(n)+1))
 	if e != nil {
@@ -33,9 +39,28 @@ func file(name string, n int) ([]byte, error) {
 	defer f.Close()
 	return read(f, n)
 }
+func fetchFile(name string, n int) ([]byte, error) {
+	type result struct {
+		b   []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		b, err := readSourceFile(name, n)
+		ch <- result{b, err}
+	}()
+	timer := time.NewTimer(fetchTimeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.b, r.err
+	case <-timer.C:
+		return nil, wire.Err("READ")
+	}
+}
 func fetch(source string, n int) ([]byte, error) {
 	if !strings.Contains(source, "://") {
-		return file(source, n)
+		return fetchFile(source, n)
 	}
 	u, e := url.Parse(source)
 	if e != nil || u.RawQuery != "" || u.ForceQuery || u.User != nil || u.Fragment != "" || u.RawPath != "" || !wire.IDs(source) {
@@ -51,8 +76,9 @@ func fetch(source string, n int) ([]byte, error) {
 	if u.Path != manifestPath && u.Path != alias {
 		return nil, wire.Err("PATH")
 	}
-	tr := &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384}
-	client := http.Client{Timeout: 5 * time.Second, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	tr := newHTTPTransport()
+	defer tr.CloseIdleConnections()
+	client := http.Client{Timeout: fetchTimeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	r, e := client.Get(u.String())
 	if e != nil {
 		return nil, wire.Err("CONTACT")

@@ -35,6 +35,23 @@ func openRegular(name string) (*os.File, error) {
 	return f, nil
 }
 
+func openState(name string) (*os.File, error) {
+	info, err := os.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, wire.Err("OPEN")
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, wire.Err("OPEN")
+	}
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, wire.Err("OPEN")
+	}
+	return f, nil
+}
+
 func lockStore(path string) (func() error, error) {
 	lockPath := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".lock")
 	if info, err := os.Lstat(lockPath); err == nil && !info.Mode().IsRegular() {

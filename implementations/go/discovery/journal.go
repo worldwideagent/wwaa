@@ -24,8 +24,9 @@ type KeySequence struct {
 }
 
 // Statement reports what the held records alone do not show on a handover:
-// a refused key, dropped signatures with their sequence, known sequences
-// without their records (floors), and an unreadable handed-over record.
+// a refused key or a signing key accepted later (RefusedKey), dropped
+// signatures with their sequence, known sequences without their records
+// (floors), and an unreadable handed-over record.
 type Statement struct {
 	RefusedKey         bool          `json:"refused_key,omitzero"`
 	Dropped            []KeySequence `json:"dropped,omitzero"`
@@ -305,6 +306,17 @@ func (j *Journal) Add(a wire.Auth, source string, now uint64, b []byte) error {
 	return nil
 }
 
+// NoteKeyAccepted records that the authentication profile now accepts a
+// signature that it did not accept before (a new key, a key accepted again, or
+// a key with a wider scope), including a change made while the reader was not
+// running. This opens the first-row gap (all non-impossible answers are
+// incomplete, and Statement().RefusedKey is true) until a complete SourcesRead
+// that began after this call. A change that only takes acceptance away opens
+// no gap.
+func (j *Journal) NoteKeyAccepted() {
+	j.refusedAt = j.curEpoch()
+}
+
 // NotePredecessor records a predecessor's statement of incomplete handover state.
 func (j *Journal) NotePredecessor(s Statement) {
 	if s.RefusedKey {
@@ -335,9 +347,10 @@ func (j *Journal) NotePredecessor(s Statement) {
 // SourcesRead runs read to ingest records from every approved source.
 // Only when read returns true (meaning every source was read completely; a
 // refused record counts as read) do gaps that existed before SourcesRead end
-// (a refused key, a dropped signature, or an unaccepted-record hold from a
-// restart or handover). Any gap that arises during read stays. Floors without
-// records, conflicts, and unreadable handed-over records never end by reading.
+// (a refused key, a signing key accepted later, a dropped signature, or an
+// unaccepted-record hold from a restart or handover). Any gap that arises
+// during read stays. Floors without records, conflicts, and unreadable
+// handed-over records never end by reading.
 func (j *Journal) SourcesRead(read func() bool) {
 	before := j.curEpoch()
 	j.epoch++
@@ -521,6 +534,10 @@ func validKeys(ks []wire.Key) bool {
 	return true
 }
 
+// Restore rebuilds a Journal from saved bytes under authentication profile a.
+// If the authentication profile was changed while the reader was not running
+// so that a accepts any signature the previous profile did not accept, the
+// caller MUST call NoteKeyAccepted on the restored journal.
 func Restore(b []byte, a wire.Auth) (*Journal, error) {
 	var top map[string]wire.Raw
 	if a == nil || wire.Decode(b, &top) != nil || top == nil {

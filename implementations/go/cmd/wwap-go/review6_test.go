@@ -51,13 +51,13 @@ func TestSaveSyncsDirectoryAndChecksErrors(t *testing.T) {
 		syncedDir = d
 		return orig(d)
 	}
-	if err := save(path, j, true); err != nil {
+	if err := save(path, j, wire.Pins{}, true); err != nil {
 		t.Fatalf("save init failed: %v", err)
 	}
 	if calls != 1 || syncedDir != filepath.Clean(dir) {
 		t.Fatalf("save init did not sync dir: calls=%d dir=%q want=%q", calls, syncedDir, filepath.Clean(dir))
 	}
-	if err := save(path, j, false); err != nil {
+	if err := save(path, j, wire.Pins{}, false); err != nil {
 		t.Fatalf("save update failed: %v", err)
 	}
 	if calls != 2 || syncedDir != filepath.Clean(dir) {
@@ -66,7 +66,7 @@ func TestSaveSyncsDirectoryAndChecksErrors(t *testing.T) {
 
 	// Negative: directory sync error fails save instead of reporting success.
 	syncDirectory = func(string) error { return errors.New("disk sync failed") }
-	if err := save(path, j, false); err == nil || err.Error() != "STATE_SYNC" {
+	if err := save(path, j, wire.Pins{}, false); err == nil || err.Error() != "STATE_SYNC" {
 		t.Fatalf("save ignored dir sync error: %v", err)
 	}
 }
@@ -264,7 +264,7 @@ func TestConcurrentDiscoverTwoRealProcesses(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d read final state: %v", round, err)
 		}
-		j, err := discovery.Restore(saved, req.Pins)
+		j, _, _, err := loadStore(saved, req.Pins)
 		if err != nil {
 			t.Fatalf("round %d restore final state: %v", round, err)
 		}
@@ -326,7 +326,7 @@ func TestConcurrentDiscoverTwoRealProcesses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("after kill read state: %v", err)
 	}
-	j, err := discovery.Restore(saved, req.Pins)
+	j, _, _, err := loadStore(saved, req.Pins)
 	if err != nil {
 		t.Fatalf("after kill restore: %v", err)
 	}

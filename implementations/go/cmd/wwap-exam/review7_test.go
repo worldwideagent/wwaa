@@ -165,7 +165,22 @@ func TestDirectoryHandoverAndAllSourcesSteps(t *testing.T) {
 			"floors":     []any{},
 			"unreadable": false,
 		}
-		// Handover while key 0 is NOT trusted -> trust key 0 (nothing arrives) -> retire key 0 again -> MUST be incomplete!
+		// Handover while key 0 is NOT trusted -> trust key 0 (nothing arrives) -> usable and incomplete (row 1 + row 3).
+		ansUsable := mustCallOK(t, "directory.run", map[string]any{
+			"now":   1999999000,
+			"trust": []any{},
+			"steps": []map[string]any{
+				{"handover": ho},
+				{"trust": trAll[:1]},
+			},
+			"query": qOwn,
+		})
+		mUsable := ansUsable.Value.(discovery.Matches)
+		if mUsable.Complete || len(mUsable.Candidates) != 1 {
+			t.Fatalf("reaccepting key after handover: got %#v, want 1 candidate incomplete", mUsable)
+		}
+
+		// Retiring key 0 again is still incomplete.
 		ans := mustCallOK(t, "directory.run", map[string]any{
 			"now":   1999999000,
 			"trust": []any{},
@@ -178,11 +193,12 @@ func TestDirectoryHandoverAndAllSourcesSteps(t *testing.T) {
 		})
 		m := ans.Value.(discovery.Matches)
 		if m.Complete || len(m.Candidates) != 0 {
-			t.Fatalf("reaccepting key without arrival ended row3 gap: %#v", m)
+			t.Fatalf("reaccepting key without arrival ended gap: %#v", m)
 		}
 
-		// With an authentic ingest at same sequence while key 0 is trusted -> retiring key 0 again IS complete!
-		ansEnd := mustCallOK(t, "directory.run", map[string]any{
+		// Accepting key 0 later opens row 1, so ingesting recs[0] ends row 3
+		// but NOT row 1 -> still incomplete until all_sources.
+		ansRow1Stays := mustCallOK(t, "directory.run", map[string]any{
 			"now":   1999999000,
 			"trust": []any{},
 			"steps": []map[string]any{
@@ -193,9 +209,25 @@ func TestDirectoryHandoverAndAllSourcesSteps(t *testing.T) {
 			},
 			"query": qOwn,
 		})
+		if m1 := ansRow1Stays.Value.(discovery.Matches); m1.Complete || len(m1.Candidates) != 0 {
+			t.Fatalf("ingest wrongly ended row1 gap from later-accepted key: %#v", m1)
+		}
+
+		// With key 1 already trusted from the start, an authentic ingest signed
+		// by key 1 ends row 3 without opening row 1 -> retiring key 1 IS complete.
+		ansEnd := mustCallOK(t, "directory.run", map[string]any{
+			"now":   1999999000,
+			"trust": trAll[1:2],
+			"steps": []map[string]any{
+				{"handover": ho},
+				{"ingest": recs[1], "source": "a"},
+				{"trust": []any{}},
+			},
+			"query": qOwn,
+		})
 		mEnd := ansEnd.Value.(discovery.Matches)
 		if !mEnd.Complete || len(mEnd.Candidates) != 0 {
-			t.Fatalf("authentic arrival did not end row3 gap: %#v", mEnd)
+			t.Fatalf("authentic arrival with already-trusted key did not end row3 gap: %#v", mEnd)
 		}
 	})
 

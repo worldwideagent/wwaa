@@ -277,7 +277,7 @@ func TestHeldConflictStaysConflictWhenAllKeysRetired(t *testing.T) {
 	got, err := Resolve(2, []Step{
 		{Ingest: &ra, Source: "origin"},
 		{Ingest: &rb, Source: "origin"},
-		{Auth: none},
+		ReplaceAuth(none, false),
 	}, q, both)
 	if err != nil || got.Complete || len(got.Candidates) != 0 {
 		t.Fatalf("retired conflict before restart became complete: %#v %v", got, err)
@@ -287,27 +287,56 @@ func TestHeldConflictStaysConflictWhenAllKeysRetired(t *testing.T) {
 	got, err = Resolve(2, []Step{
 		{Ingest: &ra, Source: "origin"},
 		{Ingest: &rb, Source: "origin"},
-		{Auth: none},
+		ReplaceAuth(none, false),
 		{Restart: true},
 	}, q, both)
 	if err != nil || got.Complete || len(got.Candidates) != 0 {
 		t.Fatalf("retired conflict after restart became complete: %#v %v", got, err)
 	}
 
-	// Positive: authentic higher sequence ends the conflict even after both original keys retired and restart.
+	// Positive: authentic higher sequence signed by an already-trusted key ends
+	// the conflict even after both original keys retired and restart.
 	next := a
 	next.Sequence = 2
 	rNext := string(mustReviewSign(t, next, s3))
+	allThree := keyRing{publicKey(s1), publicKey(s2), publicKey(s3)}
 	got, err = Resolve(2, []Step{
 		{Ingest: &ra, Source: "origin"},
 		{Ingest: &rb, Source: "origin"},
-		{Auth: none},
+		ReplaceAuth(third, false),
 		{Restart: true},
-		{Auth: third},
 		{Ingest: &rNext, Source: "origin"},
-	}, q, both)
+	}, q, allThree)
 	if err != nil || !got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 2 {
 		t.Fatalf("higher sequence did not end retired conflict: %#v %v", got, err)
+	}
+
+	// When s3 is accepted later instead, the higher sequence ends the conflict
+	// (making seq 2 usable), while the first-row gap keeps answers incomplete
+	// until all sources are read again.
+	empty := []string{}
+	got, err = Resolve(2, []Step{
+		{Ingest: &ra, Source: "origin"},
+		{Ingest: &rb, Source: "origin"},
+		ReplaceAuth(none, false),
+		{Restart: true},
+		ReplaceAuth(third, true),
+		{Ingest: &rNext, Source: "origin"},
+	}, q, both)
+	if err != nil || got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 2 {
+		t.Fatalf("higher sequence with later-accepted key: %#v %v", got, err)
+	}
+	got, err = Resolve(2, []Step{
+		{Ingest: &ra, Source: "origin"},
+		{Ingest: &rb, Source: "origin"},
+		ReplaceAuth(none, false),
+		{Restart: true},
+		ReplaceAuth(third, true),
+		{Ingest: &rNext, Source: "origin"},
+		{AllSources: &empty},
+	}, q, both)
+	if err != nil || !got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 2 {
+		t.Fatalf("all_sources after later-accepted key: %#v %v", got, err)
 	}
 }
 
@@ -710,10 +739,17 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if got := len(restored.Portable(only2)); got != 2 {
 			t.Fatalf("restart dropped kept retired signature: got %d, want 2", got)
 		}
-		// Later s2 is retired and s1 is accepted again: record is usable again.
+		// Later s2 is retired and s1 is accepted again: record is usable again,
+		// and accepting s1 opens the first-row gap until sources are read again.
+		restored.NoteKeyAccepted()
 		got, err := ResolveJournal(restored, 3, q, only1)
+		if err != nil || got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("re-accepted signature after restart: %#v %v", got, err)
+		}
+		restored.SourcesRead(func() bool { return true })
+		got, err = ResolveJournal(restored, 4, q, only1)
 		if err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("re-accepted signature after restart was not usable: %#v %v", got, err)
+			t.Fatalf("re-accepted signature after SourcesRead: %#v %v", got, err)
 		}
 
 		// Export while s1 is retired and s2 is accepted; import into successor.
@@ -725,9 +761,15 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		imp.NoteKeyAccepted()
 		got, err = ResolveJournal(imp, 3, q, only1)
+		if err != nil || got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("re-accepted signature after import: %#v %v", got, err)
+		}
+		imp.SourcesRead(func() bool { return true })
+		got, err = ResolveJournal(imp, 4, q, only1)
 		if err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("re-accepted signature after import was not usable: %#v %v", got, err)
+			t.Fatalf("re-accepted signature after import and SourcesRead: %#v %v", got, err)
 		}
 	})
 
@@ -785,16 +827,24 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 				if err != nil || got.Complete || len(got.Candidates) != 0 {
 					t.Fatalf("all retired became usable or complete: %#v %v", got, err)
 				}
-				// When any kept key (including the last) is accepted again, record is usable and complete.
+				// When any kept key (including the last) is accepted again, record is
+				// usable and incomplete (row 1 gap) until sources are read again.
 				for i, s := range seeds {
+					fresh := build()
+					fresh.NoteKeyAccepted()
 					one := keyRing{publicKey(s)}
-					got, err := ResolveJournal(cur, 5, q, one)
-					if err != nil || !got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 1 {
-						t.Fatalf("re-accepted key %d was not usable: %#v %v", i, got, err)
+					got, err := ResolveJournal(fresh, 5, q, one)
+					if err != nil || got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 1 {
+						t.Fatalf("re-accepted key %d: %#v %v", i, got, err)
 					}
-					reExp := cur.Export(one)
-					if reExp.Statement.Incomplete() || len(reExp.Records) != 3 {
+					reExp := fresh.Export(one)
+					if !reExp.Statement.RefusedKey || len(reExp.Records) != 3 {
 						t.Fatalf("re-export with re-accepted key %d: len=%d stmt=%#v", i, len(reExp.Records), reExp.Statement)
+					}
+					fresh.SourcesRead(func() bool { return true })
+					got, err = ResolveJournal(fresh, 6, q, one)
+					if err != nil || !got.Complete || len(got.Candidates) != 1 || got.Candidates[0].Sequence != 1 {
+						t.Fatalf("re-accepted key %d after SourcesRead: %#v %v", i, got, err)
 					}
 				}
 			})
@@ -897,22 +947,42 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 			if got := len(cur.Portable(none)); got != 8 {
 				t.Fatalf("%s of 8 retired signatures: got %d, want 8", name, got)
 			}
-			got, err := ResolveJournal(cur, 10, q, keyRing{publicKey(seeds[7])})
+			// Check the 8th retired signature becomes usable on a copy when accepted again (row 1 gap open).
+			savedCopy, err := cur.Save()
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyJ, err := Restore(savedCopy, none)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyJ.NoteKeyAccepted()
+			got, err := ResolveJournal(copyJ, 10, q, keyRing{publicKey(seeds[7])})
+			if err != nil || got.Complete || len(got.Candidates) != 1 {
+				t.Fatalf("%s: 8th retired signature when accepted again: %#v %v", name, got, err)
+			}
+			copyJ.SourcesRead(func() bool { return true })
+			got, err = ResolveJournal(copyJ, 11, q, keyRing{publicKey(seeds[7])})
 			if err != nil || !got.Complete || len(got.Candidates) != 1 {
-				t.Fatalf("%s: 8th retired signature did not become usable: %#v %v", name, got, err)
+				t.Fatalf("%s: 8th retired signature after SourcesRead: %#v %v", name, got, err)
 			}
 		}
 
 		// After restarting with 8 retired signatures, a 9th accepted signature replaces one and stays at 8.
 		only9th := keyRing{publicKey(seeds[8])}
+		restored8.NoteKeyAccepted()
 		if err := restored8.Add(only9th, "origin", 11, []byte(records[8])); err != nil {
 			t.Fatal(err)
 		}
 		if got := len(restored8.Portable(only9th)); got != 8 {
 			t.Fatalf("replacement after restart kept %d, want 8", got)
 		}
-		if got, err := ResolveJournal(restored8, 11, q, only9th); err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("replacement after restart not usable: %#v %v", got, err)
+		if got, err := ResolveJournal(restored8, 11, q, only9th); err != nil || got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("replacement after restart with later-accepted key: %#v %v", got, err)
+		}
+		restored8.SourcesRead(func() bool { return true })
+		if got, err := ResolveJournal(restored8, 12, q, only9th); err != nil || !got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("replacement after restart and SourcesRead: %#v %v", got, err)
 		}
 
 		// ImportState with 10 unaccepted signatures caps at 8 and marks dropped.
@@ -926,8 +996,9 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 		if len(imp10None.Statement().Dropped) != 1 {
 			t.Fatal("import of 10 unaccepted signatures did not record drop")
 		}
-		if got, err := ResolveJournal(imp10None, 10, q, keyRing{publicKey(seeds[7])}); err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("8th kept unaccepted signature not usable: %#v %v", got, err)
+		imp10None.NoteKeyAccepted()
+		if got, err := ResolveJournal(imp10None, 10, q, keyRing{publicKey(seeds[7])}); err != nil || got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("8th kept unaccepted signature when accepted again: %#v %v", got, err)
 		}
 		if got, err := ResolveJournal(imp10None, 10, q, keyRing{publicKey(seeds[9])}); err != nil || got.Complete || len(got.Candidates) != 0 {
 			t.Fatalf("dropped 10th signature was not incomplete: %#v %v", got, err)
@@ -953,13 +1024,15 @@ func TestAllKeptSignaturesSurviveRestartAndHandover(t *testing.T) {
 				t.Fatalf("accepted signature %d was not prioritized on import: %#v %v", idx, got, err)
 			}
 		}
-		// Previously unaccepted kept signature (index 0) works when re-accepted.
-		if got, err := ResolveJournal(impMixed, 10, q, keyRing{publicKey(seeds[0])}); err != nil || !got.Complete || len(got.Candidates) != 1 {
-			t.Fatalf("kept unaccepted signature 0 not usable when re-accepted: %#v %v", got, err)
-		}
 		// When none of the 8 kept signatures is accepted, dropped flag keeps answer incomplete.
 		if got, err := ResolveJournal(impMixed, 10, q, none); err != nil || got.Complete || len(got.Candidates) != 0 {
 			t.Fatalf("mixed import with dropped signatures became complete when none accepted: %#v %v", got, err)
+		}
+		// Previously unaccepted kept signature (index 0) is usable when accepted again,
+		// and incomplete until sources are read again.
+		impMixed.NoteKeyAccepted()
+		if got, err := ResolveJournal(impMixed, 10, q, keyRing{publicKey(seeds[0])}); err != nil || got.Complete || len(got.Candidates) != 1 {
+			t.Fatalf("kept unaccepted signature 0 when accepted again: %#v %v", got, err)
 		}
 
 		// Conflict with 9 signatures on Body A and 9 on Body B: caps at 8 per body (16 total).

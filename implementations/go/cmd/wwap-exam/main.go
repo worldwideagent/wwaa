@@ -69,6 +69,80 @@ type trusted struct {
 }
 type trust []trusted
 
+type trustQuad struct {
+	publicKey string
+	issuer    string
+	role      string
+	audience  string
+}
+
+type capSet struct {
+	all  bool
+	caps map[string]bool
+}
+
+func trustAllowed(t trust) map[trustQuad]*capSet {
+	out := make(map[trustQuad]*capSet)
+	for _, e := range t {
+		if e.Capabilities != nil && len(*e.Capabilities) == 0 {
+			continue
+		}
+		for _, role := range e.Roles {
+			for _, aud := range e.Audiences {
+				q := trustQuad{
+					publicKey: e.PublicKey,
+					issuer:    e.Issuer,
+					role:      role,
+					audience:  aud,
+				}
+				cs := out[q]
+				if cs == nil {
+					cs = &capSet{}
+					out[q] = cs
+				}
+				if e.Capabilities == nil {
+					cs.all = true
+					cs.caps = nil
+					continue
+				}
+				if cs.all {
+					continue
+				}
+				if cs.caps == nil {
+					cs.caps = make(map[string]bool, len(*e.Capabilities))
+				}
+				for _, c := range *e.Capabilities {
+					cs.caps[c] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+func trustAcceptsMore(oldTrust, newTrust trust) bool {
+	oldAllowed := trustAllowed(oldTrust)
+	newAllowed := trustAllowed(newTrust)
+	for q, newCaps := range newAllowed {
+		oldCaps := oldAllowed[q]
+		if oldCaps == nil {
+			return true
+		}
+		if oldCaps.all {
+			continue
+		}
+		if newCaps.all {
+			return true
+		}
+		for c := range newCaps.caps {
+			if !oldCaps.caps[c] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Verify implements the examination authentication profile. Signature text is
 // decoded here, never by the wire library.
 func (t trust) Verify(k wire.Key, message []byte, signature string) error {
@@ -403,7 +477,7 @@ func parseExamState(raw wire.Raw) (discovery.PortableState, error) {
 	}, nil
 }
 
-func parseExamSteps(raw wire.Raw) ([]discovery.Step, error) {
+func parseExamSteps(raw wire.Raw, initial trust) ([]discovery.Step, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, wire.Err("SCHEMA")
@@ -413,6 +487,7 @@ func parseExamSteps(raw wire.Raw) ([]discovery.Step, error) {
 		return nil, wire.Err("SCHEMA")
 	}
 	out := make([]discovery.Step, 0, len(items))
+	curTrust := initial
 	for i, item := range items {
 		obj, ok := decodeObject(item)
 		if !ok {
@@ -444,7 +519,9 @@ func parseExamSteps(raw wire.Raw) ([]discovery.Step, error) {
 				if err != nil {
 					return nil, err
 				}
-				out = append(out, discovery.Step{Auth: tr})
+				widened := trustAcceptsMore(curTrust, tr)
+				curTrust = tr
+				out = append(out, discovery.ReplaceAuth(tr, widened))
 			} else if v, present := obj["handover"]; present {
 				if i != 0 {
 					return nil, wire.Err("SCHEMA")
@@ -562,7 +639,7 @@ func do(op string, raw wire.Raw) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		steps, err := parseExamSteps(stepsRaw)
+		steps, err := parseExamSteps(stepsRaw, tr)
 		if err != nil {
 			return nil, err
 		}
