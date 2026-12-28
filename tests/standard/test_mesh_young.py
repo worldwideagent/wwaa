@@ -141,7 +141,9 @@ def turns(timer, count, *, live=1, copies=0, work=(PUBLISH, COPY, CHECK, EXPLORE
 
 def test_a_new_node_tries_and_publishes_in_its_first_12_actions():
     made = turns(upkeep.Timer(NOW), 17)
-    assert made[:12] == [(CANDIDATE, (1, 3)), (PUBLISH, (1, 3))] * 6
+    # On first contact the node publishes even on the candidate turn.
+    assert made[:2] == [(PUBLISH, (1, 3))] * 2
+    assert made[2:12] == [(CANDIDATE, (1, 3)), (PUBLISH, (1, 3))] * 5
     # EXPLORE was last. PUBLISH still has its ordinary turn after startup.
     assert made[12:] == [(CANDIDATE, (5, 15)), (PUBLISH, (5, 15)), (CANDIDATE, (5, 15)), (COPY, (5, 15)),
                          (CANDIDATE, (5, 15))]
@@ -183,7 +185,7 @@ def test_before_its_first_contact_a_node_only_tries_candidates_and_counts_nothin
     for _ in range(100):
         assert timer.next([PUBLISH], 0, NOW, 0, met=False) == CANDIDATE and timer.wait(0, 0, 0) == (5, 15)
     assert timer.hurried == () and not timer.new
-    assert timer.wait(0, 1, 0) == (1, 3)        # The last action made the first contact.
+    assert timer.wait(0, 1, 0) == (0, 0)        # The last action made the first contact.
     # Once it has met somebody, being alone again counts like everything else.
     timer.next([PUBLISH], 1, NOW, 0)
     waits = [timer.wait(0, 1, 0)]
@@ -207,9 +209,9 @@ def test_a_program_that_starts_again_within_an_hour_goes_on_counting():
     timer = upkeep.Timer(NOW)
     turns(timer, 5)
     assert timer.hurried == (NOW,) * 5
-    again = upkeep.Timer(later(3600), timer.hurried)
-    assert [wait for _, wait in turns(again, 8, at=later(3600))] == [(1, 3)] * 7 + [(5, 15)]
-    assert upkeep.Timer(later(3601), timer.hurried).hurried == ()
+    again = upkeep.Timer(later(3599), timer.hurried)
+    assert [wait for _, wait in turns(again, 8, at=later(3599))] == [(1, 3)] * 7 + [(5, 15)]
+    assert upkeep.Timer(later(3600), timer.hurried).hurried == ()
     # A clock that was set back does not begin the hour again, and one that was years ahead does not last for years.
     assert len(upkeep.Timer(later(-60), timer.hurried).hurried) == 5
     assert not upkeep.Timer(later(days=-400), timer.hurried).hurried
@@ -231,7 +233,7 @@ def test_nobody_hurries_more_than_12_times_in_an_hour(seed):
         assert timer.new or not waits[-1]
         assert len(timer.hurried) <= 12
         at += draw.uniform(*wait)
-    assert all(later_ - first > 3600 for first, later_ in zip(hurried, hurried[12:])) and len(hurried) > 24
+    assert all(later_ - first >= 3600 for first, later_ in zip(hurried, hurried[12:])) and len(hurried) > 24
 
 
 # Which key is next, and who should have a copy, MSH-035 and MSH-036

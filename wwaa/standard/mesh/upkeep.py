@@ -42,17 +42,28 @@ class Timer:
         more than 12 times in an hour.
         """
         again = timedelta(seconds=rules.NEW_NODE_AGAIN_AFTER)
-        self._hurried = [time for time in hurried if abs(started - time) <= again][-rules.NEW_NODE_ACTIONS:]
+        self._hurried = [time for time in hurried if abs(started - time) < again][-rules.NEW_NODE_ACTIONS:]
         self._actions = len(self._hurried)
         self._met = bool(self._hurried)
+        self._first = True
         self._new = False
         self._last = last
         self._few = 0
 
     @property
     def hurried(self) -> tuple[datetime, ...]:
-        """When the node acted as a new one, at most 12 instants. Store them before you carry out an action."""
+        """Instants of the first 12 live turns, including those with enough contacts and copies."""
         return tuple(self._hurried)
+
+    def card(self) -> None:
+        """A card from a person restarts the count. The first contact still occurs once per start."""
+        self._hurried.clear()
+        self._actions = 0
+
+    def publish_first(self, live: int, fewest_copies: int | None) -> bool:
+        """The first live turn since this start can borrow even a candidate turn (MSH-036)."""
+        return (self._first and live > 0 and self._actions < rules.NEW_NODE_ACTIONS
+                and fewest_copies is not None and fewest_copies < rules.NEW_NODE_COPIES)
 
     def next(self, work: Collection[int], live: int, at: datetime, fewest_copies: int | None = None, *,
              met: bool = True) -> int | None:
@@ -70,11 +81,14 @@ class Timer:
         self._met = self._met or met
         if not self._met:
             return CANDIDATE
-        self._actions += bool(live)
+        first = self.publish_first(live, fewest_copies)
+        if live:
+            self._first = False
+            self._actions += 1
+            if self._actions <= rules.NEW_NODE_ACTIONS:
+                self._hurried.append(at)
         self._new = self._is_new(live, fewest_copies)
-        if self._new:
-            self._hurried.append(at)
-        task = next_task(self._last, work, live, self._few, self._new)
+        task = next_task(self._last, work, live, self._few, self._new, first=first)
         self._few = 0 if live >= rules.FEW_CONTACTS else self._few + 1
         if task == "candidate":
             return CANDIDATE
@@ -101,10 +115,11 @@ class Timer:
              capacity_bits: float | None = None) -> tuple[float, float]:
         """`wait_after` for the last action, with the contacts and copies that are there after it.
 
-        After the action that made the first contact the wait is already that of a new node.
+        If the first contact enables immediate publication, the next turn has no wait.
         """
         new = self._new if self._met else live > 0
-        return wait_after(moved, live, capacity_bits, new=new and self._is_new(live, fewest_copies))
+        return wait_after(moved, live, capacity_bits, new=new and self._is_new(live, fewest_copies),
+                          first=self.publish_first(live, fewest_copies))
 
 
 def most_bytes(live: int) -> int:
