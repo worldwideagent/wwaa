@@ -1,19 +1,22 @@
 """Caller decisions from the Ledger draft, independent of the reference checker."""
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from wwaa.standard import identity, records
-from wwaa.standard.encoding import b64, digest, parse_time, raw_digest, unb64
+from wwaa.standard.encoding import b64, canonical, digest, format_time, parse_time, raw_digest, unb64
 from wwaa.standard.errors import Refused
 from wwaa.standard.ledger import (
     authority,
+    book,
     certificates,
     conflicts,
     forms,
     groups,
     histories,
     listing,
+    pauses,
     purchases,
     reads,
     replacements,
@@ -197,16 +200,49 @@ def listed(case):
                                            proofs=case["proofs"], extended=case["extended"])}
 
 
+def pause(case):
+    if "entry" in case:
+        covered = [parse_time(t) if t is not None else None for t in case["last_covered"]]
+        pauses.check_entry(case["entry"], covered, case["pulse_seconds"])
+        return {"accepted": True}
+    due, passes = pauses.deadline(parse_time(case["date"]), case["entries"], case["term"],
+                                  quoted_term=case.get("quoted_term"))
+    return {"date": format_time(due), "passes": format_time(passes)}
+
+
+def entries(case):
+    group = "older-ledgers" if "book_record" in case else "books"
+
+    def paper(value):
+        return GROUPS[group]["records"][value] if isinstance(value, str) else value
+
+    first = paper(case["steps"][0]["entry"])
+    copy = (book.Book.from_term(paper(case["book_record"])) if "book_record" in case
+            else book.Book(first["book"]))
+    answers = []
+    for step in case["steps"]:
+        try:
+            copy.enter(paper(step["entry"]))
+            result = copy.summary()
+            if "rows" in step["expect"]:
+                result["rows"] = sorted(copy.rows(), key=canonical)
+        except Refused as error:
+            result = {"error": error.code}
+        answers.append(result)
+    return answers
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
-       "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed}
+       "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
+       "pauses": pause, "books": entries, "older-ledgers": entries}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 628
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 736
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -215,7 +251,8 @@ def test_case(name, case):
         actual = RUN[name](case)
     except Refused as error:
         actual = {"error": error.code}
-    assert actual == case["expect"]
+    expected = [step["expect"] for step in case["steps"]] if "steps" in case else case["expect"]
+    assert actual == expected
 
 
 def test_core_alone_cannot_accept_ledger_evidence():
@@ -533,3 +570,74 @@ def test_a_public_list_requires_positions_in_the_verified_evidence(proof):
     case = next(c for c in data["cases"] if c["id"] == "proof-of-the-covered-one-stays")
     with pytest.raises(Refused, match="BINDING_MISMATCH"):
         listing.kept_positions(case["listed"], [data["records"]["first"]], proofs=[proof])
+
+
+def test_a_pause_and_its_name_must_agree():
+    case = next(c for c in GROUPS["pauses"]["cases"] if c["id"] == "payment-states-the-pause")
+    row = case["entry"]
+    start = parse_time(row["since"])
+    for changed in (dict(row, names=[]), dict(row, since=None), dict(row, names=row["names"] * 2),
+                    dict(row, names=[dict(row["names"][0], until=row["recorded_at"])])):
+        with pytest.raises(Refused) as refusal:
+            pauses.check_entry(changed, [start, None], case["pulse_seconds"])
+        assert refusal.value.code == "BINDING_MISMATCH"
+    with pytest.raises(Refused) as refusal:
+        pauses.check_entry(row, [start + timedelta(minutes=i) for i in (2, 1, 0)], case["pulse_seconds"])
+    assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_a_quoted_wait_keeps_a_date_open_at_the_first_second_of_a_pause():
+    slow = dict(members=["a", "b", "c", "d"], quorum=3, silent_seconds=600, pulse_seconds=3600)
+    fast = dict(slow, pulse_seconds=10)
+    start = parse_time("2027-03-01T10:00:00Z")
+    due = start - timedelta(minutes=95)
+    history = [dict(since=format_time(start), recorded_at=format_time(start + timedelta(minutes=10)))]
+    assert pauses.deadline(due, history, fast)[0] == due
+    for term, quoted in ((fast, slow), (slow, fast), (slow, None)):
+        moved, passes = pauses.deadline(due, iter(history), term, quoted_term=quoted)
+        assert moved == due + timedelta(minutes=70)
+        assert passes == start + timedelta(minutes=70)
+
+
+def test_refused_entry_preserves_the_previous_snapshot_and_names():
+    deposit, hold = (GROUPS["books"]["records"][name] for name in ("deposit", "hold"))
+    copy = book.Book(deposit["book"])
+    copy.enter(deposit)
+    before = copy.summary(), copy.rows()
+    # A bad working-key total is detected after applying postings and names.
+    bad = dict(hold, spent=[dict(hold["spent"][0], delta="-1")])
+    with pytest.raises(Refused) as refusal:
+        copy.enter(bad)
+    assert refusal.value.code == "BINDING_MISMATCH"
+    assert (copy.summary(), copy.rows()) == before
+    copy.enter(hold)
+    assert copy.summary()["size"] == "2"
+
+
+def test_payment_copies_keep_their_own_open_numbers():
+    import copy
+
+    case = next(c for c in GROUPS["books"]["cases"] if c["id"] == "open-numbers-are-full")
+    start = GROUPS["books"]["records"]["deposit"]
+    local = book.Book(start["book"])
+    local.enter(start)
+    local.enter(case["steps"][1]["entry"])
+    entry = copy.deepcopy(case["steps"][2]["entry"])
+    local.enter(entry)
+    before = local.summary()
+    entry["from"]["open"].clear()
+    next(row for row in local.rows() if row["row"] == "book")["open"].clear()
+    assert local.summary() == before
+    local.enter(case["steps"][-1]["entry"])
+
+
+def test_payment_number_must_fit_before_enumerating_gaps():
+    from wwaa.standard.ledger.movements import after_decision
+
+    with pytest.raises(Refused) as refusal:
+        after_decision(["0"], "9999999999999999999")
+    assert refusal.value.code == "BINDING_MISMATCH"
+    numbers = after_decision(["0"], "256")
+    assert len(numbers) == 257
+    assert after_decision(numbers, "0") == numbers[1:]
+    assert after_decision(numbers, "257")[-1] == "258"
