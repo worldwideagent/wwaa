@@ -190,7 +190,8 @@ class MeshNode:
 
         `only` narrows them down, for example `{"kinds": ["assistance"], "languages": ["is"]}`.
         `Findings.report` says how many nodes answered. An empty result never proves that there
-        is no such offer. An offer is signed, but nobody has checked that it is true.
+        is no such offer. Check Findings.withdrawals for signed withdrawals.
+        An offer is signed, but nobody has checked that it is true.
         """
         return self._do(lambda core: core.find(topic, wanted=wanted, only=only))
 
@@ -328,11 +329,16 @@ class MeshNode:
         Returns a pack with the goodbyes that nobody has taken yet, or None. Anybody can hand
         them over later. You can `join` again whenever you like.
         """
-        pack = self._do(lambda core: core.leave(), on=False)
-        self._stop_server()
-        self._memory.change({(STATE, _PART): None})
-        self._core = self._make(Settings(mesh=self.mesh))
-        return pack
+        # A restart during the goodbye must not reopen the listener (MSH-052, MSH-053).
+        self._look(lambda _: self._memory.change({(STATE, _PART): None}))
+        try:
+            return self._do(lambda core: core.leave(), on=False)
+        except BaseException:
+            self._do(lambda core: core.stop(), on=False)
+            raise
+        finally:
+            self._stop_server()
+            self._core = self._make(Settings(mesh=self.mesh))
 
     # Without a network, MSH-049
 

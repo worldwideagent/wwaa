@@ -92,6 +92,48 @@ infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
 
+## Check a withdrawal on three hosts
+
+Run `python -m pytest -q tests/test_mesh_segment.py` for a loopback check.
+It uses fresh identities, real signatures, temporary stores and HTTPS. A
+holder stores an offer, the publisher stops, the holder reopens and a fresh
+reader checks the exact revision. The same steps repeat for its withdrawal.
+An unrelated topic returns neither record. The two readers use only the
+holder's initial card.
+
+To separate the roles, install this draft on each host. Use an isolated
+test network with synchronized clocks. Let the holder talk to both peers,
+and keep the reader and publisher apart. Replace the example addresses with
+the two hosts' own addresses. Each command runs on its respective host.
+The holder and publisher each start a test directory with a listener on
+port 8443 and keep public records just for this exercise. The reader
+only asks questions. The programs discard their temporary stores on exit.
+
+```sh
+python tests/test_mesh_segment.py --role holder --address 192.0.2.1
+python tests/test_mesh_segment.py --role publisher --address 192.0.2.2
+python tests/test_mesh_segment.py --role reader
+```
+
+Pass one line of JSON at a time using a separate console. Keep the first
+line from the holder, its invitation. Give it to the publisher. Then follow
+these steps twice.
+
+1. Copy the publisher's line to the holder. Wait for `stored` with the same digest.
+2. Enter `null` at the publisher. After `offline`, enter `null` at the holder.
+3. Check that the holder returns `reopened` with the same digest. Give the
+   **original invitation** to the reader on the first pass and `null` on the second.
+4. Compare `read` with the digest for this pass. Expect `withdrawn` to be false
+   then true. After the first pass enter `null` at the publisher to resume.
+   After the second pass enter `null` at all three consoles to exit.
+
+`find(topic).records` lists active offers. A signed higher revision in
+`find(topic).withdrawals` retires a cached offer of the same issuer and
+listing ID. A miss alone proves no withdrawal. Check the report for how
+many nodes and address groups answered. This small test can run in one
+address group and proves no diversity. Before acting on a listing, check
+with its issuer as MSH-033 requires.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.

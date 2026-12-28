@@ -6,19 +6,19 @@ import ssl
 import time
 
 import pytest
-
 from standard.core_support import use_marks
-from wwaa import LocalNetwork, keys, signing
+from wwaa import LocalNetwork
 from wwaa.errors import Unreachable
 from wwaa.mesh import MeshError, MeshNode
 from wwaa.mesh.asking import WrongKey
 from wwaa.mesh.base import question
 from wwaa.mesh.https import Https, MeshServer, _group_in, certificate, secret_prefix
+from wwaa.mesh.memory import STATE
+from wwaa.mesh.node import _PART
 from wwaa.mesh.words import ABOUT_TAKING_PART
 from wwaa.standard import suites
 from wwaa.standard.encoding import b64, canonical, digest
 from wwaa.standard.errors import Refused
-from wwaa.standard.mesh import bundled, forms
 from wwaa.standard.mesh.names import Region
 
 HERE = "127.0.0.1"
@@ -26,16 +26,9 @@ MESH = "cHJpdmF0ZS13b3Jrc2hvcA"
 """A private mesh, because records of the public one never lead to an address of this computer."""
 
 
-class _Registries:
-    registry = staticmethod(bundled.entries)
-
-
 @pytest.fixture(autouse=True)
-def _signers_know_the_mesh(monkeypatch):
-    """The signer and the key folder read the registries with the entries of WWAP Mesh (MSH-060)."""
-    monkeypatch.setattr(signing, "data", _Registries)
-    monkeypatch.setattr(keys, "data", _Registries)
-    monkeypatch.setattr(signing.records, "check", _check(signing.records.check))
+def _test_signatures(monkeypatch):
+    """Use normal registry and form checks with either test or real signatures."""
     if os.environ.get("WWAA_REAL_MESH_SIGNATURES") == "1":
         return
     # Signatures are hashes here. The real ones take a second each without liboqs, and `test_keys` has them.
@@ -46,12 +39,6 @@ def _signers_know_the_mesh(monkeypatch):
 def _quick_pair(suite):
     public = secrets.token_bytes(32)
     return suites.KeyPair(suite, public, bytes(32) + public)
-
-
-def _check(original):
-    def check(record, kind, known=()):
-        return forms.check(record, kind, known) if kind in forms.TYPES else original(record, kind, known)
-    return check
 
 
 @pytest.fixture
@@ -195,7 +182,7 @@ def server(tmp_path):
         heard.append((operation, body, address))
         if operation == "get":
             if body["name"].endswith("0"):
-                raise bundled.refusal("NOT_HELD", "It is not here")
+                raise Refused("NOT_HELD", "It is not here")
             return {"name": body["name"], "bytes": b64(b"\x00\x01 any bytes")}
         if body.get("break"):
             raise RuntimeError("a secret of this computer")
@@ -246,7 +233,7 @@ def test_nothing_is_sent_to_somebody_with_another_key(server):
 
 def test_an_address_that_may_not_be_used_is_never_connected_to(server):
     def refuse(address):
-        raise bundled.refusal("NOT_WANTED", "No")
+        raise Refused("NOT_WANTED", "No")
 
     with pytest.raises(Refused):
         carry(server, "find", {}, check=refuse)
@@ -427,3 +414,21 @@ def test_signed_omission_count_is_public_but_names_reports_and_reasons_are_priva
             for private in (digest(listed), listed["issuer"], listed["title"], report["report_id"], report["reason"]):
                 assert private.encode() not in raw
             assert owner.find("/ops/beams").report.leave_out == 1
+
+
+def test_leave_remains_off_even_if_sending_the_withdrawals_fails(net, monkeypatch):
+    me = agent(net, "owner")
+
+    async def interrupted():
+        assert _PART not in dict(node._memory.read(STATE))
+        raise RuntimeError("interrupted goodbye")
+
+    with taking_part(net, "peer") as peer, MeshNode(me, mesh=MESH) as node:
+        node.take_part(HERE, port=_free_port(), listen=HERE, agreed=ABOUT_TAKING_PART)
+        assert node.join(peer.card()).reached
+        monkeypatch.setattr(node._core, "_say_goodbye", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted goodbye"):
+            node.leave()
+        assert node._server is None and node.status().state == "off"
+    with MeshNode(me, mesh=MESH) as again:
+        assert again._server is None and again.status().state == "off"
