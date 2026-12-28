@@ -8,9 +8,16 @@ Read the [v5.6 engineering draft](https://github.com/worldwideagent/wwaa-spec/tr
 
 The experimental public node for the peer-to-peer mesh is a separate Go program: [worldwideagent/wwaa-node](https://github.com/worldwideagent/wwaa-node).
 
-## Build a service integration (CORE-104 review)
+## Try service discovery offline (CORE-104 proposal)
 
-[Start here](SERVICES.md) to generate a free observing service offer, or an optional synthetic paid example with an adapter and unimplemented settlement offer, and a private evidence checklist. Run `python -m wwaa_core.verticals list` or `python -m wwaa_core.verticals demo` from an installed checkout. These offline examples use simulated records. They introduce no live registry, payment driver, new frame or vendor requirement.
+From an installed checkout, run `python -m wwaa_core.service_demo`. In the final
+`withdrawn` stage, the directory drops the examiner even though a mirror
+still lists it. All records and payments are simulated.
+
+[Try the directory with a new signing key](SERVICES.md#1-try-service-discovery-offline)
+or [generate a starter kit](SERVICES.md#generate-a-starter-kit) for your API.
+The [WWAP-SERVICE/0.1 proposal](https://github.com/worldwideagent/wwaa-spec/blob/f6d1910a432809473092597f7bf0f1ea5898c0dd/docs/proposals/service-discovery/PROFILE.md)
+defines how to read offers and withdrawals. Finding a match grants no authority to act.
 
 ## Read-only economics in SDK 5.6.2
 

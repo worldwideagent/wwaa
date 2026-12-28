@@ -2,25 +2,96 @@
 
 **CORE-104 review build.** Keep your API, business logic and settlement arrangements. Publish a scoped description under your own authority, or wrap your own authorized integration. A client can discover your capability without knowing your name. No registry, wallet, KNC balance, external account or specific model is needed to run these examples.
 
-[Protocol proposal](https://github.com/worldwideagent/wwaa-spec/tree/review/core-104-service-discovery/docs/proposals/service-discovery) · [Wire and evidence rules](https://github.com/worldwideagent/wwaa-spec/blob/review/core-104-service-discovery/docs/proposals/service-discovery/PROFILE.md) · [Scope](SCOPE.md)
+[CORE-104 proposal](https://github.com/worldwideagent/wwaa-spec/blob/f6d1910a432809473092597f7bf0f1ea5898c0dd/docs/proposals/service-discovery/README.md) · [Wire and evidence rules](https://github.com/worldwideagent/wwaa-spec/blob/f6d1910a432809473092597f7bf0f1ea5898c0dd/docs/proposals/service-discovery/PROFILE.md) · [Scope](SCOPE.md)
 
-## 1. Run a local integration
+## 1. Try service discovery offline
 
-Use Python 3.11 or later from this checkout. The first installation downloads dependencies. The service modules use only the standard library and the SDK's existing canonical JSON dependency. Native signing tests require the existing native build. For a quick offline exercise after installation, no daemon or service credentials are required.
+Start at the root of this checkout with Python 3.11 or later. If you already
+installed the SDK, skip setup. Only the installation needs a package source.
 
 ```sh
-python -m venv .venv
+python3 -m venv .venv
 . .venv/bin/activate
+python -m pip install rfc8785==0.1.4
+```
+
+An issuer publishes a free offer and then withdraws it with a different key.
+The reader initially accepts only the first key. This example uses the
+[starter kit's in-memory callbacks](wwaa_core/service_starter.py) and a single
+local manifest. It opens no network connections and uses no real keys.
+
+```sh
+python - <<'PY'
+import json
+from wwaa_core.service_starter import demo_callbacks, template
+from wwaa_core.services import Directory, publish, withdraw
+
+offer = template("service", "refund.examine")
+sign1, check1 = demo_callbacks()
+sign2, check2 = demo_callbacks()
+old = publish(offer, lambda msg: sign1(offer["issuer"], msg))
+new = withdraw(offer, 2, lambda msg: sign2(offer["issuer"], msg))
+manifest = json.dumps({"service_catalog": [json.loads(old), json.loads(new)]}).encode()
+origins = ["https://offers.example"]
+trusted = [check1]
+directory = Directory(lambda issuer, msg, sig: any(
+    check(issuer, msg, sig) for check in trusted
+))
+
+def show():
+    page = directory.search("refund.examine", audience="demo", observer="reader",
+                            scope="demo:refund", now=10, trials=True)
+    print(len(page.matches), page.complete, page.reasons)
+
+directory.refresh(origins, lambda url: manifest, all_sources=True)
+show()
+trusted.append(check2)
+directory.key_accepted()
+show()
+directory.refresh(origins, lambda url: manifest, all_sources=True)
+show()
+PY
+```
+
+The columns show the match count, whether the answer is complete, and the reasons for any gaps.
+
+```text
+1 True ()
+1 False ('new_key',)
+0 True ()
+```
+
+The middle answer still lists the offer. Check `page.complete` before relying
+on a match or an empty result. Call `key_accepted()` whenever the reader starts
+accepting previously refused signatures. Use `all_sources=True` only when
+the list includes every source, including those of a predecessor. A later
+refresh must finish reading all of them to clear this gap. Here that refresh
+finds the withdrawal. See [the regression test](tests/test_services.py) for
+interrupted reads and restarts.
+
+### Generate a starter kit
+
+Install the full SDK in the active environment so the generated script can
+import it. Choose an unused directory and review the generated files before
+running the integration. The example uses simulated settlement.
+
+```sh
 python -m pip install -e ".[test]"
 python -m wwaa_core.verticals list
 python -m wwaa_core.verticals init standing ./my-examiner
-python -m wwaa_core.service_starter check ./my-examiner
+python -m wwaa_core.service_starter check ./my-examiner --now 1900000000
+```
+
+Expect `offline_ready: true` and three offers in `TRIAL` state. After reviewing
+`integration.py`, run it to compare the three sample observations.
+
+```sh
 python ./my-examiner/integration.py
 ```
 
-Use an unused directory whose parent already exists. Review generated code before running it. The checker treats every top-level `.json` file as an offer and does not execute files from that directory. Put non-offer terms and observations in a subdirectory such as `examination/`.
+The checker treats every top-level `.json` file as an offer and does not execute files from that directory. Put non-offer terms and observations in a subdirectory such as `examination/`.
 
-A generic kit created with `python -m wwaa_core.service_starter init ./my-kit` writes one free observing service (`rails: []`) with no adapter or settlement role. Pass `--paid-example` to include the synthetic adapter and settlement example; the guide, the starter program and the offers of that example say that the settlement function is not implemented. The nine vertical starters and `service_demo` use that option. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers. For exact local fixture replay use `check ./my-examiner --now 1900000000`.
+A generic kit created with `python -m wwaa_core.service_starter init ./my-kit` writes one free observing service (`rails: []`) with no adapter or settlement role. Pass `--paid-example` to include the synthetic adapter and settlement example. The nine vertical starters and `service_demo` use that example. The settlement function is not implemented. The provided offers expire at Unix second 2000000000. Choose a new expiry for real offers.
 
 The folder check reports `offer_sponsored` for each offer, `routes` with the combined sponsorship of each matched route, and `implementation_verified: false`, `terms_resolved: false` and `independently_verified: false`.
 
@@ -80,6 +151,8 @@ page = directory.search(
     proof_policy="book-v1", finality="booked",
     paid="paid", accept=local_pair_policy, trials=True, rows=admitted_local_history,
 )
+if not page.complete:
+    raise RuntimeError("Incomplete service search", page.reasons)
 for match in page.matches:
     offer = directory.offer(match.offer_id, audience="demo", now=now)
     if match.settlement_id is not None:
