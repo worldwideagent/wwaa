@@ -1,11 +1,15 @@
-"""Portable, fenced worker cutover retaining original operation identities."""
+"""Local worker handoff retaining original operation identities and a single writer."""
 
 from __future__ import annotations
 
+import os
+import sqlite3
+from contextlib import closing, contextmanager
 from copy import deepcopy
+from pathlib import Path
 from threading import RLock
 
-from .canonical import b64, canonical_bytes, digest, unb64
+from .canonical import b64, canonical_bytes, digest, strict_loads, unb64
 from .crypto import verify
 
 PROFILE = "WWAA-ACTIVE-STATE-v5.3"
@@ -100,6 +104,14 @@ class WorkerLease:
             "receipts": [],
         }
 
+    def _authority(self):
+        return self._lock
+
+    def snapshot(self) -> dict:
+        """Return a detached checkpoint, including the current owner and fence."""
+        with self._authority():
+            return deepcopy(self._state)
+
     def _check(self, owner, fence):
         if (
             type(fence) is not int
@@ -119,7 +131,7 @@ class WorkerLease:
         A contradiction ("review") is recorded even when it exceeds the budget.
         New work then waits until the exposure fits again.
         """
-        with self._lock:
+        with self._authority():
             self._check(owner, fence)
             state = self._state
             operations, holds = deepcopy(operations), deepcopy(holds)
@@ -177,7 +189,7 @@ class WorkerLease:
             )
 
     def export(self, owner: str, fence: int, target: str, signer):
-        with self._lock:
+        with self._authority():
             self._check(owner, fence)
             if not target or target == owner:
                 raise ValueError("missing successor")
@@ -209,7 +221,7 @@ class WorkerLease:
             or digest("WWAA-TERMS-v5.3", body["state"]["terms"]) != supported_terms_cid
         ):
             raise PermissionError("wrong successor or unrecognized terms")
-        with self._lock:
+        with self._authority():
             if canonical_bytes(body["state"]) != canonical_bytes(self._state):
                 raise ValueError("stale or incomplete snapshot")
             if (
@@ -225,3 +237,67 @@ class WorkerLease:
             self._state["fence"] += 1
             self._state["watermark"] += 1
             return deepcopy(self._state)
+
+
+@contextmanager
+def _transaction(path: Path):
+    # Open an existing file only. Losing the authority must never start a new job.
+    uri = path.as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as db, db:
+        db.execute("PRAGMA synchronous=FULL")
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+class StoredLease(WorkerLease):
+    """One local SQLite file holds the current owner and all checkpoints.
+
+    Writers sharing that file serialize each decision. Never use a copied
+    or restored file as a second authority. The export remains a statement
+    for comparison with the current state in this same file.
+    """
+
+    def __init__(self, path, job_id: str):
+        self._path = Path(path).resolve()
+        self._lock = RLock()
+        self._job_id = job_id
+        if not self._path.is_file():
+            raise FileNotFoundError(self._path)
+        with self._authority():
+            pass
+
+    @classmethod
+    def create(cls, path, job_id: str, owner: str, terms: dict, **options):
+        """Start a new job with the same terms and options as WorkerLease."""
+        state = WorkerLease(job_id, owner, terms, **options).snapshot()
+        value = canonical_bytes(state)
+        path = Path(path).resolve()
+        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+        with _transaction(path) as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS worker_lease(job_id TEXT PRIMARY KEY, state BLOB NOT NULL)"
+            )
+            try:
+                db.execute("INSERT INTO worker_lease VALUES(?, ?)", (job_id, value))
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"job {job_id} already has a lease") from exc
+        return cls(path, job_id)
+
+    @classmethod
+    def open(cls, path, job_id: str):
+        """Resume an existing job. Read the owner and fence with snapshot()."""
+        return cls(path, job_id)
+
+    @contextmanager
+    def _authority(self):
+        with self._lock, _transaction(self._path) as db:
+            row = db.execute("SELECT state FROM worker_lease WHERE job_id=?", (self._job_id,)).fetchone()
+            if row is None:
+                raise ValueError(f"no lease for job {self._job_id}")
+            self._state = strict_loads(row[0])
+            if self._state["profile"] != PROFILE or self._state["job_id"] != self._job_id:
+                raise ValueError("wrong lease profile or job")
+            yield
+            stored = canonical_bytes(self._state)
+            if stored != row[0]:
+                db.execute("UPDATE worker_lease SET state=? WHERE job_id=?", (stored, self._job_id))
