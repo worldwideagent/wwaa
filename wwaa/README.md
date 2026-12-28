@@ -134,6 +134,15 @@ many nodes and address groups answered. This small test can run in one
 address group and proves no diversity. Before acting on a listing, check
 with its issuer as MSH-033 requires.
 
+To reproduce a split, run `python -m pytest -q tests/test_mesh_partition.py`.
+Eight holders in eight address groups keep the offer. Cut off three or
+seven of them before the withdrawal. A reader confined to these holders
+still sees the old offer. A reader that hears from even one updated holder
+sees the newer revision for this listing, whichever group it contacts first.
+After the cut heals, every holder keeps the withdrawal through a restart.
+This test encodes and parses the messages. It simulates time, network links
+and signatures.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
