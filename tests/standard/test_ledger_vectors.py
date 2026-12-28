@@ -24,6 +24,7 @@ from wwaa.standard.ledger import (
     reads,
     rebuild,
     replacements,
+    rescue,
     results,
     retention,
     routes,
@@ -303,8 +304,17 @@ def decisions(case, group="members"):
         return parse_time(text) if text else None
 
     held = [paper(e) for e in case.get("holds", ())]
-    voter = member.Member(case["member"], paper(case["book"]), verify=assumed(case), held=held,
-                          covered=case.get("covered"), forked=case.get("forked", ()), made=case.get("made", ()))
+    term = paper(case["book"])
+    if "standby_member" in case:
+        try:
+            voter = rescue.Standby(case["standby_member"], term, verify=assumed(case), held=held,
+                                   covered=case["covered"])
+        except Refused as err:
+            return [{"error": err.code}]
+    else:
+        voter = member.Member(case["member"], term, verify=assumed(case), held=held,
+                              covered=case.get("covered"), forked=case.get("forked", ()),
+                              made=case.get("made", ()), halted=paper(case.get("halted")))
     signed = [r for r in shared.values() if r["type"] not in ("wwap.book", "wwap.entry")]
     keys = None
 
@@ -326,7 +336,23 @@ def decisions(case, group="members"):
         if "certificates" in step:
             papers["certificates"] = step["certificates"]
         supply = dict(entries=[paper(v) for v in step.get("entries", ())], papers=papers)
-        if verb == "ask-turn":
+        if "book_record" in step:
+            record = paper(step["book_record"])
+            if verb == "rescued":
+                size = rescue.accept(voter, record, step["consents"], step["proof"], entries=supply["entries"])
+                return {"confirmed": str(size)}
+            approval = digest(record) if step.get("person") else None
+            start, at = step["from"], when(step["at"])
+            if verb == "stop":
+                result = rescue.stop(voter, record, start, at, approval=approval, proof=step.get("proof", ()), **supply)
+            elif verb == "propose":
+                result = voter.propose(record, int(step["round"]), step["proposer"], start, at, approval=approval,
+                                       stops=step["stops"], consents=step["consents"], ready=step["ready"],
+                                       seen=step.get("seen", ()), **supply)
+            else:
+                assert verb == "confirm"
+                result = voter.lock(record, int(step["round"]), start, at, step["seen"])
+        elif verb == "ask-turn":
             result = voter.promise(paper(step["turn"]), when(step["at"]),
                                    pending=when(step["passed"]), fault=when(step["contradiction"]),
                                    ended=when(step.get("ended")), proof=step["proof"], **supply)
@@ -351,7 +377,12 @@ def decisions(case, group="members"):
             result = {"error": err.code}
             if isinstance(err, member.Behind) and "sends" in step["expect"]:
                 result["sends"] = err.reply
+            if isinstance(err, rescue.LaterRound):
+                result["round"] = err.round
             answers.append(result)
+        if "note" in step["expect"]:
+            note = voter.note()
+            answers[-1]["note"] = {k: note[k] for k in ("rescue_round", "rescue_seen", "rescue_locked")}
     return answers
 
 
@@ -417,13 +448,17 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts,
-       "restarts": restart, "members": decisions, "competitions": lambda case: decisions(case, "competitions")}
+       "restarts": restart, "members": decisions, "competitions": lambda case: decisions(case, "competitions"),
+       "rescues": lambda case: decisions(case, "rescues")}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1210
+    index = json.loads((ROOT.parent / "index.json").read_bytes())
+    published = {row["file"]: row["cases"] for row in index["files"] if row["file"].startswith("ledger/")}
+    assert {f"ledger/{name}.json": len(group["cases"]) for name, group in GROUPS.items()} == published
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES})
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])

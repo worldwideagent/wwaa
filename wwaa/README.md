@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 55dc146](https://github.com/worldwideagent/wwaa-spec/tree/55dc1466d111d851a459a0742a890ae55d27e324/standard).
+This checkout uses [WWAP draft f1bebbc](https://github.com/worldwideagent/wwaa-spec/tree/f1bebbc9bcd8a7ad4b05fb9f0de55f2f553bb50f/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 1,210 of 1,276 | Member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Ledger | 1,297 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -277,7 +277,13 @@ place = FileNote(external_path)
 can_release = notes.publish(place, accepted, proposed)
 ```
 
-Pass `None` for `accepted` only at the first write. Withhold the statement
+Before consenting as a new member or standby, write `notes.initial(term)`
+with `accepted=None`. Keep the note for a proposed term separate while
+you still have to vote in an earlier term. The signed example uses one
+file per term and member of a book. Never recreate a missing note on
+restart.
+
+On later writes pass the last accepted note. Withhold the statement
 if the write fails or the answer is uncertain. After a lost answer the
 helper reads back the note. It never replaces a different writer's note
 unless it matches the expected previous value.
@@ -327,6 +333,37 @@ and check the clock under LDG-010. Save the records, decision and note
 durably before publishing the note and releasing any signature. After
 a restart restore that state and follow LDG-011. Construction from a term
 alone cannot restore promises. See the [signed exchange](../tests/standard/test_ledger_member.py).
+
+### Review a halted term
+
+A missing quorum can trigger a warning. The decision to resume the book
+belongs to people. After collecting histories under LDG-060, use
+`ledger.rescue.review` with the checked entries, the replayed book, the old
+members taking part and any contact made another way. Show that information
+locally, including each amount under `outside`, the missing members and how
+many dishonest members would suffice for two histories.
+
+Keep a person's decision for the exact record digest they reviewed. A
+different record needs a new decision. Allow withdrawal before the first
+signed statement leaves. Never pass the digest as approval by default.
+
+- An old member uses `rescue.stop` on its existing `Member`. A stop prevents
+  further ordinary votes even if the proposal is repeated.
+- A `rescue.Standby` checks the proposal with `propose`. Send stops,
+  consents and readiness statements together or in separate calls for
+  the same record, history and round. Supply a person's approval when
+  the evidence is complete. Withdrawing it before the first vote
+  prevents that vote.
+- `lock` needs a quorum in the same round including this member's own
+  statement. Evidence is checked again on each call. To back a different
+  record after locking, show a quorum for it in one later round.
+- A returning member uses `rescue.accept` to verify the certificate and the
+  history. A conflict with a covered checkpoint needs investigation.
+
+These are in-memory decisions. Persist the decision and evidence, then
+publish its note before sending a signed statement. The [signed test](../tests/standard/test_ledger_member.py)
+uses two old members and three standby members. Its local notes exercise
+the interface. An operator needs an independent store and backup.
 
 ### Choose a history after a refused turn
 
