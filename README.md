@@ -1,5 +1,7 @@
 # WWAA protocol SDK (5.6.2)
 
+For the experimental WWAP protocol, see the [separate draft package](wwaa/README.md) and its offline purchase check. The instructions below cover 5.6.2.
+
 Use [the SDK scope map](SCOPE.md) or run `wwaa-client scope --chapter 40` offline. The map identifies local components, peer-dependent calls, tests and exclusions for all 40 chapters. No production deployment bundle is certified here.
 
 This Python SDK provides [offline commerce examples](COMMERCE.md) and connects to [worldwideagent.ai](https://worldwideagent.ai) for cited answers, cooperative compute and signed execution receipts. It includes offline reference implementations of SPINE, mandates, the broker, portable worker state and [single-book VOUCH operations](ECONOMIC-COMPOSITION.md).
