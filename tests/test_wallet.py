@@ -693,6 +693,27 @@ def test_only_the_named_records_count(wallet, me, desk, bank):
         apply(wallet, deal.acceptance)
 
 
+@pytest.mark.parametrize("separate", [False, True])
+def test_a_charged_receipt_can_name_the_answer_across_replies(wallet, me, desk, bank, separate):
+    deal = Deal(me, desk, keeper=bank if separate else None)
+    operation = buy(wallet, deal)
+    _, receipt, answer = answered(deal)
+    assert apply(wallet, receipt).refused == ()
+    done = apply(wallet, answer, content=b"The north wall.")
+    assert done.refused == () and amounts(done.operation) == (200, 0, 0)
+    assert wallet.answer(operation) == (answer, b"The north wall.")
+
+
+def test_an_uncharged_receipt_does_not_establish_an_answer(wallet, me, desk):
+    deal = Deal(me, desk)
+    operation = buy(wallet, deal)
+    receipt = deal.receipt(0, answer_digest=digest(deal.answer))
+    assert apply(wallet, receipt).refused == ()
+    done = apply(wallet, deal.answer, content=b"The north wall.")
+    assert [error.code for error in done.refused] == ["BINDING_MISMATCH"]
+    assert wallet.answer(operation) is None
+
+
 def test_an_answer_needs_its_operation_and_its_bytes(wallet, store, me, desk):
     deal = Deal(me, desk)
     operation = buy(wallet, deal)

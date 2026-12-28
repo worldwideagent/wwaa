@@ -1019,7 +1019,7 @@ class Wallet(Purse):
             exchange.check_reply(_read(row["quote"]), _read(row["record"]), record, at=self.store.clock.now(),
                                  content=content, answer=answer)
         if reply.type == "wwap.answer":
-            self._check_answer(record, reply.digest)
+            self._check_answer(record)
         if content is not None:
             exchange.check_content(record["content"], content)
             self.store.keep_file(content)
@@ -1042,12 +1042,11 @@ class Wallet(Purse):
             self._finish_accept(row["digest"], reply.signer)
         return operation
 
-    def _check_answer(self, record: Mapping[str, Any], name: str) -> None:
-        for row in self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND issuer = ? AND "
-                                   "type = 'wwap.operation'", (record["acceptance_digest"], record["issuer"])):
-            if _read(row["record"])["answer_digest"] == name:
-                return
-        raise Refused("BINDING_MISMATCH", "No operation in state ready names this answer")
+    def _check_answer(self, record: Mapping[str, Any]) -> None:
+        found = self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND "
+                                 "type IN ('wwap.operation', 'wwap.receipt')", (record["acceptance_digest"],))
+        if not exchange.answer_counts(record, (_read(row["record"]) for row in found)):
+            raise Refused("BINDING_MISMATCH", "No ready operation or charged receipt names this answer")
 
     def _finish_accept(self, name: str, recipient: str) -> None:
         """This party has the acceptance, so it is not sent there again."""

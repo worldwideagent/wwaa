@@ -26,7 +26,7 @@ from .records import (CLOCK_DIFFERENCE, DAY, Record, asset_of, check_papers, che
                       money, require)
 
 __all__ = ["Book", "Entry", "ListCheck", "MemoryBook", "OperationRules", "RecordKeeperRules", "SetAside",
-           "account_terms", "after_pauses", "asked_amounts", "check_acceptance", "check_content", "check_manifest",
+           "account_terms", "answer_counts", "after_pauses", "asked_amounts", "check_acceptance", "check_content", "check_manifest",
            "check_money_is_held", "check_open_operations", "check_operation_change", "check_quote",
            "check_receipt_change", "check_record_keeper", "check_reply", "check_request", "convert_amount",
            "extension_agreement", "extension_reach", "find_service", "late_charge", "newest_receipts", "owed_by_provider", "pause_extension",
@@ -419,6 +419,24 @@ def _check_charge(quote: Mapping[str, Any], acceptance: Mapping[str, Any], recei
     _bound(receipt["answer_digest"] == digest(answer), "The receipt belongs to another answer")
     _bound(_amount(receipt["charged"]) <= sum(asked_amounts(answer, _payee_amounts(quote["terms"]["payees"]))),
            "The receipt charges more than the answer states")
+
+
+def answer_counts(answer: Mapping[str, Any], beside: Iterable[Mapping[str, Any]]) -> bool:
+    """WIR-050. Pass records already verified against the quote and acceptance.
+
+    These can arrive in different replies. Only the ready operation or a
+    receipt showing a charge for this answer lets the caller use it.
+    """
+    for item in beside:
+        if (item["operation_key"] != answer["operation_key"]
+                or item["acceptance_digest"] != answer["acceptance_digest"]
+                or item["caller"] != answer["audience"] or not item.get("answer_digest")):
+            continue
+        ready = item["type"] == "wwap.operation" and item["state"] == "ready" and item["issuer"] == answer["issuer"]
+        paid = item["type"] == "wwap.receipt" and item["provider"] == answer["issuer"] and _amount(item["charged"]) > 0
+        if (ready or paid) and _named(item["answer_digest"], answer):
+            return True
+    return False
 
 
 def late_charge(quote: Mapping[str, Any], first: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
