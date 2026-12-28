@@ -41,11 +41,16 @@ def arbiter_facts(order: Record, accepted: Iterable[str] | None, *, under_call: 
 
 def check_ties(order: Record, statement: Record | None) -> None:
     """Compare a verified arbiter statement with all the parties in this order (TRD-052)."""
-    require(statement is not None, "NOT_AUTHORIZED", "The arbiter has made no statement")
     parties = {order["issuer"], order["caller"]}
     for part in order["slices"]:
         parties.update((part["event_by"], part["payee"]))
-    named = (parties | {order["record_keeper"]}) - {order["arbiter"]}
+    check_named_ties(parties, order["record_keeper"], order["arbiter"], statement)
+
+
+def check_named_ties(parties: set[str], keeper: str | None, arbiter: str | None, statement: Record | None) -> None:
+    """TRD-052 for the people known at the time of a call or an order."""
+    require(statement is not None, "NOT_AUTHORIZED", "The arbiter has made no statement")
+    named = (parties | {keeper}) - {arbiter, None}
     require(named <= {t["identity"] for t in statement["ties"]}, "BINDING_MISMATCH",
             "The arbiter left somebody out of its statement")
     for tie in statement["ties"]:
@@ -53,7 +58,7 @@ def check_ties(order: Record, statement: Record | None) -> None:
         require("none-known" not in relations or len(relations) == 1, "BINDING_MISMATCH",
                 "The arbiter both knows a tie and denies it")
         require(tie["identity"] not in parties or "same-owner" not in relations, "BINDING_MISMATCH",
-                "The arbiter and a party to this order have the same owner")
+                "The arbiter and another party have the same owner")
 
 
 def _fixed(record: Record, *changing: str) -> dict[str, Any]:
