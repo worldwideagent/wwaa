@@ -22,11 +22,6 @@ class Attempt:
 
 
 def _proof(proof: Record, kind: str, term: Record, name: str, verify: CheckSignature) -> Record:
-    def historical(vote: Record) -> groups.Signature | None:
-        # This is evidence of a past decision. A key can have ended since.
-        result = verify(vote)
-        return groups.Signature(True, result.identity_key) if result is not None else None
-
     if kind == "turn":
         subject = check(proof["record"], "wwap.turn")
         history = subject["start"]
@@ -36,7 +31,7 @@ def _proof(proof: Record, kind: str, term: Record, name: str, verify: CheckSigna
     bound(subject["term"] == term["term"] and subject["book"] == name)
     writers = term["writers"] if subject["epoch"] != "0" else term["writers"][:1]
     authorized(subject["writer"] in writers and verify(subject) is not None)
-    votes = groups.votes(kind, subject, history, term, proof["cosigns"], historical)
+    votes = groups.votes(kind, subject, history, term, proof["cosigns"], groups.historical(verify))
     authorized(len(votes[subject["epoch"]]) >= term["quorum"])
     return subject
 

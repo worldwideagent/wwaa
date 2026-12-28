@@ -81,7 +81,10 @@ def _rescue(book: str, previous: Record, term: Record, proof: Record, verify: Ch
     else:
         start = stops[0]
         _members(book, term, proof, start)
-    members = groups.votes("stop", term, start, previous, stops, verify)["0"]
+    # A stop reports the highest valid epoch each old member knows.
+    # The same member still counts only once, across all those epochs.
+    stopped = groups.votes("stop", term, start, previous, stops, verify)
+    members = set().union(*stopped.values())
     authorized(len(members) > len(previous["members"]) - previous["quorum"])
     if rescue:
         named = set(rescue["old_members"])

@@ -1,6 +1,6 @@
 """Membership, quorum and recovery rules for a reader of a book."""
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import accumulate
@@ -50,21 +50,41 @@ class Signature:
 
     current: bool
     identity_key: bool
+    signers: frozenset[str] = frozenset()
 
 
 CheckSignature = Callable[[Record], Signature | None]
 
 
-def current_keys(known: identity.Known, at: datetime) -> CheckSignature:
+def historical(verify: CheckSignature) -> CheckSignature:
+    """A checked signature can still support a past decision under LDG-010 or LDG-016."""
+    def earlier(item: Record) -> Signature | None:
+        checked = verify(item)
+        if checked is not None:
+            return Signature(True, checked.identity_key, checked.signers)
+        return None
+    return earlier
+
+
+def current_keys(known: identity.Known, at: datetime, *,
+                 planned_by: Mapping[str, str] | None = None) -> CheckSignature:
     """A reader with current WIR-024 evidence and no archived signatures.
 
     A reader with historical evidence can supply a verifier that also checks
     those signatures under LDG-014. Never infer prior authority from an
-    unverified time of issue.
+    unverified time of issue. For a planned change to another writer,
+    map the turn digest to the preceding writer in the verified history.
     """
     def verify(record: Record) -> Signature | None:
         kind = record["type"]
         try:
+            if kind == "wwap.turn" and record["reason"] == "planned":
+                check(record, kind)
+                candidate = record["writer"]
+                previous = (planned_by or {}).get(digest(record), candidate)
+                signers = sorted({previous, candidate})
+                checked = identity.check_signers(record, signers, "write-book", known, at)
+                return Signature(True, checked[candidate] is None, frozenset(checked))
             if kind in ("wwap.book", "wwap.book-consent"):
                 # Only consent() for an LDG-059 promotion accepts a working key here.
                 who = record["issuer"]
@@ -126,7 +146,7 @@ def _statement(item: Record, kind: str, subject: Record, history: Record, term: 
     authorized(item["issuer"] in eligible)
     if kind in ("checkpoint", "turn"):
         bound(item["epoch"] == subject["epoch"])
-    if kind in ("stop", "ready"):
+    if kind == "ready":
         bound(item["epoch"] == "0")
 
 

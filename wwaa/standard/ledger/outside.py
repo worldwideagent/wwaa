@@ -66,9 +66,10 @@ class Payment:
     """One proposed post. The caller verifies the records and term."""
 
     def __init__(self, entry: Record, rows: Rows, history: Matters, rules: Record,
-                 known: Iterable[Record], writers: Collection[str]):
+                 known: Iterable[Record], writers: Collection[str], *, binding: bool = False):
         self.entry, self.rows, self.history = entry, rows, history
         self.rules, self.writers, self.known = rules, writers, known
+        self.binding = binding
         self.book, self.when = entry["book"], entry["recorded_at"]
         self.posted = changes(entry)
         self.names = {n["name"]: n for n in entry["names"] if n["name"] != "pause"}
@@ -130,13 +131,15 @@ class Payment:
             if who == "missing":
                 amount = min(amount, -self._balance("missing", money))
             sources = {digest(r) for r in self.known if r["type"] == "wwap.paid-in" and r["name"] == name}
-            if self._waiting(who, money, sources):
+            # Another member could have known of a return at the time.
+            waiting = (*_WAITING, *asset_of(money)) in self.posted
+            if self._waiting(who, money, sources) or self.binding and identity_account(who) and waiting:
                 place = _WAITING
             elif _final(first, self.when):
                 place = _FINAL
             else:
                 authorized(identity_account(who))
-                place = _WAITING if (*_WAITING, *asset_of(money)) in self.posted else _USABLE
+                place = _WAITING if waiting else _USABLE
             authorized(place == _FINAL or len(groups) == 1)
             expected.update(_post(money, (*place, -amount), (who, place[1], amount)))
         authorized(self.posted == {k: v for k, v in expected.items() if v})
