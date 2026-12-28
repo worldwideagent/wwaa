@@ -46,7 +46,7 @@ def key_of(members):
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
     assert len(GROUPS) == 33 and all(f'cases("{group}")' in source for group in GROUPS)
-    assert sum(len(group["cases"]) for group in GROUPS.values()) == 893
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 898
     for group in GROUPS.values():
         assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-TRADE" and document["cases"] for document in GROUPS.values())
