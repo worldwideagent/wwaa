@@ -1342,7 +1342,12 @@ class Agent:
                                 operation_key=operation.operation_key, acceptance_digest=name, nonce=new_identifier(),
                                 issued_at=format_time(at))
             return self._send(party, "lookup", {"record": record, "evidence": self._evidence()})
-        self._take("lookup", self._ask_now(send))
+        reply = self._ask_now(send)
+        for kind in ("operation", "receipt", "answer"):
+            record = reply.get(kind)
+            if record is not None and record.get("acceptance_digest") != name:
+                raise NoReply("The lookup returned records for a different acceptance.")
+        self._take("lookup", reply)
 
     def _take(self, operation: str, reply: Mapping[str, Any]) -> Operation:
         """Verify every record of a reply, and give it to the wallet. Nothing else changes an amount."""
@@ -1545,6 +1550,21 @@ class Agent:
                 with self._alone(found.need or found.acceptance_digest):
                     return self._finish(found, 5.0, continued=True)
             return self._result(found, continued=True)
+
+    def refresh_payment(self, operation: Operation | str) -> Operation:
+        """Ask for the latest signed receipt, even after a purchase has settled (WIR-038).
+
+        Use this after a refund. The request goes to the record keeper, which can
+        be the provider itself. It only sends a lookup. A lost reply raises an
+        error and the caller can try again. Use result() to read the answer and
+        the net amount paid from the wallet.
+        """
+        with errors.explained():
+            found = self._find(operation)
+            with self._alone(found.need or found.acceptance_digest):
+                current = self._now(found)
+                self._look_up(current, current.record_keeper or self._whom_to_ask(current, None))
+                return self._now(current)
 
     def owed(self, operation: Operation) -> Money:
         """What the provider still has to return of what it has charged (WIR-034, WIR-035)."""
@@ -2007,6 +2027,10 @@ class AsyncAgent:
     async def result(self, operation: Operation | str) -> Result:
         """See `Agent.result`."""
         return await asyncio.to_thread(self._agent.result, operation)
+
+    async def refresh_payment(self, operation: Operation | str) -> Operation:
+        """See `Agent.refresh_payment`."""
+        return await asyncio.to_thread(self._agent.refresh_payment, operation)
 
     async def add_provider(self, to: Any) -> str:
         """See `Agent.add_provider`."""
