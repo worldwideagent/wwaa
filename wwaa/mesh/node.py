@@ -4,6 +4,7 @@ import ipaddress
 import os
 import threading
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -200,6 +201,64 @@ class MeshNode:
     def look_up(self, kind: str, value: str, types: Sequence[str] = ()) -> Findings:
         """The records under one key: `id` with an identity, `object` with a digest, or `topic`."""
         return self._do(lambda core: core.look_up(kind, value, types))
+
+    # Private local decisions and reports
+
+    def decide(self, about: Record, *, refuse: bool, reason: str | None = None, until: datetime | None = None,
+               text: str | None = None) -> None:
+        """Choose whether to keep an object, listing or issuer and decide its pending reports."""
+        def apply(core: Core) -> None:
+            core.keeping.inbox.decide(about, refuse, core.base.now(), reason=reason, until=until, text=text)
+            core.keeping.save()
+
+        self._look(apply)
+
+    def end_decision(self, about: Record) -> None:
+        """End one choice. Wider decisions and followed lists apply again."""
+        def end(core: Core) -> None:
+            core.keeping.holder.choices.end(about, core.base.now())
+            core.keeping.save()
+
+        self._look(end)
+
+    def pending_reports(self, about: Record | None = None) -> list[Record]:
+        """For this operator alone. Do not forward or publish these reports."""
+        return self._look(lambda core: core.keeping.inbox.pending(about))
+
+    def report(self, node: str, report: Record, *, warned: bool, identify: bool = False) -> Record:
+        """Contact one node. First tell the user that the node sees their network address.
+
+        Keep the original report to ask again. Only set identify for an issuer's
+        objection, with a new report_id after a not-held answer.
+        """
+        if not warned:
+            raise ValueError("Tell the user first that the node sees their network address")
+        return self._do(lambda core: core.report(node, report, identify=identify))
+
+    def follow_list(self, listing: Record, raw: bytes, *, agreed: bool = False,
+                    classes: Sequence[str] | None = None) -> tuple[int, bool]:
+        """Check an entire list locally. Return the count it would refuse and whether approval is needed.
+
+        Before agreeing, show the operator the issuer, listing identifier, summary,
+        entry count and impact. Only supply listings whose signing evidence is known.
+        Omit classes on updates to keep the operator's choice. To start again
+        without a limit, leave the list and choose it again.
+        """
+        def apply(core: Core) -> tuple[int, bool]:
+            core.base.verify(listing)
+            result = core.keeping.holder.choices.follow(listing, raw, core.base.now(), agreed=agreed, classes=classes)
+            core.keeping.save()
+            return result
+
+        return self._look(apply)
+
+    def leave_list(self, issuer: str, listing_id: str) -> None:
+        """Stop following one list in one action."""
+        def leave(core: Core) -> None:
+            core.keeping.holder.choices.leave(issuer, listing_id, core.base.now())
+            core.keeping.save()
+
+        self._look(leave)
 
     # Offering
 

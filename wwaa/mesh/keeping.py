@@ -19,6 +19,7 @@ from ..standard.mesh.holding import LISTED, Holder, Result
 from ..standard.mesh.limits import Allowance, AtOnce
 from ..standard.mesh.lookup import near
 from ..standard.mesh.names import BOOK_RECORDS, Region, region_or_none
+from ..standard.mesh.reports import Inbox
 from ..standard.mesh.signing import signer_of
 from ..standard.mesh.slots import nodes_known
 from ..standard.mesh.upkeep import ClockState, Coverage, covers
@@ -106,6 +107,11 @@ class Keeping:
         self._signed = Allowance(shares.signed_answers, minute)
         self._waits = AtOnce(16 * shares.waits, 4 * shares.waits, shares.waits)
         self.holder = self._remembered()
+        self.inbox = Inbox(self.holder.choices)
+        if choices := base.state("choices"):
+            self.holder.choices.restore(choices, base.now())
+        if inbox := base.state("reports"):
+            self.inbox.restore(inbox, base.now())
         self._guests_of: Region | None = None
 
     # Memory
@@ -135,6 +141,10 @@ class Keeping:
 
     def remember(self) -> None:
         """Hand every change to the memory. `Base.flush` writes it."""
+        for name, local in (("choices", self.holder.choices), ("reports", self.inbox)):
+            if local.changed:
+                self.base.set_state(name, local.state())
+                local.changed = False
         records, marks = self.holder.rows()
         for name, row in records.items():
             self.base.keep(RECORD, name, row)
@@ -142,6 +152,11 @@ class Keeping:
             self.base.keep(MARK, canonical(list(slot)).decode(), mark)
         if records:
             self.base.set_state("following", self.holder.following)
+
+    def save(self) -> None:
+        """Commit local decisions together with all record and mark changes."""
+        self.remember()
+        self.base.flush()
 
     # Taking records
 
@@ -259,7 +274,7 @@ class Keeping:
     # Answering
 
     async def handle(self, operation: str, body: Any, address: str) -> Record:
-        """Answer a `find`, `get` or `put` that came from this IP address. Raises `Refused`."""
+        """Answer a mesh request from this IP address. Raises `Refused`."""
         now, group = self.base.now(), addresses.address_group("https", address)
         host = addresses.host_of(address)
         self._questions.spend(host, group, now)
@@ -270,10 +285,11 @@ class Keeping:
             reply = self._get(body["name"])
         elif operation == "put":
             reply = await self._put(body, host, group)
+        elif operation == "report":
+            reply = self.inbox.receive(body, group, now)
         else:
             reply = await self._find(body, host, group)
-        self.remember()
-        self.base.flush()
+        self.save()
         out = size_of(reply)
         self.traffic += size + out
         # What was sent counts for the next question. This one was answered in good faith.
@@ -285,21 +301,27 @@ class Keeping:
 
     def _get(self, name: str) -> Record:
         record = self.holder.get(name, self.base.now())
-        require(record is not None, "NOT_HELD", "This node does not have it")
+        if record is None:
+            code = self.holder.choices.get_error(name, self.base.now()) or "NOT_HELD"
+            raise Refused(code, "No object is available")
         return {"name": name, "bytes": b64(canonical(record))}
 
     async def _find(self, body: Record, host: str, group: str) -> Record:
         base = self.base
         question = check(body["record"], "wwap.find")
-        # Only a mailbox needs to know who asks, and this node is none.
-        require("signatures" not in question, "NOT_WANTED", "Ask this node without a signature")
         self.clock_state.check_question(question)
+        if question["issuer"] is not None:
+            require(question["audience"] == base.me, "NOT_WANTED", "The question is for another node")
+            self._checks.spend(host, group, base.now(), len(question["signatures"]))
+            self.offered(body["evidence"]).verify(question)
         if question["sign"]:
             self._signed.spend(host, group, base.now())
         page = self.holder.find(question, base.now(), self._evidence_sizes)
+        if question["issuer"] is not None:
+            self.inbox.signed(question["issuer"], question["nonce"], base.now())
         if question["wait"] and not page.items and question["region"] is not None:
             await self._wait_for_more(question["wait"], host, group)
-            page = self.holder.find(question, base.now(), self._evidence_sizes)
+            page = self.holder.page(question, base.now(), self._evidence_sizes)
         now, meeting = base.now(), self.meeting
         region = region_or_none(question["region"])
         names = [contact.node for contact in meeting.contacts]
@@ -307,6 +329,7 @@ class Keeping:
         answer = found(
             question, base.me, format_time(now), items=page.items, following=page.following, more=page.more,
             covers=covers(self.coverage, question, now, directory=self.directory), region=self.coverage.own,
+            **({"extensions": {"left-out/1": page.left_out}} if page.left_out else {}),
             near=[{"id": item.node, "at": [dict(place) for place in item.at],
                    "region": None if item.region is None else str(item.region)}
                   for item in near(meeting.contacts, region, meeting.reference, names, now) if item.at])

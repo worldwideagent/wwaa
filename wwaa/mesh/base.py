@@ -52,8 +52,8 @@ class Base:
     def flush(self) -> None:
         """Make every change durable. Call it before anything leaves that rests on one."""
         if self._changes:
-            changes, self._changes = self._changes, {}
-            self.memory.change(changes)
+            self.memory.change(self._changes)
+            self._changes = {}
 
     # Records
 

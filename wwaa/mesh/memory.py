@@ -10,9 +10,10 @@ from typing import Any, Protocol
 from ..standard.encoding import canonical
 from ..store import Store
 
-__all__ = ["CONTACT", "COPIED", "FORMER", "MARK", "OWN", "PARCEL", "PERSON", "RECORD", "STATE", "Changes", "Memory",
+__all__ = ["CONTACT", "COPIED", "FORMER", "MARK", "OWN", "PUBLISHED", "PARCEL", "PERSON", "RECORD", "STATE", "Changes", "Memory",
            "StoreMemory"]
 
+PUBLISHED = "published"
 STATE, CONTACT, FORMER, PERSON = "state", "contact", "former", "person"
 OWN, RECORD, MARK, COPIED, PARCEL = "own", "record", "mark", "copied", "parcel"
 

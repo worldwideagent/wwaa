@@ -135,6 +135,7 @@ class Looking:
             revision = sought.revision if sought.name in answer.names else revision
         listings = {slot_of(record) for record in good if record["type"] == LISTING and not record["withdrawn"]}
         lookup.answered(named.node, self.meeting.read_near(answer.found["near"]), covers=answer.found["covers"],
+                        leaves_out="left-out/1" in answer.found.get("extensions", {}),
                         revision=revision, listings=len(listings - seen), region=region_or_none(answer.found.get("region")),
                         group=self.meeting.contacts.get(named.node).group
                         if self.meeting.contacts.get(named.node) is not None else named.group)

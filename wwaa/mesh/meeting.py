@@ -14,7 +14,7 @@ from ..standard.mesh import addresses, rules
 from ..standard.mesh.bundled import require
 from ..standard.mesh.contacts import Contact, Contacts, FormerContact, prove
 from ..standard.mesh.finding import check_found
-from ..standard.mesh.forms import check_get_reply, check_put_reply
+from ..standard.mesh.forms import check_get_reply, check_put_reply, check_report_reply
 from ..standard.mesh.joining import Candidates
 from ..standard.mesh.lookup import Named, reference_bits
 from ..standard.mesh.names import Region, key_of, region_or_none
@@ -355,6 +355,18 @@ class Meeting:
             await self._stands(node, place, carried, False)
             result.append(found)
         return result[0] if result else None
+
+    async def report(self, node: str, report: Record, proof: Record | None = None) -> Record:
+        """Only to an address pinned by this node. Each send opens its own connection."""
+        record = self.record_of(node)
+        places = [] if not record else [p for p in self._usable(record["at"]) if p["pins"]]
+        if not places:
+            raise Unreachable("This node has no usable pinned address for private reports.")
+        if proof is not None:
+            _, reply = await self._send(node, places, "find", proof)
+            self._check(node, proof["record"], reply.body)
+        _, carried = await self._send(node, places, "report", report)
+        return check_report_reply(report, carried.body)
 
     async def put(self, node: str, body: Record, *, private: bool = False) -> Record | None:
         """Offer objects to a node. Returns its answer, or None. A `private` one needs a matching pin."""
