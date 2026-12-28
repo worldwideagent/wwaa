@@ -3,13 +3,15 @@
 The vectors come from the standard. `scripts/sync_standard.py` copies them. A failure here
 means that this package and the standard disagree.
 """
+import json
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from core_support import GROUPS, cases, named, outcome
-from wwaa.standard import bodies, encoding, exchange, frames, identity, records, suites
+from wwaa.standard import bodies, encoding, exchange, frames, identity, records, restart, suites
 from wwaa.standard.data import schema as record_schema
 from wwaa.standard.errors import Refused
 from wwaa.standard.data import registry
@@ -35,7 +37,10 @@ def signatures(request):
 
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
-    assert len(GROUPS) >= 17 and all(f'cases("{group}")' in source for group in GROUPS)
+    assert len(GROUPS) == 21 and all(f'cases("{group}")' in source for group in GROUPS)
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 848
+    for group in GROUPS.values():
+        assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-CORE" and document["cases"] for document in GROUPS.values())
 
 
@@ -131,7 +136,14 @@ def test_signers(case):
             except Refused:
                 pass  # An invalid earlier message changed nothing that was held.
         known = identity.gather(evidence_of(stored, case["evidence"]), held)
-        identity.check_statement(stored[case["record"]], case["expected_type"], known, parse_time(case["at"]))
+        record = stored[case["record"]]
+        note = case.get("noted")
+        if note and digest(stored[note["record"]]) == digest(record):
+            # Only a match in the verifier's own history selects an earlier key set.
+            signer = record[registry("record-types")[case["expected_type"]]["signer"]]
+            previous = known.state(signer).at_sequence(int(note["identity_sequence"]))
+            known = replace(known, states={**known.states, signer: previous})
+        identity.check_statement(record, case["expected_type"], known, parse_time(case["at"]))
         return ACCEPTED
     assert outcome(run) == case["expect"]
 
@@ -156,7 +168,7 @@ def test_reaches(case):
 def test_agreements(case):
     found = exchange.extension_agreement(case["extension"], case["quote"], case["acceptance"],
                                          case["signed"], case["loses"])
-    assert {"allowed": found} == case["expect"]
+    assert ({"allowed": True} if found else {"allowed": False, "error": "NOT_AUTHORIZED"}) == case["expect"]
 
 
 @pytest.mark.parametrize("case", cases("manifests"))
@@ -205,6 +217,11 @@ def test_replies(case):
         answer = stored.get(case.get("answer"))
         exchange.check_reply(stored[case["quote"]], stored[case["acceptance"]], record, at=at, content=content,
                              answer=answer)
+        if "beside" in case:
+            others = [stored[name] for name in case["beside"]]
+            for item in others:
+                exchange.check_reply(stored[case["quote"]], stored[case["acceptance"]], item, at=at)
+            return {**ACCEPTED, "counts": exchange.answer_counts(record, others)}
         if "first" in case:
             return {**ACCEPTED, "late_charge": exchange.late_charge(stored[case["quote"]], stored[case["first"]], record)}
         return ACCEPTED
@@ -297,31 +314,104 @@ class Provider(Steps):
     def __init__(self, case):
         super().__init__("operations", case, named("operations")[case["quotes"][0]]["issuer"])
         self.rules = exchange.OperationRules(self.issuer, self.book)
-        self.missing, self.newest = {}, None
+        self.missing, self.backup = {}, None
+        self.other = exchange.MemoryBook(self.quotes, self.paid_in)
+        self.latest = {}
 
     def accept(self, step, at):
         acceptance = records.check(self.stored[step["acceptance"]], "wwap.acceptance")
         entry = self.rules.accept(acceptance, at, self.delegation(step["delegation"]), identity_sequence=0)
-        self.newest = acceptance
         return {"state": entry.state}
 
     def store(self, step, at):
-        record = self.stored[step["of"]] if "of" in step else self.newest
+        record = self.stored[step.get("of", "acceptance")]
         entry = self.rules.store_answer(record["caller"], record["operation_key"], at)
         return {"state": entry.state}
 
     def finish(self, step, at):
-        record = self.stored[step["of"]] if "of" in step else self.newest
+        record = self.stored[step.get("of", "acceptance")]
         answer = records.check(self.stored[step["answer"]], "wwap.answer") if "answer" in step else None
-        entry = self.rules.finish(record["caller"], record["operation_key"], step["state"], at, answer=answer)
+        entry = self.book.find(self.issuer, record["caller"], record["operation_key"])
+        receipt = None
+        if (entry is not None and not entry.kept_here and entry.price and step["state"] == "ready"
+                and self.rules.can_change(entry.state, "ready")):
+            newest = self.stored.get(step.get("newest"))
+            self.rules.before_money(entry, at, newest)
+            receipt = newest or self.latest.get(entry.acceptance_digest)
+            if receipt is None or int(receipt["still_chargeable"]["amount"]):
+                receipt = self.charge(entry, answer, at)
+        entry = self.rules.finish(record["caller"], record["operation_key"], step["state"], at,
+                                  answer=answer, receipt=receipt)
+        self.remember(entry, step)
         return {"state": entry.state}
+
+    def remember(self, entry, step):
+        names = list(step.get("stored", ()))
+        if "receipt" in step:
+            names.append(step["receipt"])
+        issued = [self.stored[name] for name in names]
+        if step["do"] == "finish":
+            # These histories name the first signed receipt at finish. The SDK
+            # service normally also issues one on reservation. Use the history of
+            # the actual paper, after independently checking the amounts.
+            for item in issued:
+                if item["type"] == "wwap.receipt":
+                    assert tuple(int(item[k]["amount"]) for k in ("charged", "returned", "still_chargeable")) == (
+                        entry.charged, entry.returned, entry.still_chargeable)
+                    entry = replace(entry, receipt_revision=int(item["revision"]), booked_at=parse_time(item["recorded_at"]))
+                    self.book.save(entry)
+        self.book.remember(entry, *issued)
+
+    def charge(self, entry, answer, at):
+        # A successful finish includes the charge. Drive a second book when
+        # the case omits the actual exchange with a separate keeper.
+        acceptance = next(a for a in self.stored.values() if a["type"] == "wwap.acceptance"
+                          and digest(a) == entry.acceptance_digest)
+        keeper = exchange.RecordKeeperRules(entry.record_keeper, self.other)
+        keeper.reserve(self.quote_of(acceptance), acceptance, entry.decided_at, identity_sequence=0)
+        charged = keeper.charge(answer or {"issuer": entry.provider, "audience": entry.caller,
+                                          "operation_key": entry.operation_key,
+                                          "acceptance_digest": entry.acceptance_digest}, at)
+        return {"issuer": entry.record_keeper, "acceptance_digest": entry.acceptance_digest,
+                "charged": records.money(*entry.asset, charged.charged),
+                "returned": records.money(*entry.asset, charged.returned),
+                "still_chargeable": records.money(*entry.asset, charged.still_chargeable),
+                "payees": [{"amount": str(n)} for n in charged.charged_to]}
+
+    def charge_refused(self, step, at):
+        record = self.stored[step.get("of", "acceptance")]
+        entry = self.book.find(self.issuer, record["caller"], record["operation_key"])
+        receipt, refusal = (self.stored.get(step.get(name)) for name in ("newest", "refusal"))
+        if self.rules.charge_refused(entry, receipt, refusal):
+            entry = self.rules.finish(entry.caller, entry.operation_key, "failed", at, refusal=refusal,
+                                      code="CHARGE_REFUSED")
+        if receipt is not None:
+            self.latest[entry.acceptance_digest] = receipt
+        return {"state": entry.state}
+
+    def refund(self, step, at):
+        record = self.stored[step.get("of", "acceptance")]
+        entry = self.book.find(self.issuer, record["caller"], record["operation_key"])
+        newest = self.stored.get(step.get("newest"))
+        self.rules.before_money(entry, at, newest)
+        if newest is not None:
+            entry = replace(entry, charged=int(newest["charged"]["amount"]), returned=int(newest["returned"]["amount"]))
+            self.book.save(entry)
+        amount = entry.refund_due(int(step["amount"]))
+        entry = self.rules.give_back(entry.caller, entry.operation_key, amount, at)
+        self.remember(entry, step)
+        return {"returns": str(amount)}
+
+    def show_receipt(self, step, at):
+        entry = self.rules.lookup(records.check(self.stored[step["record"]], "wwap.lookup"), at)
+        return {"receipt": self.book.stored_digest(entry, "wwap.receipt")}
 
     def lookup(self, step, at):
         return {"state": self.rules.lookup(records.check(self.stored[step["record"]], "wwap.lookup"), at).state}
 
     def close(self, step, at):
-        self.newest = records.check(self.stored[step["record"]], "wwap.close")
-        return {"state": self.rules.close(self.newest, at).state}
+        question = records.check(self.stored[step["record"]], "wwap.close")
+        return {"state": self.rules.close(question, at).state}
 
     def sign_again(self, step, at):
         return {"digest": digest(self.rules.sign_again(self.stored[step["record"]], at))}
@@ -334,12 +424,21 @@ class Provider(Steps):
         assert "pause" not in dir(self.rules)
         return self.count()
 
+    def back_up(self, step, at):
+        self.backup = deepcopy(self.book)
+        return self.count()
+
     def restore(self, step, at):
-        keep = {(self.stored[name]["caller"], self.stored[name]["operation_key"]) for name in step["keep"]}
-        self.missing, self.book = self.book.entries, self.new_book()
-        for entry in self.missing.values():
-            if (entry.caller, entry.operation_key) in keep:
-                self.book.save(entry)
+        self.missing = self.book.entries
+        self.latest.clear()
+        if "keep" in step:
+            keep = {(self.stored[name]["caller"], self.stored[name]["operation_key"]) for name in step["keep"]}
+            self.book = self.new_book()
+            for entry in self.missing.values():
+                if (entry.caller, entry.operation_key) in keep:
+                    self.book.save(entry)
+        else:
+            self.book = deepcopy(self.backup)
         self.rules = exchange.OperationRules(self.issuer, self.book, restored_at=at, complete=False)
         return self.count()
 
@@ -357,7 +456,9 @@ class Provider(Steps):
         acceptance = next(record for record in self.stored.values() if record["type"] == "wwap.acceptance"
                           and digest(record) == question["acceptance_digest"])
         records_to_show = [shown] + ([self.stored[step["receipt"]]] if step.get("receipt") else [])
-        return {"state": self.rules.take_back(question, records_to_show, self.quote_of(acceptance), acceptance, at).state}
+        entry = self.rules.take_back(question, records_to_show, self.quote_of(acceptance), acceptance, at)
+        self.remember(entry, step)
+        return {"state": entry.state}
 
 
 @pytest.mark.parametrize("case", cases("operations"))
@@ -366,12 +467,65 @@ def test_operations(case, monkeypatch):
     Provider(case).play(case)
 
 
+class NotePlace:
+    """One place shared by all copies. The test scheduler runs one step at a time."""
+
+    note = None
+
+    def read(self):
+        return self.note
+
+    def replace(self, expected, new):
+        if self.note != expected:
+            return False
+        self.note = new
+        return True
+
+
 class RecordKeeper(Steps):
     """Drives `RecordKeeperRules` through the steps of one case."""
 
     def __init__(self, case):
         super().__init__("record-keepers", case, case["record_keeper"])
-        self.rules = exchange.RecordKeeperRules(self.issuer, self.book)
+        self.place = NotePlace()
+        self.copies = {"first": restart.History(self.book, self.issuer, self.place)}
+
+    def play(self, case):
+        steps = case["steps"]
+        for number, step in enumerate(steps):
+            # A crash marks the exact point of interruption in the preceding
+            # decision. That step's reply is computed, but never sent.
+            interrupt = number + 1 < len(steps) and steps[number + 1]["do"] == "crash"
+            found = outcome(lambda: self.decide(step, interrupt))
+            assert found == step["expect"], (number, step["do"])
+
+    def decide(self, step, interrupt):
+        history = self.copies[step.get("copy", "first")]
+        action = step["do"]
+        if action == "copy":
+            self.copies[step["as"]] = deepcopy(history)
+            return {"copies": len(self.copies)}
+        if action == "lose_note":
+            self.place.note = None
+        if action == "start":
+            history.start(self.place)
+        if action in ("lose_note", "start", "crash"):
+            return {"operations": len(history.local.entries)}
+        self.book = deepcopy(history.confirmed)
+        self.rules = exchange.RecordKeeperRules(self.issuer, self.book, complete=not history.stopped)
+        found = getattr(self, action)(step, parse_time(step["at"]))
+        if self.book.entries != history.confirmed.entries:
+            # Keep the actual decisions in the note's history, without
+            # including the test instruction or its expected reply.
+            entries = [vars(entry) for _, entry in sorted(self.book.entries.items())]
+            change = json.dumps(entries, sort_keys=True, default=format_time).encode()
+            history.propose(self.book, change)
+            if not interrupt:
+                history.publish(self.place)
+        else:
+            # Reading an existing record still remembers a lookup nonce.
+            history.confirmed = self.book
+        return found
 
     @staticmethod
     def shown(entry):
@@ -392,8 +546,10 @@ class RecordKeeper(Steps):
         acceptance, _ = self.about(step)
         order = self.stored[step["order"]] if "order" in step else None
         delegation = self.delegation(step.get("delegation"))
-        return self.shown(self.rules.reserve(self.quote_of(acceptance), acceptance, at, delegation,
-                                             identity_sequence=0, order=order))
+        entry = self.rules.reserve(self.quote_of(acceptance), acceptance, at, delegation,
+                                   identity_sequence=0, order=order)
+        self.book.remember(entry, *(self.stored[name] for name in step.get("stored", ())))
+        return self.shown(entry)
 
     def charge(self, step, at):
         acceptance, about = self.about(step)
@@ -464,3 +620,35 @@ def test_frames(case):
     if "error" not in case["expect"]:
         frame = frames.decode(bytes.fromhex(case["bytes"]))
         assert frames.encode(frame.operation, frame.body, response=frame.response).hex() == case["bytes"]
+
+
+@pytest.mark.parametrize("case", cases("balances"))
+def test_balances(case):
+    from wwaa.standard.balances import OutsideBalance
+    balance = OutsideBalance(int(case["free"]))
+
+    def apply(step):
+        at = parse_time(step["at"])
+        action = step["do"]
+        if action == "paid_in":
+            item = step["payment"]
+            until = item["reversible_until"]
+            balance.pay_in(item["digest"], int(item["amount"]), until and parse_time(until), wait=step["waits"])
+        balance.advance(at)
+        if action == "taken_back":
+            item = step["paper"]
+            balance.take_back(item["name"], item["digest"], item["for"], int(item["amount"]), at)
+        elif action == "spend":
+            balance.spend(int(step["amount"]))
+        elif action == "let_use":
+            balance.let_use(step["payment"])
+        elif action == "collect":
+            balance.collect()
+        else:
+            assert action in ("paid_in", "tick")
+        return {"free": str(balance.free), "waits": str(balance.waits), "owes": str(balance.owes),
+                "lost": str(balance.lost), "listed": [{"digest": name, "open": str(value)}
+                                                      for name, value in balance.open_amounts(at).items()]}
+
+    for step in case["steps"]:
+        assert outcome(lambda: apply(step)) == step["expect"], step

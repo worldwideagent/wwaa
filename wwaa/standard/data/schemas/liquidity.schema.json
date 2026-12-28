@@ -4,6 +4,7 @@
   "title": "WWAP Liquidity records, version 1",
   "description": "liquidity.md states the rules that a schema cannot express. The input has no signature and is not sent as a record.",
   "$defs": {
+    "liquidity.group": {"type": "string", "pattern": "^g[0-9a-f]{32}$"},
     "liquidity.price": {
       "type": "object",
       "properties": {"numerator": {"type": "string", "pattern": "^[1-9][0-9]{0,37}$"}, "denominator": {"type": "string", "pattern": "^[1-9][0-9]{0,37}$"}},
@@ -44,7 +45,10 @@
           "type": "array",
           "items": {
             "type": "object",
-            "properties": {"issuer": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, "part": {"type": "string", "enum": ["balances", "sales", "unserved", "capacity"]}},
+            "properties": {
+              "issuer": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+              "part": {"type": "string", "enum": ["balances", "sales", "unserved", "capacity"]}
+            },
             "required": ["issuer", "part"],
             "additionalProperties": false
           },
@@ -196,7 +200,7 @@
         },
         "links": {
           "type": "array",
-          "items": {"type": "array", "items": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, "minItems": 2, "maxItems": 2},
+          "items": {"type": "array", "items": {"$ref": "#/$defs/liquidity.group"}, "minItems": 2, "maxItems": 2},
           "minItems": 0,
           "maxItems": 10000000
         },
@@ -207,8 +211,8 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "group": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
-                  "payee": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
+                  "group": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
+                  "payee": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
                   "class": {"type": "string", "enum": ["free", "held", "bond", "outside", "collector", "unknown"]},
                   "amount": {"type": "string", "pattern": "^[1-9][0-9]{0,23}$"},
                   "from": {"$ref": "urn:wwap:schema:core:1#/$defs/instant"},
@@ -233,10 +237,10 @@
                   "operation": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
                   "root": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
                   "item": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"},
-                  "buyer": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
-                  "provider": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
-                  "venue": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
-                  "payees": {"type": "array", "items": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, "minItems": 0, "maxItems": 10000000},
+                  "buyer": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
+                  "provider": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
+                  "venue": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
+                  "payees": {"type": "array", "items": {"$ref": "#/$defs/liquidity.group"}, "minItems": 0, "maxItems": 10000000},
                   "class": {"type": "string", "pattern": "^[A-Za-z0-9:._/-]{1,128}$"},
                   "units": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,17})$"},
                   "paid": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,23})$"},
@@ -248,7 +252,25 @@
                   "state": {"type": "string", "enum": ["open", "contested", "final"]},
                   "final_at": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/instant"}, {"type": "null"}]}
                 },
-                "required": ["operation", "root", "item", "buyer", "provider", "venue", "payees", "class", "units", "paid", "credited", "fee", "returned", "funding", "offers", "state", "final_at"],
+                "required": [
+                  "operation",
+                  "root",
+                  "item",
+                  "buyer",
+                  "provider",
+                  "venue",
+                  "payees",
+                  "class",
+                  "units",
+                  "paid",
+                  "credited",
+                  "fee",
+                  "returned",
+                  "funding",
+                  "offers",
+                  "state",
+                  "final_at"
+                ],
                 "additionalProperties": false
               },
               "minItems": 0,
@@ -265,7 +287,7 @@
                 "type": "object",
                 "properties": {
                   "need": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"},
-                  "buyer": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/identifier"}, {"type": "null"}]},
+                  "buyer": {"anyOf": [{"$ref": "#/$defs/liquidity.group"}, {"type": "null"}]},
                   "class": {"type": "string", "pattern": "^[A-Za-z0-9:._/-]{1,128}$"},
                   "units": {"type": "string", "pattern": "^[1-9][0-9]{0,17}$"},
                   "cause": {"type": "string", "enum": ["funds", "capacity", "price", "other"]},
@@ -288,7 +310,7 @@
               "items": {
                 "type": "object",
                 "properties": {
-                  "provider": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"},
+                  "provider": {"$ref": "#/$defs/liquidity.group"},
                   "class": {"type": "string", "pattern": "^[A-Za-z0-9:._/-]{1,128}$"},
                   "offered": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,17})$"},
                   "used": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,17})$"}
@@ -307,14 +329,30 @@
           "items": {
             "type": "object",
             "properties": {
-              "observation": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+              "input_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+              "result_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
               "start": {"$ref": "urn:wwap:schema:core:1#/$defs/instant"},
               "end": {"$ref": "urn:wwap:schema:core:1#/$defs/instant"},
               "stock_area": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
               "work_low": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
-              "work_high": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"}
+              "buyers": {"type": "array", "items": {"$ref": "#/$defs/liquidity.group"}, "minItems": 0, "maxItems": 10000000, "uniqueItems": true},
+              "delivered": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {"$ref": "#/$defs/liquidity.group"},
+                    "class": {"type": "string", "pattern": "^[A-Za-z0-9:._/-]{1,128}$"},
+                    "units": {"type": "string", "pattern": "^[1-9][0-9]{0,17}$"}
+                  },
+                  "required": ["provider", "class", "units"],
+                  "additionalProperties": false
+                },
+                "minItems": 0,
+                "maxItems": 10000000
+              }
             },
-            "required": ["observation", "start", "end", "stock_area", "work_low", "work_high"],
+            "required": ["input_digest", "result_digest", "start", "end", "stock_area", "work_low", "buyers", "delivered"],
             "additionalProperties": false
           },
           "minItems": 0,
@@ -325,12 +363,16 @@
             {
               "type": "object",
               "properties": {
-                "observation": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+                "input_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+                "result_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
                 "end": {"$ref": "urn:wwap:schema:core:1#/$defs/instant"},
-                "state": {"type": "string", "enum": ["UNKNOWN", "CAPACITY_REVIEW", "TIMING_REVIEW", "DISTRIBUTION_REVIEW", "TIGHT_REVIEW", "LOOSE_REVIEW", "IN_BAND", "MIXED"]},
+                "state": {
+                  "type": "string",
+                  "enum": ["UNKNOWN", "CAPACITY_REVIEW", "TIMING_REVIEW", "DISTRIBUTION_REVIEW", "TIGHT_REVIEW", "LOOSE_REVIEW", "IN_BAND", "MIXED"]
+                },
                 "streak": {"type": "integer", "minimum": 0, "maximum": 1000000000}
               },
-              "required": ["observation", "end", "state", "streak"],
+              "required": ["input_digest", "result_digest", "end", "state", "streak"],
               "additionalProperties": false
             },
             {"type": "null"}
@@ -454,10 +496,12 @@
                   "required": ["funds", "capacity", "price", "other"],
                   "additionalProperties": false
                 },
+                "newcomers": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "asked": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "fundable": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "capacity_short": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "rationed_groups": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
+                "waiting_groups": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "short": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "incoming": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "reuse_ppm": {"anyOf": [{"type": "integer", "minimum": 1000000, "maximum": 1000000000000}, {"type": "null"}]},
@@ -465,7 +509,21 @@
                 "free_elsewhere": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,37})$"},
                 "oldest_seconds": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 9007199254740991}, {"type": "null"}]}
               },
-              "required": ["unserved", "asked", "fundable", "capacity_short", "rationed_groups", "short", "incoming", "reuse_ppm", "covered", "free_elsewhere", "oldest_seconds"],
+              "required": [
+                "unserved",
+                "newcomers",
+                "asked",
+                "fundable",
+                "capacity_short",
+                "rationed_groups",
+                "waiting_groups",
+                "short",
+                "incoming",
+                "reuse_ppm",
+                "covered",
+                "free_elsewhere",
+                "oldest_seconds"
+              ],
               "additionalProperties": false
             },
             {"type": "null"}
@@ -478,7 +536,10 @@
               "anyOf": [
                 {
                   "type": "object",
-                  "properties": {"low_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}, "high_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}},
+                  "properties": {
+                    "low_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000},
+                    "high_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}
+                  },
                   "required": ["low_ppm", "high_ppm"],
                   "additionalProperties": false
                 },
@@ -489,7 +550,10 @@
               "anyOf": [
                 {
                   "type": "object",
-                  "properties": {"low_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}, "high_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}},
+                  "properties": {
+                    "low_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000},
+                    "high_ppm": {"type": "integer", "minimum": 0, "maximum": 1000000000000}
+                  },
                   "required": ["low_ppm", "high_ppm"],
                   "additionalProperties": false
                 },
@@ -525,7 +589,22 @@
         "critical_extensions": {"$ref": "urn:wwap:schema:core:1#/$defs/critical_extensions"},
         "signatures": {"$ref": "urn:wwap:schema:core:1#/$defs/signatures"}
       },
-      "required": ["type", "version", "observation_id", "issuer", "mode", "revision", "previous", "policy_digest", "input_digest", "start", "end", "result", "issued_at", "signatures"],
+      "required": [
+        "type",
+        "version",
+        "observation_id",
+        "issuer",
+        "mode",
+        "revision",
+        "previous",
+        "policy_digest",
+        "input_digest",
+        "start",
+        "end",
+        "result",
+        "issued_at",
+        "signatures"
+      ],
       "additionalProperties": false
     }
   }

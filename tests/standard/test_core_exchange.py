@@ -1304,14 +1304,14 @@ def test_a_record_keeper_frees_what_the_provider_gave_up():
     assert (bank.close(ended=failed).state, bank.free()) == ("refused", 1000)
     assert bank.close(40, ended=failed).recorded_at == after(30), "it was ended before"
     refused("NOT_AUTHORIZED", bank.charge)
-    refused("NOT_AUTHORIZED", bank.reserve)
+    assert bank.reserve().state == "refused" and bank.free() == 1000
     other = Bank()
     other.reserve()
     assert other.rules.provider_ended(failed, after(30)).state == "refused" and other.free() == 1000
     early = Bank()
     ended = early.rules.provider_ended(failed, after(30))
     assert (ended.state, ended.code) == ("refused", None), "the caller has closed nothing"
-    refused("NOT_AUTHORIZED", early.reserve)
+    assert early.reserve() == ended
     assert Bank().close().code == "CLOSED_BY_CALLER"
 
 
@@ -1506,7 +1506,7 @@ def test_an_operation_in_the_backup_of_a_record_keeper_waits_too():
     bank.reserve()
     loss = Loss(bank.rules, bank.offers[0], bank.accepted[0])
     refused("BUSY", bank.charge)
-    refused("BUSY", bank.lookup, 29)
+    assert bank.lookup(29) == bank.close(29) == bank.book.find(PROVIDER, CALLER, "operation-1")
     kept = {"issuer": KEEPER, "rail": "clearing"}
     first = receipt(bank.accepted[0], 0, still=100, **kept)
     refused("BUSY", loss.show, first)

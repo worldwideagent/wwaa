@@ -5,21 +5,22 @@ documents. It says nothing about signatures, about the time or about other recor
 """
 import re
 from collections.abc import Callable, Iterable, Mapping
+from io import BytesIO
 from typing import Any
 
 from .. import records
 from ..data.schema import strictly_sorted
-from ..encoding import MAX_DEPTH, MAX_RECORD_BYTES, canonical, digest, parse_time, raw_digest, unb64
+from ..encoding import MAX_DEPTH, MAX_RECORD_BYTES, canonical, digest, parse, parse_time, raw_digest, unb64
 from ..errors import Refused
 from ..records import Record, label, seconds_between
 from . import rules
 from .addresses import check_locator
 from .bundled import entries, form, read_frame, require
 from .names import BOOK_RECORDS, ROLE_TOPICS, Region, read_object
-from .tree import Tree, pieces_in
+from .tree import Tree, pieces_in, summarize
 
 __all__ = ["FORM_RULES", "TYPES", "build", "check", "check_get_reply", "check_put", "check_put_reply",
-           "check_question", "object_names", "read_content"]
+           "check_question", "check_report_reply", "object_names", "read_content", "read_list"]
 
 _VERSION = 1
 _START = "1970-01-01T00:00:00Z"
@@ -61,19 +62,12 @@ def _node(record: Mapping[str, Any]) -> None:
             "A withdrawn node has no address and no region, and stays listed")
 
 
-def _facts(facts: Mapping[str, Any]) -> None:
-    require(len(facts) <= 32, "MALFORMED", "facts has more than 32 members")
-    for name in facts:
-        records.schema.definition(f"{records.schema.CORE}#/$defs/name")(name, "A name in facts")
-
-
 def _listing(record: Mapping[str, Any]) -> None:
     _sorted(record, "topics", "nodes", "languages", "places")
     require(strictly_sorted([item["digest"] for item in record["evidence"]]), "MALFORMED",
             "evidence is not sorted by digest, or names a record twice")
     require(not any(topic.startswith(ROLE_TOPICS) for topic in record["topics"]), "MALFORMED",
             "Topics below /wwap/ are reserved for roles")
-    _facts(record["facts"])
     _slot(record)
 
 
@@ -138,6 +132,11 @@ def _found(record: Mapping[str, Any]) -> None:
         if node["region"] is not None:
             Region.parse(node["region"])
     _introduced(record["near"])
+    omitted = record.get("extensions", {}).get("left-out/1")
+    if "left-out/1" in record.get("extensions", {}):
+        form("left-out/1")(omitted, "left-out/1")
+        require(strictly_sorted([(x["issuer"], x["listing_id"]) for x in omitted["lists"]]),
+                "MALFORMED", "The refusal lists must be sorted without duplicates")
     if "placement/1" in record.get("extensions", {}):
         _placement(record["extensions"]["placement/1"], len(record["items"]))
 
@@ -189,6 +188,8 @@ def _check_extensions(record: Mapping[str, Any], known: Iterable[str]) -> None:
     present, critical = record.get("extensions", {}), record.get("critical_extensions", [])
     implemented = {*known, _EXTENSIONS.get(record["type"])}
     for name in critical:
+        require(name not in ("refusal-list/1", "contact/1", "left-out/1"), "MALFORMED",
+                "This Mesh extension cannot be critical")
         require(name in present and name in implemented, "UNSUPPORTED_CRITICAL",
                 f"The critical extension {name[:80]} is absent or not implemented here")
     for name in present:
@@ -218,6 +219,11 @@ def check(record: Record, expected_type: str, known_extensions: Iterable[str] = 
         require(parse_time(record["issued_at"]) < parse_time(record["expires_at"]), "MALFORMED",
                 "The period is empty")
     _check_extensions(record, known_extensions)
+    ext = record.get("extensions", {})
+    if kind in ("wwap.node", "wwap.listing") and "contact/1" in ext:
+        form("contact/1")(ext["contact/1"], "contact/1")
+    if kind == "wwap.listing" and "refusal-list/1" in ext:
+        _list_pointer(record)
     FORM_RULES[kind](record)
     return record
 
@@ -243,9 +249,12 @@ def build(type_name: str, *, signed: bool | None = None, **members: Any) -> Reco
 # Bodies, MSH-022
 
 def check_question(operation: str, body: Any) -> Record:
-    """Return the body of a `find`, `get` or `put` request when it has exactly its members."""
-    require(operation in ("find", "get", "put"), "UNSUPPORTED_RECORD", "This is no operation of the mesh")
+    """Return a well-formed Mesh request body."""
+    require(operation in ("find", "get", "put", "report"), "UNSUPPORTED_RECORD", "This is no operation of the mesh")
     form(f"body.{operation}")(body, "The body")
+    if operation == "report":
+        _report_class(body["class"])
+        require(len(canonical(body)) <= rules.MAX_REPORT_BYTES, "TOO_LARGE", "This report is too large")
     return check_put(body) if operation == "put" else body
 
 
@@ -253,11 +262,14 @@ def check_put(body: Record) -> Record:
     """The number and the bytes of what is offered (MSH-021). The evidence does not count."""
     form("body.put")(body, "The body")
     books = {digest(record) for record in body["records"] if record.get("type") == "wwap.book"}
-    consents = [record for record in body["records"]
-                if record.get("type") == "wwap.book-consent" and record.get("book_record") in books]
-    counted = len(body["records"]) + len(body["objects"]) - len(consents)
+    evidence = sum(1 for item in body["records"]
+                   if (item.get("type") == "wwap.book-consent" and item.get("book_record") in books)
+                   or (item.get("type") == "wwap.cosign" and item.get("statement") in ("stop", "rescue")
+                       and item.get("subject") in books))
+    require(evidence <= rules.MAX_TERM_EVIDENCE, "MALFORMED", "Too many records accompany this book term")
+    counted = len(body["records"]) + len(body["objects"]) - evidence
     require(1 <= counted <= rules.MAX_PUT_OBJECTS, "MALFORMED",
-            f"put offers 1 to {rules.MAX_PUT_OBJECTS} objects, beside consents of a book in it")
+            f"put offers 1 to {rules.MAX_PUT_OBJECTS} objects, beside evidence for a new book term")
     for record in body["records"]:
         label(record)
     sizes = [len(canonical(record)) for record in body["records"]] + [len(unb64(text)) for text in body["objects"]]
@@ -302,3 +314,60 @@ def read_content(name: str, raw: bytes) -> Record | None:
     """Like `read_object`, and checks the form of a record of this document."""
     record = read_object(name, raw)
     return check(record, record["type"]) if record is not None and record["type"] in TYPES else record
+
+# Reports and refusal lists (MSH-066 to MSH-070)
+
+_PRIVATE = {"child-abuse", "intimate-image", "objection", "private-data"}
+
+
+def _report_class(name: str) -> None:
+    require(name in entries("report-classes") or re.fullmatch(r"[a-z][a-z0-9+.-]*:[!-~]+", name),
+            "MALFORMED", "Unknown class of report")
+
+
+def check_report_reply(request: Mapping[str, Any], reply: Record) -> Record:
+    form("body.report-reply")(reply, "The reply")
+    _agrees(reply["report_id"] == request["report_id"], "This reply is for another report")
+    return reply
+
+
+def _list_pointer(listing: Mapping[str, Any]) -> None:
+    ext = listing.get("extensions", {})
+    require("refusal-list/1" in ext and listing["kind"] == "module", "MALFORMED",
+            "A refusal list needs a listing of kind module")
+    require(listing["withdrawn"] or (listing["summary"] and "contact/1" in ext), "MALFORMED",
+            "A refusal list must state its criteria and an address for objections")
+    file = ext["refusal-list/1"]
+    form("refusal-list/1")(file, "refusal-list/1")
+    if file is not None:
+        size = int(file["size"])
+        require(0 < size <= rules.MAX_LIST_BYTES, "MALFORMED", "Invalid size for a refusal list")
+        _agrees(int(file["count"]) == pieces_in(size), "The number of pieces does not fit the file")
+
+
+def read_list(listing: Record | None, raw: bytes) -> list[Record]:
+    """Read a complete file. A private handover has no listing and permits every report class."""
+    require(len(raw) <= rules.MAX_LIST_BYTES, "MALFORMED", "The list is too large")
+    if listing is not None:
+        check(listing, "wwap.listing")
+        require("refusal-list/1" in listing.get("extensions", {}), "MALFORMED", "No refusal list was announced")
+        summary = summarize(raw)[0].members() if raw else None
+        _agrees(summary == listing["extensions"]["refusal-list/1"], "The file does not match its listing")
+    if not raw:
+        return []
+    require(raw.endswith(b"\n"), "MALFORMED", "The final line feed is missing")
+    result, previous = [], b""
+    for part in BytesIO(raw):
+        line = part[:-1]
+        require(line > previous, "MALFORMED", "Lines must be sorted without duplicates")
+        entry = parse(line, max_bytes=rules.MAX_LIST_BYTES)
+        require(line == canonical(entry), "MALFORMED", "An entry is not in canonical form")
+        form("mesh.refusal")(entry, "An entry")
+        _report_class(entry["class"])
+        if listing is not None:
+            require(entry["class"] not in _PRIVATE, "MALFORMED", "This class is private")
+            require(seconds_between(listing["issued_at"], entry["until"]) <= rules.MAX_LIST_LIFE,
+                    "MALFORMED", "An entry runs longer than 400 days")
+        result.append(entry)
+        previous = line
+    return result

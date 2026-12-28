@@ -12,12 +12,14 @@ from wwaa import LocalNetwork, keys, signing
 from wwaa.errors import Unreachable
 from wwaa.mesh import MeshError, MeshNode
 from wwaa.mesh.asking import WrongKey
+from wwaa.mesh.base import question
 from wwaa.mesh.https import Https, MeshServer, _group_in, certificate, secret_prefix
 from wwaa.mesh.words import ABOUT_TAKING_PART
 from wwaa.standard import suites
-from wwaa.standard.encoding import b64
+from wwaa.standard.encoding import b64, canonical, digest
 from wwaa.standard.errors import Refused
 from wwaa.standard.mesh import bundled, forms
+from wwaa.standard.mesh.names import Region
 
 HERE = "127.0.0.1"
 MESH = "cHJpdmF0ZS13b3Jrc2hvcA"
@@ -34,6 +36,8 @@ def _signers_know_the_mesh(monkeypatch):
     monkeypatch.setattr(signing, "data", _Registries)
     monkeypatch.setattr(keys, "data", _Registries)
     monkeypatch.setattr(signing.records, "check", _check(signing.records.check))
+    if os.environ.get("WWAA_REAL_MESH_SIGNATURES") == "1":
+        return
     # Signatures are hashes here. The real ones take a second each without liboqs, and `test_keys` has them.
     use_marks(monkeypatch)
     monkeypatch.setattr(suites, "generate", _quick_pair)
@@ -326,3 +330,100 @@ def test_the_group_is_read_from_the_hello_of_the_server():
     assert _group_in(hello) == "X25519MLKEM768"
     assert _group_in(hello.replace(b"\x11\xec", b"\x00\x1d")) == "x25519"
     assert _group_in(hello.replace(b"\x11\xec", b"\x7f\x01")) == "group 32513"
+
+
+def _local_report(about, kind="fraud"):
+    return {"report_id": secrets.token_urlsafe(18), "about": about, "class": kind,
+            "reason": "Please review the title", "reply_to": None}
+
+
+def _publish_for_review(net, desk):
+    owner = MeshNode(agent(net, "owner"), mesh=MESH)
+    owner.take_part(HERE, port=_free_port(), agreed=ABOUT_TAKING_PART, listen=HERE)
+    owner.join(desk.card())
+    listed = owner.offer("beam", topics=["/ops/beams"], title="Review this listing")
+    assert _soon(lambda: desk._look(lambda c: c.keeping.holder.get(digest(listed), c.base.now())))
+    return owner, listed
+
+
+def test_private_reports_over_https_and_decisions_survive_a_restart(net):
+    desk = taking_part(net, "desk")
+    me = desk.agent
+    owner, listed = _publish_for_review(net, desk)
+    about = {"issuer": listed["issuer"], "listing_id": "beam"}
+    report = _local_report(about)
+    name = digest(listed)
+    try:
+        with pytest.raises(ValueError):
+            owner.report(me.identity, report, warned=False)
+        with pytest.raises(ValueError):
+            owner.report(me.identity, report, identify=True, warned=True)
+        assert desk.pending_reports() == []
+        first = owner.report(me.identity, report, warned=True)
+        assert first["state"] == "received"
+        assert desk.pending_reports(about) == [report]
+        assert desk._answer("get", {"name": name}, HERE)["name"] == name
+        desk.close()
+        desk = MeshNode(me, mesh=MESH)
+        assert owner.report(me.identity, report, warned=True) == first
+        desk.decide(about, refuse=True, text="Review complete")
+        assert not desk.pending_reports()
+        reply = owner.report(me.identity, report, warned=True)
+        assert reply["state"] == "refused" and reply["text"] == "Review complete"
+        with pytest.raises(Refused) as caught:
+            desk._answer("get", {"name": name}, HERE)
+        assert caught.value.code == "NOT_WANTED"
+        desk.close()
+        desk = MeshNode(me, mesh=MESH)
+        assert owner.report(me.identity, report, warned=True) == reply
+        assert desk.pending_reports() == []
+        with pytest.raises(Refused) as caught:
+            desk._answer("get", {"name": name}, HERE)
+        assert caught.value.code == "NOT_WANTED"
+        desk.end_decision(about)
+        with pytest.raises(Refused) as caught:
+            desk._answer("get", {"name": name}, HERE)
+        assert caught.value.code == "NOT_HELD"
+    finally:
+        owner.close()
+        desk.close()
+
+
+def test_only_a_signed_objection_can_prove_the_issuer_to_the_private_inbox(net):
+    with taking_part(net, "desk") as desk:
+        owner, listed = _publish_for_review(net, desk)
+        with owner:
+            about = {"issuer": listed["issuer"], "listing_id": "beam"}
+            desk.decide(about, refuse=True, reason="child-abuse")
+            node = desk.agent.identity
+            assert owner.report(node, _local_report(about, "objection"), warned=True)["state"] == "not-held"
+            objection = _local_report(about, "objection")
+            assert owner.report(node, objection, warned=True, identify=True)["state"] == "received"
+            assert desk.pending_reports() == [objection]
+            desk.decide(about, refuse=False, text="Decision changed")
+            assert owner.report(node, objection, warned=True)["state"] == "kept"
+
+
+def test_signed_omission_count_is_public_but_names_reports_and_reasons_are_private(net):
+    with taking_part(net, "desk") as desk:
+        owner, listed = _publish_for_review(net, desk)
+        with owner:
+            about = {"issuer": listed["issuer"], "listing_id": "beam"}
+            report = _local_report(about)
+            node = desk.agent.identity
+            owner.report(node, report, warned=True)
+            desk.decide(about, refuse=True, reason="fraud", text="Operator reviewed this")
+
+            async def ask(core):
+                body = question(core.base, Region.parse("/0"), ("wwap.listing",), sign=True)
+                return await core.meeting.talk(node, body)
+
+            reply = owner._do(ask)
+            assert reply is not None and reply.found["signatures"]
+            assert reply.found["items"] == [] and not reply.records
+            assert reply.found["extensions"] == {"left-out/1": {"count": "1", "lists": []}}
+            assert not reply.found.get("critical_extensions")
+            raw = canonical(reply.found)
+            for private in (digest(listed), listed["issuer"], listed["title"], report["report_id"], report["reason"]):
+                assert private.encode() not in raw
+            assert owner.find("/ops/beams").report.leave_out == 1

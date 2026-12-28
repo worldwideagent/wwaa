@@ -18,7 +18,7 @@ from ..standard.records import Record
 from .base import Base
 from .evidence import TYPES
 from .keeping import Keeping
-from .memory import OWN
+from .memory import OWN, PUBLISHED
 
 __all__ = ["Owning"]
 
@@ -32,6 +32,7 @@ class Owning:
     def __init__(self, base: Base, keeping: Keeping, sign: Callable[[Record, str], Awaitable[Record]]):
         self.base, self.keeping, self._sign = base, keeping, sign
         self.keys = publishing.OwnRecords()
+        self.offers: dict[Slot, publishing.Offers] = {}
         self.changed: list[Callable[[], Any]] = []
         """These are called when a record changed that has to go out at once."""
         self.read_back: dict[str, datetime] = {
@@ -49,11 +50,33 @@ class Owning:
             self._highest[slot] = row["highest"]
             if row["record"] is not None:
                 self._hold(slot, row["record"], row["before"])
+        for name, row in base.memory.read(PUBLISHED):
+            slot = tuple(json.loads(name))
+            if slot in self._records and digest(self._records[slot]) == row["name"]:
+                self.offers[slot] = publishing.Offers(row["offers"])
+                self.keys.restore(slot, row["keys"])
+
+    def remember_publication(self, slot: Slot) -> None:
+        """Only for the revision whose name is in the row. New revisions start afresh."""
+        self.base.keep(PUBLISHED, _name(slot), {
+            "name": digest(self._records[slot]), "offers": self.offers[slot].rows(), "keys": self.keys.state(slot),
+        })
 
     def _hold(self, slot: Slot, record: Record, before: Record | None) -> None:
         self._records[slot] = record
-        self._again[slot] = publishing.sign_again_at(record, self.base.draw.random()) \
-            if "issued_at" in record and "expires_at" in record else datetime.max
+        self.offers[slot] = publishing.Offers()
+        self._again[slot] = datetime.max
+        if record["type"] in _RENEWED and record.get("expires_at"):
+            known = self.base.evidence.known(self.base.me)
+            signers = {sig["key_id"] for sig in record.get("signatures", ()) if suites.supports(sig["suite"])}
+            state = known.states.get(self.base.me)
+            end = None
+            if state and len(signers.intersection(state.key_ids)) < state.threshold:
+                purpose = entries("record-types")[record["type"]]["purpose"]
+                end = max((parse_time(grant["expires_at"]) for grant in known.delegations
+                           if grant["identity"] == self.base.me and grant["key"]["key_id"] in signers
+                           and purpose in grant["purposes"]), default=None)
+            self._again[slot] = publishing.sign_again_at(record, self.base.draw.random(), end)
         self.keys.publish(record, before)
 
     @property
@@ -104,6 +127,7 @@ class Owning:
         self._highest[slot] = max(self._highest.get(slot, 0), int(record.get("revision", 0)))
         self.base.keep(OWN, _name(slot), {"record": record, "before": before, "highest": self._highest[slot]})
         self._hold(slot, record, before)
+        self.base.keep(PUBLISHED, _name(slot), None)
         self.keeping.take(record)
         self.keeping.remember()
         self.base.flush()
@@ -176,6 +200,8 @@ class Owning:
 
     def _forget(self, slot: Slot) -> None:
         self._records.pop(slot)
+        self.offers.pop(slot, None)
+        self.base.keep(PUBLISHED, _name(slot), None)
         self.keys.forget(slot)
         # The highest revision stays, so that a new record of this slot is not older than what others remember.
         self.base.keep(OWN, _name(slot), {"record": None, "before": None, "highest": self._highest[slot]})

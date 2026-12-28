@@ -38,7 +38,7 @@ def money(amount, unit=UNIT):
 
 def example(kind, **members):
     """The accepted example of `forms.json` with other members."""
-    assert set(members) <= set(FORMS[kind]), "a member that the record does not have"
+    assert set(members) <= set(FORMS[kind]) | {"extensions", "critical_extensions"}, "a member that the record does not have"
     issued = {"issued_at": time(0)} if "issued_at" in FORMS[kind] else {}
     return {**FORMS[kind], **issued, **members}
 
@@ -50,9 +50,11 @@ def part(name, payee, amount, stated_by="buyer", deadline=100, *needs, silent="r
 
 def an_order(*parts, **members):
     values = {"issuer": who("seller"), "caller": who("buyer"), "rail": "clearing", "record_keeper": who("keeper"),
-              "arbiter": who("arbiter"), "decide_within_seconds": 40, "if_undecided": "caller",
+              "arbiter": who("arbiter"), "decide_within_seconds": 86_400, "if_undecided": "caller",
               "object_within_seconds": 0, "confirm_by": time(10), "expires_at": time(10), "slices": list(parts),
               "price": money(sum(int(item["amount"]) for item in parts)), **members}
+    if values["arbiter"] is not None and "extensions" not in values:
+        values.update(extensions={"arbiter-from/1": "caller"}, critical_extensions=["arbiter-from/1"])
     return trade.check_record(example("wwap.order", **values), "wwap.order")
 
 

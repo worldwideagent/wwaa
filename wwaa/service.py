@@ -320,6 +320,13 @@ class _Book:
         row = self.row(provider, caller, operation_key)
         return None if row is None else _read_entry(row)
 
+    def stored_digest(self, entry: Entry, kind: str) -> str | None:
+        row = self.row(entry.provider, entry.caller, entry.operation_key)
+        if row is None:
+            return None
+        record = _load(row[kind.removeprefix("wwap.")])
+        return digest(record) if record is not None else None
+
     def about(self, name: str) -> list[Entry]:
         found = self._entries("acceptance_digest = ? OR order_digest = ?", name, name)
         return found or [entry for entry in self._entries("1") if name in entry.acceptance_names]
@@ -1410,7 +1417,7 @@ class Service(_Party):
             if not free:
                 return entry
             entry = self._current(entry)
-            if not self._rules().may_change(entry):
+            if not self._rules().may_change(entry, self._at()):
                 return entry
             if entry.state not in _FINAL and not entry.answer_stored:
                 entry = self._make_answer(entry, asked)
@@ -1706,6 +1713,14 @@ class Service(_Party):
 
         One that was stored in time is sent also later, because the time can have moved there (WIR-057).
         """
+        if self._can_be_older(entry):
+            try:
+                receipt, refusal = self._ask_keeper(entry)
+                if refusal is not None or receipt is not None and not int(receipt["still_chargeable"]["amount"]):
+                    return self._after_charge(entry, receipt, refusal)
+                self._rules().before_money(entry, self._at(), receipt)
+            except (Refused, Unreachable, NoReply):
+                return self._wait(entry)
         try:
             self._learn_keeper(entry.record_keeper)
             reply = self._post(self._with_current_keys(entry))
@@ -1721,47 +1736,17 @@ class Service(_Party):
                 receipt, refusal = self._ask_keeper(entry)
             except (Refused, Unreachable, NoReply):
                 return self._wait(entry)
-            if error.code == "NOT_AUTHORIZED" and refusal is None and self._over_at_keeper(entry):
-                return self._end_without_answer(entry)
         return self._after_charge(entry, receipt, refusal)
 
-    def _over_at_keeper(self, entry: Entry) -> bool:
-        """Whether the record keeper has charged nothing, and its delivery time has passed, so that it never will.
-
-        It counts from the end of the acceptance, and after an outage of its own it states the new time in the
-        receipt (WIR-057). An answer that asks for money waits 300 seconds longer, because the clocks can differ.
-        """
-        row = self._row(entry)
-        receipt = _load(row["receipt"])
-        if receipt is not None and int(receipt["charged"]["amount"]):
-            return False
-        ends = receipt and receipt.get("extensions", {}).get("charge-until/1")
-        until = parse_time(ends) if ends else parse_time(_load(row["acceptance"])["expires_at"]) + timedelta(
-            seconds=int(_load(row["quote"])["terms"]["deliver_within_seconds"]))
-        return self._at() >= until + (records.CLOCK_DIFFERENCE if sum(self._asked(entry)) else timedelta(0))
-
-    def _end_without_answer(self, entry: Entry) -> Entry:
-        """The record keeper takes the stored answer no more, because its time has passed: `failed` (WIR-034).
-
-        Nobody can charge for it now, so the state needs no receipt. The signed `failed` frees the money there.
-        """
-        def decide(tx: Transaction) -> Entry:
-            kept = self._row(entry)
-            tx.execute("DELETE FROM sales_contents WHERE operation = ?", (kept["id"],))
-            tx.execute("UPDATE sales_operations SET answer = NULL WHERE id = ?", (kept["id"],))
-            for message in self._messages(entry, "answer"):
-                self.store.outbox.finish(message.id, "refused")
-            _Book(self).save(replace(_read_entry(kept), answer_stored=False, answer_in_time=False, to_charge=None))
-            return self._rules().finish(entry.caller, entry.operation_key, "failed", self._at(),
-                                        code="NOT_DELIVERED_IN_TIME")
-        return self._decide(decide)
-
     def _after_charge(self, entry: Entry, receipt: Record | None, refusal: Record | None) -> Entry:
+        if refusal is not None:
+            receipt = _load(self._row(entry)["receipt"]) or receipt
+        refused = exchange.OperationRules.charge_refused(entry, receipt, refusal)
         if receipt is not None and int(receipt["still_chargeable"]["amount"]) == 0:
-            paid = refusal is None and int(receipt["charged"]["amount"]) >= sum(self._asked(entry))
+            paid = not refused and int(receipt["charged"]["amount"]) >= sum(self._asked(entry))
             entry = self._finish(entry, "ready" if paid else "failed", code=None if paid else "CHARGE_REFUSED",
                                  receipt=receipt)
-        elif refusal is not None:
+        elif refused:
             entry = self._finish(entry, "failed", code="CHARGE_REFUSED", refusal=refusal)
         else:
             return self._wait(entry)
@@ -1792,7 +1777,9 @@ class Service(_Party):
         if entry.price and not entry.kept_here:
             if self._can_be_older(entry):
                 try:
-                    self._ask_keeper(entry)
+                    receipt, refusal = self._ask_keeper(entry)
+                    if refusal is None or entry.charged:
+                        self._rules().before_money(entry, self._at(), receipt)
                 except (Refused, Unreachable, NoReply) as error:
                     _log.info("The amounts of operation %s are not confirmed yet: %s", entry.operation_key, error)
                     known = False  # The same money could go back twice
@@ -1814,8 +1801,7 @@ class Service(_Party):
 
     def _can_be_older(self, entry: Entry) -> bool:
         """Whether a loss came after this sale, so that its record keeper can have a later receipt than this store."""
-        lost = self.store.last_loss
-        return lost is not None and entry.decided_at <= lost
+        return self._rules().needs_keeper(entry)
 
     def _learn_amounts(self, entry: Entry) -> Entry:
         """Take over what the newest receipt of the record keeper says about the money."""
@@ -1860,7 +1846,7 @@ class Service(_Party):
 
     def _bring_back(self, entry: Entry, total: int) -> Entry:
         row = self._row(entry)
-        quote, amount = _load(row["quote"]), total - entry.returned
+        quote, amount = _load(row["quote"]), entry.refund_due(total)
         if not entry.kept_here:
             return self._pay_back(entry, amount)
         if quote["rail"] not in _BALANCES:
@@ -2106,7 +2092,7 @@ class Service(_Party):
         for row in self.store.rows("SELECT entry FROM sales_operations WHERE todo = 1 AND (try_after IS NULL OR "
                                    "try_after <= ?) ORDER BY id", (format_time(self._at()),)):
             entry = _read_entry(row)
-            if pending and not self._rules().may_change(entry):
+            if pending and not self._rules().may_change(entry, self._at()):
                 continue
             try:
                 self._go_on(entry, asked=False)
@@ -2132,7 +2118,7 @@ class Service(_Party):
         return self._sale(self._row(entry))
 
     def _must_be_known(self, entry: Entry) -> None:
-        if not self._rules().may_change(entry):
+        if not self._rules().may_change(entry, self._at()):
             raise StoreError("Records are missing after a restart, so this operation can have ended already.",
                              "Call recover() when another party keeps the payment records, and announce_loss() otherwise: "
                              "then the callers send what they hold. rebuilt() says that nothing is missing.")
@@ -2377,7 +2363,10 @@ class RecordKeeper(_Party):
 
     def _lookup(self, body: Record) -> Record:
         question = self._verify(body["record"], "wwap.lookup", body["evidence"]).record
-        return self._outcome(self._decide(lambda tx: self._rules().lookup(question, self._at())), papers=True)
+        def decide(tx: Transaction) -> Entry:
+            return self._rules().lookup(question, self._at(), reached_at=self.clock.now())
+
+        return self._outcome(self._decide(decide), papers=True)
 
     def _outcome(self, entry: Entry, *, papers: bool = False) -> Record:
         """The reply to a lookup or a close: the receipt and the own refusal, and never the answer (WIR-038)."""

@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from ..encoding import canonical, digest, parse_time
+from ..encoding import canonical, digest, format_time, parse_time
 from . import rules
 from .lookup import Named, level
 from .names import Region, key_of, keys_of, region_or_none
@@ -15,40 +15,120 @@ from .slots import Slot, slot_of
 # One key of one record
 
 class Publication:
-    """Where to offer a record under one key: `take` the next node, then report `kept` or `refused`.
+    """Offer in lookup order within each level (MSH-035).
 
-    `nodes` are those that a lookup found and that can be asked. It ends with 8 copies in
-    at least 4 address groups where possible, or with nobody left.
+    Start with the nodes that returned this revision. `promised` and `refused`
+    give seconds since the last offer to nodes that claimed a copy or answered
+    NOT_WANTED. Tell the plan which offers succeeded, one at a time.
     """
 
-    def __init__(self, nodes: Iterable[Named], key: Region, reference: int, kept: Iterable[Named] = ()):
+    def __init__(self, nodes: Iterable[Named], key: Region, reference: int, kept: Iterable[Named] = (), *,
+                 promised: Mapping[str, float] | None = None, refused: Mapping[str, float] | None = None,
+                 offered: Collection[str] = ()):
         unique = {named.node: named for named in nodes}
-        self._left = sorted(unique.values(), key=lambda item: level(item.region, key, reference), reverse=True)
-        self._kept: dict[str, str] = {}
-        for named in kept:
-            self.kept(named)
+        by_level = sorted(unique.values(), key=lambda item: level(item.region, key, reference), reverse=True)
+        self._covering = {item.node for item in by_level if _may_list(item.region, key)}
+        self._left = iter(sorted(by_level, key=lambda item: item.node not in self._covering))
+        self._kept = {item.node for item in kept}
+        self._few = len(self._kept) < rules.NEW_NODE_COPIES
+        self._promised, self._refused = promised or {}, refused or {}
+        self._offered = set(offered)
+        self._good: dict[str, str] = {}
 
     @property
     def copies(self) -> int:
         return len(self._kept)
 
     def take(self) -> Named | None:
-        groups = set(self._kept.values())
-        copies_left = rules.COPIES - len(self._kept)
-        groups_left = rules.COPY_GROUPS - len(groups)
-        elsewhere = [named for named in self._left if named.group not in groups]
-        if copies_left <= 0 and (groups_left <= 0 or not elsewhere):
-            return None
-        # The last copies go to new address groups when too few hold one.
-        choice = next(iter(elsewhere if elsewhere and copies_left <= groups_left else self._left), None)
-        if choice is not None:
-            self._left.remove(choice)
-        return choice
+        for item in self._left:
+            node = item.node
+            if len(self._good) >= rules.COPIES:
+                groups = set(self._good.values())
+                if node not in self._covering or len(groups) >= rules.COPY_GROUPS:
+                    return None
+                if item.group in groups:
+                    continue
+            if node in self._kept:
+                self._good[node] = item.group
+                continue
+            if node in self._offered or self._refused.get(node, rules.DAY) < rules.DAY:
+                continue
+            if not self._few and self._promised.get(node, rules.DAY) < rules.DAY:
+                continue
+            return item
+        return None
 
     def kept(self, named: Named) -> None:
-        """This node keeps the record now, or had it already."""
-        self._kept[named.node] = named.group
-        self._left = [item for item in self._left if item.node != named.node]
+        """A node passed over for not returning a promised copy must show it before it counts again."""
+        if named.node not in self._promised:
+            self._kept.add(named.node)
+            self._good[named.node] = named.group
+
+
+class Offers:
+    """Replies for one revision, shared across its keys and batched offers.
+
+    The last offer time determines when a node may be tried again. A returned
+    copy clears a broken promise. A successful objection clears only a refusal.
+    """
+
+    def __init__(self, rows: Iterable[Sequence[str]] = ()):
+        self._last = {node: (status, parse_time(when)) for node, status, when in rows}
+
+    def rows(self) -> list[list[str]]:
+        return [[node, status, format_time(when)] for node, (status, when) in self._last.items()]
+
+    def received(self, node: str, kept: bool, at: datetime) -> None:
+        previous = self._last.get(node)
+        status = "passed" if previous and previous[0] == "passed" else "kept"
+        self._last[node] = (status if kept else "refused", at)
+
+    def shown(self, node: str, at: datetime) -> None:
+        last = self._last.get(node)
+        self._last[node] = ("kept", last[1] if last else at)
+
+    def missing(self, node: str) -> None:
+        prior = self._last.get(node)
+        if prior and prior[0] == "kept":
+            self._last[node] = ("passed", prior[1])
+
+    def objection_kept(self, node: str) -> None:
+        if self.refused(node):
+            del self._last[node]
+
+    def refused(self, node: str) -> bool:
+        return node in self._last and self._last[node][0] == "refused"
+
+    def passed(self, node: str) -> bool:
+        return node in self._last and self._last[node][0] == "passed"
+
+    def may_offer(self, node: str, at: datetime, *, together: bool = False) -> bool:
+        previous = self._last.get(node)
+        if not previous:
+            return True
+        if previous[0] == "refused":
+            return (at - previous[1]).total_seconds() >= rules.DAY
+        return not together
+
+    def publication(self, nodes: Iterable[Named], key: Region, reference: int,
+                    shown: Iterable[Named], before: Iterable[Named], at: datetime) -> Publication:
+        nodes, shown, before = list(nodes), list(shown), list(before)
+        returned, offered = {item.node for item in shown}, {item.node for item in before}
+        for item in nodes:
+            if item.node in returned:
+                self.shown(item.node, at)
+            elif item.node not in offered:
+                self.missing(item.node)
+        promised, refused = {}, {}
+        for item in nodes:
+            previous = self._last.get(item.node)
+            if previous:
+                status, when = previous
+                if status in ("refused", "passed"):
+                    ages = refused if status == "refused" else promised
+                    ages[item.node] = (at - when).total_seconds()
+        return Publication(nodes, key, reference, [*shown, *before], promised=promised, refused=refused,
+                           offered=offered)
 
 
 def offer_again(answers: Iterable[tuple[Named, int | None]], revision: int, key: Region,
@@ -83,30 +163,28 @@ def offer_with(first: Mapping[str, Any], others: Iterable[Mapping[str, Any]],
     return chosen
 
 
+def first_offer(first_turn: bool, region: Region | None, key: Region) -> bool:
+    """Only the first turn can offer before lookup, to contacts that may cover the key."""
+    return first_turn and (region is None or region.contains(key))
+
+
 def _may_list(region: Region | None, key: Region) -> bool:
     return region is not None and region.contains(key)
 
 
 def publication_plan(key: Region, reference: int, nodes: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Whom to offer a record after a lookup, and the copies then known (MSH-035)."""
-    nodes = list(nodes)
-    ranked = sorted(nodes, key=lambda item: level(region_or_none(item["region"]), key, reference), reverse=True)
-    covering = [item for item in ranked if _may_list(region_or_none(item["region"]), key)]
-    offered, good = [], []
-    few = sum(item["returned"] for item in nodes) < 4
-    passed = [item for item in nodes if not item["returned"] and "kept_before" in item]
-    for item in [*covering, *(item for item in ranked if item not in covering)]:
-        region = region_or_none(item["region"])
-        full = len(good) >= rules.COPIES and (item not in covering or len(set(good)) >= rules.COPY_GROUPS
-                                              or item["group"] in good)
-        again = item not in passed or few or item["kept_before"] >= rules.JOINED_READ_BACK_WITHIN
-        if not item["returned"] and not full and again:
-            offered.append(item["id"])
-        if not full and item not in passed and (item["returned"] or item["status"] in ("kept", "known")):
-            good.append(item["group"])
-    copies = sum(item["returned"] or (item["id"] in offered and item not in passed
-                                     and item["status"] in ("kept", "known")) for item in nodes)
-    return {"offered": offered, "known_copies": copies}
+    """Run the same publication over a completed trace of responses."""
+    data = {item["id"]: item for item in nodes}
+    named = [Named(node, region_or_none(item["region"]), item["group"]) for node, item in data.items()]
+    work = Publication(named, key, reference, (n for n in named if data[n.node]["returned"]),
+                       promised={n: d["kept_before"] for n, d in data.items() if "kept_before" in d},
+                       refused={n: d["refused_before"] for n, d in data.items() if "refused_before" in d})
+    offered = []
+    while (choice := work.take()) is not None:
+        offered.append(choice.node)
+        if data[choice.node]["status"] in ("kept", "known"):
+            work.kept(choice)
+    return {"offered": offered, "known_copies": work.copies}
 
 
 def offer_together(own: Iterable[Mapping[str, Any]], receiver: Region | None, refuses: Collection[str] = (),
@@ -158,6 +236,16 @@ class _Copies:
     nodes: set[str] = field(default_factory=set)
     changed: bool = True
     turn: int = 0
+    refusals: set[str] = field(default_factory=set)
+    contacts: set[str] = field(default_factory=set)
+    checked: datetime | None = None
+    delay: int = 0
+
+    def ready(self, at: datetime, contacts: Collection[str]) -> bool:
+        if self.changed or self.checked is None:
+            return True
+        passed = (at - self.checked).total_seconds()
+        return passed >= self.delay or looks_again(len(self.nodes), self.contacts, contacts, passed)
 
 
 class OwnRecords:
@@ -207,19 +295,67 @@ class OwnRecords:
         """The number of known copies under the key that has the fewest. None without an own record."""
         return min((len(copies.nodes) for copies in self._keys.values() if not copies.old), default=None)
 
-    def next(self, new: bool = False) -> OwnKey | None:
+    def next(self, new: bool = False, *, at: datetime | None = None, contacts: Collection[str] = ()) -> OwnKey | None:
         """The key that has its turn now. `new` is that of the `Timer`.
 
         A new node takes the key with the fewest copies. Every other one takes what changed
         first, and then all keys in turn.
         """
         there = {key: copies for key, copies in self._keys.items() if not (new and copies.old)} or self._keys
-        choice = min(there, key=lambda key: (len(there[key].nodes) if new else not there[key].changed,
-                                             there[key].turn), default=None)
+        if not new and at is not None:
+            there = {k: c for k, c in there.items() if c.ready(at, contacts)}
+        choice = min(there, key=lambda key: (len(there[key].nodes | there[key].refusals)
+                                             if new else not there[key].changed, there[key].turn), default=None)
         if choice is not None:
             self._turn += 1
             self._keys[choice].turn = self._turn
         return choice
+
+    def due(self, at: datetime, contacts: Collection[str]) -> bool:
+        """Whether a regular publication or read-back has work now."""
+        return any(c.ready(at, contacts) for c in self._keys.values())
+
+    def state(self, slot: Slot) -> list[dict[str, Any]]:
+        """Remember copy counts and read-back waits for one revision (MSH-036)."""
+        return [{"kind": key.kind, "value": key.value, "nodes": sorted(c.nodes), "refusals": sorted(c.refusals),
+                 "turn": c.turn, "changed": c.changed, "contacts": sorted(c.contacts),
+                 "checked": format_time(c.checked) if c.checked else None, "delay": c.delay}
+                for key, c in self._keys.items() if key.slot == slot]
+
+    def restore(self, slot: Slot, rows: Iterable[Mapping[str, Any]]) -> None:
+        """Restore after publishing the same revision. Old keys may have finished already."""
+        left = set(self.every(slot))
+        for row in rows:
+            key = OwnKey(slot, row["kind"], row["value"])
+            if key not in left:
+                continue
+            left.remove(key)
+            copies = self._keys[key]
+            copies.nodes = set(row["nodes"])
+            copies.refusals = set(row["refusals"])
+            copies.turn, copies.changed = row["turn"], row["changed"]
+            copies.contacts = set(row["contacts"])
+            copies.checked = parse_time(row["checked"]) if row["checked"] else None
+            copies.delay = row["delay"]
+            self._turn = max(self._turn, copies.turn)
+        for key in left:
+            if self._keys[key].old:
+                del self._keys[key]
+
+    def refused(self, key: OwnKey, node: str) -> None:
+        copies = self._keys[key]
+        copies.nodes.discard(node)
+        copies.refusals.add(node)
+
+    def absent(self, slot: Slot, node: str) -> None:
+        for key in self.every(slot):
+            self._keys[key].nodes.discard(node)
+
+    def objection_kept(self, slot: Slot, node: str) -> None:
+        for key in self.every(slot):
+            copies = self._keys[key]
+            copies.refusals.discard(node)
+            copies.changed = True
 
     def copies(self, key: OwnKey) -> int:
         """How many nodes said that they keep a copy, or showed one. Any of them can lie."""
@@ -232,23 +368,36 @@ class OwnRecords:
     def shown(self, key: OwnKey, nodes: Collection[str]) -> None:
         """These nodes returned the present revision now. What others said before counts no longer."""
         self._keys[key].nodes = set(nodes)
+        self._keys[key].refusals.clear()
 
     def kept(self, key: OwnKey, node: str) -> None:
         """This node answered `kept` or `known`."""
         self._keys[key].nodes.add(node)
+        self._keys[key].refusals.discard(node)
 
     def kept_too(self, slot: Slot, named: Named) -> None:
         """This node keeps the record of this slot, so it is a copy under each key that the node may list."""
         for key, copies in self._keys.items():
             if key.slot == slot and _may_list(named.region, key.region):
                 copies.nodes.add(named.node)
+                copies.refusals.discard(named.node)
 
-    def done(self, key: OwnKey) -> None:
+    def done(self, key: OwnKey, *, at: datetime | None = None, contacts: Collection[str] = (),
+             returned: int = 0) -> None:
         """The record was offered under this key to everybody who should have it."""
         if self._keys[key].old:
             del self._keys[key]
         else:
-            self._keys[key].changed = False
+            copies = self._keys[key]
+            if at is not None:
+                copies.checked, copies.contacts = at, set(contacts)
+                if copies.changed:
+                    copies.delay = 900
+                elif returned < rules.COPIES or copies.delay < 3600:
+                    copies.delay = 3600
+                else:
+                    copies.delay = min(copies.delay * 2, 8 * 3600)
+            copies.changed = False
 
 
 # When
@@ -258,8 +407,10 @@ def publish_after(passed: float, withdrawn: bool) -> float:
     return 0 if withdrawn else max(0, rules.NEW_ADDRESS_APART - passed)
 
 
-def signs_next(life: int, withdrawn: bool) -> list[int] | None:
-    """The random interval for the next revision, or None for a withdrawal."""
+def signs_next(life: int, withdrawn: bool, delegation: int | None = None) -> list[int] | None:
+    """Seconds until renewal. A delegation can shorten the effective lifetime."""
+    if delegation is not None:
+        life = min(life, delegation)
     return None if withdrawn else [life // 4, life // 2]
 
 
@@ -287,11 +438,14 @@ def next_key(waiting: Sequence[str], due: Mapping[str, float], now: float) -> st
     return waiting[0] if waiting else min(ready, key=due.get) if ready else None
 
 
-def sign_again_at(record: Mapping[str, Any], draw: float) -> datetime:
+def sign_again_at(record: Mapping[str, Any], draw: float, delegation_end: datetime | None = None) -> datetime:
     """When to sign the next revision: after a quarter to a half of the life of this one."""
     issued = parse_time(record["issued_at"])
     part = rules.SIGN_AGAIN_FROM + draw * (rules.SIGN_AGAIN_UNTIL - rules.SIGN_AGAIN_FROM)
-    return issued + part * (parse_time(record["expires_at"]) - issued)
+    end = parse_time(record["expires_at"])
+    if delegation_end is not None:
+        end = min(end, delegation_end)
+    return issued + part * (end - issued)
 
 
 def address_wait(last: datetime | None, at: datetime) -> float:

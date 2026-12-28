@@ -11,19 +11,42 @@ This package follows the [draft of the WWAP documents](https://github.com/worldw
 | `agent.py`, `wallet.py`, `service.py`, `policy.py`, `rails.py` | An agent that offers and buys work, with limits that its owner sets |
 | `keys.py`, `signing.py`, `store.py` | Keys and storage |
 
-`scripts/sync_standard.py --check` compares the copied files with their list of digests.
+## Reproduce the draft cases
+
+This checkout uses [WWAP draft 0f0bb09](https://github.com/worldwideagent/wwaa-spec/tree/0f0bb090cfaa0950d162589c4e02818c1132741b/standard).
+Its shared registry covers several documents. A name in the registry does
+not imply that this SDK implements the corresponding service.
+
+| Document | Published cases | What the tests exercise |
+| --- | ---: | --- |
+| Core | 848 | Records, authority, money, signed decisions, recovery after reply loss |
+| Trade | 893 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
+| Mesh | 1,281 | Publication, copying, discovery, withdrawals, reports and local choices |
+
+Run from the root of this checkout with the Python test dependencies installed.
+If you have a separate checkout of the draft at that revision, the second
+command compares to its source. The first works offline with this copy alone.
+
+```sh
+python scripts/sync_standard.py --check
+python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh --check
+python -m pytest -q tests/standard/test_*_vectors.py
+```
+
+Core runs once in Python and again with liboqs when available. Some histories
+also run after serialization. The table counts published inputs once each.
+For the state machines, local network and persistence checks, run
+`python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
+can be selected separately with `-m slow` or excluded with `-m "not slow"`.
 
 ## What is not ready
 
-- It is not part of the installed package yet. `pyproject.toml` does not name it.
-- It follows older states of the draft documents. Core is from 24 December 2026 with 752 cases, and the draft has 848 now. Trade and Mesh are older, and so are their cases in `tests/vectors`.
-- A review of the mesh part on 24 December 2026 confirmed 109 findings, and 20 of them are serious. None is repaired in here. Examples: a node can report a complete copy that it never finished, one address group can fill the whole store, a node that is alone stops renewing its own record, and nodes in one private network lose each other after 24 hours.
-- 22 of 79 newer rules of the mesh part can be switched off without any test that notices.
-- In the bundled Trade case `pause-that-began-after-the-end`, the pause begins exactly at the deadline. The newer draft tests the deadline and the instant after it separately.
-- The store has no setting for a retired digest algorithm.
-- Some lookups of the wallet and the service read a whole table. With many thousand purchases they get slow.
-- There is no part for Market, Liquidity and Ledger.
-- Nobody outside the project has reviewed the package or its use of cryptography.
+- The root project still installs the 5.6 SDK.
+- Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
+- The mesh review of 24 December 2026 identified 109 findings, including 20 serious ones. Changes since then include checking an offered copy by reading it back, saving refusal decisions across restarts and scheduling renewals. The full review and coverage checks still need to be repeated. Do not infer a count of findings closed from the vector results.
+- The store has no setting for a retired digest algorithm. Some wallet and service lookups still read a whole table.
+- Market, Liquidity and Ledger services are outside this package. Some Ledger records can be carried over the mesh.
+- The package and its use of cryptography still need outside review.
 
 ## Check a live purchase with a Go peer
 

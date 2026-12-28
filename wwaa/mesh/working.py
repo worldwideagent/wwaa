@@ -8,6 +8,7 @@ from typing import Any
 
 from ..standard.encoding import digest, format_time, parse_time
 from ..standard.mesh import publishing, rules, upkeep
+from ..standard.mesh.choices import Subject, scope
 from ..standard.mesh.contacts import Contact
 from ..standard.mesh.lookup import Named
 from ..standard.mesh.names import Region, key_of
@@ -16,7 +17,7 @@ from ..standard.records import Record
 from .asking import NO_EVIDENCE, Purse, purse
 from .base import Base, question
 from .joining import Choice
-from .keeping import Keeping
+from .keeping import TAKEN, Keeping
 from .looking import Looking, Sought
 from .meeting import Answer, Meeting
 from .memory import COPIED
@@ -26,8 +27,9 @@ __all__ = ["Working"]
 
 _log = logging.getLogger("wwaa.mesh")
 
-_COPY_ORDER = (("wwap.identity", "wwap.revocation"), ("wwap.node",), ())
-"""Revocations and identities come first, then node records, then the rest (MSH-037)."""
+_FIRST = ("wwap.identity", "wwap.revocation")
+_COPY_ORDER = (_FIRST, ("wwap.node",), tuple(sorted(TAKEN - {*_FIRST, "wwap.node", "wwap.notice"})))
+"""A non-book holder asks separately for each priority and for notices (MSH-037)."""
 _REMEMBERED = 16_384
 _TIDY = timedelta(hours=1)
 
@@ -97,7 +99,6 @@ class Working:
         self._changed = False
         self._copied: dict[str, Record] = dict(base.memory.read(COPIED))
         self._refused: OrderedDict[str, datetime] = OrderedDict()
-        self._kept_at: OrderedDict[str, set[str]] = OrderedDict()
         self._knows_me: OrderedDict[str, frozenset[str]] = OrderedDict()
         self._check_next = 0
         self._low: dict[Region, int] = {}
@@ -183,9 +184,9 @@ class Working:
         """The tasks that have something to do."""
         meeting, there = self.meeting, set()
         if len(meeting.contacts):
-            if len(self.owning.keys):
+            if self._tasks[PUBLISH].unfinished or self.owning.keys.due(self.base.now(), self._contacts()):
                 there.add(PUBLISH)
-            if self._sources_of_copies():
+            if self._tasks[COPY].unfinished or self._ready_copies():
                 there.add(COPY)
             if self.coverage.own is not None and self.coverage.own.bits:
                 there.add(CHECK)
@@ -199,6 +200,13 @@ class Working:
         self.meeting.remember()
         self.keeping.remember()
         held_back = [str(region) for region in self.coverage.held_back]
+        if set(held_back) - set(self.base.state("held_back") or ()):
+            # A new gap in coverage makes all copy sources due (MSH-036).
+            for node, state in self._copied.items():
+                for part in ("ordinary", "notices"):
+                    if part in state:
+                        state[part].update(wait=0, covered=False)
+                self.base.keep(COPIED, node, state)
         self.base.set_state("held_back", held_back)
         self.base.flush()
 
@@ -225,10 +233,28 @@ class Working:
 
     # Publishing and reading back, MSH-035
 
+    def _contacts(self) -> set[str]:
+        return {contact.node for contact in self.meeting.contacts}
+
+    def objection_kept(self, node: str, about: Record) -> None:
+        """Only a successful objection concerning this record lifts its one-day wait."""
+        subject = scope(about)
+        for record in self.owning.records:
+            name = digest(record)
+            slot = publishing.slot_of(record)
+            if subject in Subject.of(name, record, slot).scopes():
+                slot = slot or (record["type"], name)
+                if self.owning.offers[slot].refused(node):
+                    self.owning.offers[slot].objection_kept(node)
+                    self.owning.keys.objection_kept(slot, node)
+                    self.owning.remember_publication(slot)
+        self.base.flush()
+
     async def _publish(self) -> None:
         keys, new = self.owning.keys, self.timer.new
         # What changed goes first, also when another key has fewer copies.
-        key = self._key_of_the_choice() or keys.next(new and not self._changed)
+        key = self._key_of_the_choice() or keys.next(new and not self._changed, at=self.base.now(),
+                                                    contacts=self._contacts())
         self._changed = False
         if key is not None:
             await self.publish_key(key, new)
@@ -254,7 +280,7 @@ class Working:
             self._offered_first = True
             for contact in self.meeting.contacts.live(self.base.now()):
                 named = self.meeting.named(contact)
-                if (named.region is None or named.region.contains(key.region)) \
+                if publishing.first_offer(new, named.region, key.region) \
                         and await self._offer(named, key, record):
                     offered_before.append(named)
 
@@ -279,45 +305,66 @@ class Working:
             name, revision = digest(record), int(record.get("revision", "0"))
             shown, offered_before = [], []
         keys.shown(key, [named.node for named in shown])
+        history = self.owning.offers[key.slot]
+        work = history.publication((n for n, _ in lookup.answers), key.region, lookup.reference, shown,
+                                   offered_before, self.base.now())
+        for named, _ in lookup.answers:
+            if history.passed(named.node):
+                keys.absent(key.slot, named.node)
+            elif history.refused(named.node):
+                keys.refused(key, named.node)
         for named in offered_before:
-            keys.kept(key, named.node)
+            if not history.passed(named.node):
+                keys.kept(key, named.node)
         for named in shown:
-            self._note_kept(named.node, name)
+            keys.kept_too(key.slot, named)
             covering = named.region is not None and named.region.contains(key.region)
             if key.slot == self.owning.node_slot and covering:
                 self.owning.returned(named.node)
-        if new or keys.changed(key):
-            work = publishing.Publication([named for named, _ in lookup.answers], key.region, lookup.reference,
-                                          [*shown, *offered_before])
-            while (choice := work.take()) is not None:
-                if await self._offer(choice, key, record):
-                    work.kept(choice)
-        else:
-            for choice in publishing.offer_again(lookup.answers, revision, key.region, lookup.reference):
-                await self._offer(choice, key, record)
+        while (choice := work.take()) is not None:
+            if self.owning.get(key.slot) is not record:
+                return
+            if await self._offer(choice, key, record):
+                work.kept(choice)
         if self.owning.get(key.slot) is record:
-            keys.done(key)
+            keys.done(key, at=self.base.now(), contacts=self._contacts(), returned=len(shown))
+            self.owning.remember_publication(key.slot)
 
     async def _offer(self, named: Named, key: publishing.OwnKey, record: Record) -> bool:
         """Offer a record, and with it the other own ones that this node may list."""
-        kept = self._kept_at.get(named.node, set())
-        others = [item for item in self.owning.records if digest(item) not in kept]
+        now = self.base.now()
+        if not self._may_offer(record, named.node, now, together=False):
+            return False
+        others = [item for item in self.owning.records if self._may_offer(item, named.node, now, together=True)]
         batch = [dict(item) for item in publishing.offer_with(record, others, named.region)]
         results = await self._put(named, batch)
         if results is None or self.owning.get(key.slot) is not record:
             return False
         for item, result in zip(batch, results):
+            slot = publishing.slot_of(item) or (item["type"], digest(item))
+            if self.owning.get(slot) is not item and self.owning.get(slot) != item:
+                continue
+            history = self.owning.offers[slot]
             if result["status"] != "refused":
-                self._note_kept(named.node, result["name"])
-                slot = publishing.slot_of(item) or (item["type"], digest(item))
-                self.owning.keys.kept_too(slot, named)
+                history.received(named.node, True, self.base.now())
+                if not history.passed(named.node):
+                    self.owning.keys.kept_too(slot, named)
+            elif result["code"] == "NOT_WANTED":
+                history.received(named.node, False, self.base.now())
+                self.owning.keys.absent(slot, named.node)
+                for own in self.owning.keys.of(slot):
+                    self.owning.keys.refused(own, named.node)
             elif result["known"] is not None and self.owning.is_strange(result["known"]):
                 found = await self.looking.record(named, result["known"])
                 if found is not None:
                     self.keeping.take(found)
-        taken = results[0]["status"] != "refused"
-        if taken:
+            if self.owning.get(slot) == item:
+                self.owning.remember_publication(slot)
+        taken = results[0]["status"] != "refused" and self.owning.get(key.slot) is record
+        if taken and not self.owning.offers[key.slot].passed(named.node):
             self.owning.keys.kept(key, named.node)
+            self.owning.remember_publication(key.slot)
+        self.base.flush()
         return taken
 
     async def _put(self, named: Named, batch: list[Record]) -> list[Mapping[str, Any]] | None:
@@ -338,11 +385,12 @@ class Working:
             return results
         return results
 
-    def _note_kept(self, node: str, name: str) -> None:
-        names = self._kept_at.get(node, set())
-        if len(names) < _REMEMBERED:
-            names.add(name)
-        self._remembered(self._kept_at, node, names)
+    def _may_offer(self, record: Record, node: str, at: datetime, *, together: bool) -> bool:
+        name, slot = digest(record), publishing.slot_of(record)
+        if self.keeping.holder.choices.refusal(Subject.of(name, record, slot), at):
+            return False
+        history = self.owning.offers[slot or (record["type"], name)]
+        return history.may_offer(node, at, together=together)
 
     @staticmethod
     def _remembered(table: OrderedDict[str, Any], node: str, value: Any) -> None:
@@ -360,25 +408,60 @@ class Working:
         return [contact for contact in self.meeting.contacts
                 if contact.region is not None and (contact.region.contains(own) or own.contains(contact.region))]
 
+    def _ready_copies(self) -> list[tuple[Contact, Region, str]]:
+        """Separate waits for notice pages and the other records, per overlapping contact."""
+        own, now = self.coverage.own, self.base.now()
+        if own is None or self.keeping.full:
+            return []
+        ready = []
+        for contact in self._sources_of_copies():
+            region = max(own, contact.region, key=lambda r: r.bits)
+            state = self._copied.get(contact.node, {})
+            for part in ("ordinary", "notices"):
+                prior = state.get(part) if state.get("region") == str(region) else None
+                if not prior or (now - parse_time(prior["at"])).total_seconds() >= prior["wait"]:
+                    ready.append((contact, region, part))
+        return ready
+
     async def _copy(self) -> None:
-        """Copy from the node of the own region that was asked the longest time ago what is new since then."""
-        own, there = self.coverage.own, self._sources_of_copies()
-        if own is None or not there:
+        """Use one contact and one kind of work. Only complete pages advance a cursor."""
+        ready = self._ready_copies()
+        if not ready:
             return
-        live = [contact for contact in there if contact.live(self.base.now())] or there
-        contact = min(live, key=lambda item: self._copied.get(item.node, {}).get("at", ""))
+        parts = {part for _, _, part in ready}
+        since = self.base.state("since_notices", 0)
+        notices = "notices" in parts and upkeep.asks_for_notices(since, "ordinary" in parts)
+        part = "notices" if notices else "ordinary"
+        self.base.set_state("since_notices", 0 if notices else min(9, since + 1))
+        now = self.base.now()
+        contact, region, _ = min(
+            (row for row in ready if row[2] == part),
+            key=lambda row: (not row[0].live(now), self._copied.get(row[0].node, {}).get(part, {}).get("at", "")))
         state = self._copied.get(contact.node)
-        if state is None or state["region"] != str(own):
-            state = {"region": str(own), "after": [None] * len(_COPY_ORDER), "at": ""}
-        state["at"] = format_time(self.base.now())
-        self._copied[contact.node] = state
+        if state is None or state.get("region") != str(region) or "after" in state:
+            # Earlier copies used an unfiltered cursor. A new set of types needs a new cursor.
+            state = self._copied[contact.node] = {"region": str(region)}
+        order = (("wwap.notice",),) if notices else _COPY_ORDER
+        progress = state.setdefault(part, {"after": [None] * len(order), "wait": 0})
+        progress.update(at=format_time(now), covered=False)
         self.base.keep(COPIED, contact.node, state)
         named, covered = self.meeting.named(contact), True
-        for number, types in enumerate(_COPY_ORDER):
-            if not await self._copy_part(named, own, types, state, number):
+        before = self.keeping.holder.following
+        for number, types in enumerate(order):
+            if not await self._copy_part(named, region, types, progress, number):
                 covered = False
-        if covered and self.coverage.own == own:
-            self.coverage.copied(own, contact.node, covers=True, more=False, at=self.base.now())
+            if self.keeping.full:
+                covered = False
+                break
+        if self._copied.get(contact.node) is not state:
+            return  # An address or region changed while a page was in flight.
+        progress["covered"] = covered
+        progress["at"] = format_time(self.base.now())
+        learned = self.keeping.holder.following != before
+        progress["wait"] = 3600 if learned or not progress["wait"] else min(progress["wait"] * 2, 8 * 3600)
+        self.base.keep(COPIED, contact.node, state)
+        if all(state.get(k, {}).get("covered") for k in ("ordinary", "notices")):
+            self.coverage.copied(region, contact.node, covers=True, more=False, at=self.base.now())
 
     async def _copy_part(self, named: Named, own: Region, types: tuple[str, ...], state: Record, number: int) -> bool:
         """Returns whether everything was copied from a node that answers for the whole region."""
@@ -396,7 +479,8 @@ class Working:
             elif not await self._copy_page(named, own, types, after, answer.found["items"]):
                 return False
             state["after"][number] = answer.found["next"]
-            self.base.keep(COPIED, named.node, state)
+            if named.node in self._copied:
+                self.base.keep(COPIED, named.node, self._copied[named.node])
             covered = covered and answer.found["covers"]
             if not answer.found["more"]:
                 return covered

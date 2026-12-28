@@ -19,23 +19,24 @@ from graphlib import CycleError, TopologicalSorter
 from types import MappingProxyType
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence, TypeVar
 
-from . import records, suites
+from . import hold_history, order_terms, records, suites
 from .data.schema import strictly_sorted
 from .encoding import canonical, digest, format_time, parse_time, raw_digest, signed_bytes, unb64
 from .errors import Contradiction, Refused
-from .exchange import after_pauses, check_acceptance, pause_extension
+from .exchange import _after_pause, after_pauses, check_acceptance, pause_extension
 from .identity import Delegation, Known, check_signers, check_statement
 from .records import asset_of, check_period, check_start, counter, require, seconds_between
 
 Record = Mapping[str, Any]
 _Single = TypeVar("_Single", bound="SingleHold")
 
+EXTENSIONS = ("arbiter-from/1", "pay-out/1", "order/1")
 MILLION = 1_000_000
 MAX_PRESENTATION_SECONDS = 600
 TWO_DAYS_SECONDS = 172_800
 MAX_RELEASE_NUMBERS = 1_000
 SINGLE_SLICE = "all"
-_TIMES_OF_A_HOLD = frozenset({"until", "recorded_at", "confirm_by"})
+_TIMES_OF_A_HOLD = frozenset({"until", "recorded_at", "confirm_by", "last_hour"})
 _DELTA = re.compile(r"0|-?[1-9][0-9]{0,37}")
 _NUMBER = re.compile(r"[1-9][0-9]{0,37}")
 _URI = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:\S+")
@@ -161,6 +162,12 @@ def needs_review(works: Mapping[str, Work], notices: Mapping[str, Record]) -> se
         found |= reached
         waiting += reached
     return found
+
+
+def review_on_use(name: str, works: Mapping[str, Work], notices: Mapping[str, Record],
+                  marked: Collection[str] = ()) -> bool:
+    """Check before use, even if the current markings have only reached some sources (TRD-003)."""
+    return name in marked or name in needs_review(works, notices)
 
 
 def notices_about(name: str, work: Work, notices: Mapping[str, Record]) -> list[str]:
@@ -332,7 +339,7 @@ def _waits_for(order: Record, slice_id: str) -> set[str]:
     return {name for name in _by_name(order) if slice_id in _dependents(order, name)}
 
 
-def check_order(order: Record) -> None:
+def check_order(order: Record, *, under_call: bool = False) -> None:
     """The rules that an order keeps on its own (TRD-006, 007)."""
     _order(order)
     parts = _by_name(order)
@@ -348,8 +355,7 @@ def check_order(order: Record) -> None:
         TopologicalSorter({name: part["depends_on"] for name, part in parts.items()}).prepare()
     except CycleError:
         raise Refused("BINDING_MISMATCH", "The slices depend on each other in a circle") from None
-    _bound(order["arbiter"] not in (order["caller"], *(part["payee"] for part in order["slices"])),
-           "The arbiter is the caller or a payee of the order")
+    order_terms.chosen_by(order, under_call=under_call)
     latest_hold(order)
 
 
@@ -369,6 +375,7 @@ class Consent:
     """What one person has in an order: the slices that it is paid for, and those whose event it states."""
     slice_ids: tuple[str, ...] = ()
     events: tuple[str, ...] = ()
+    statement: Record | None = field(default=None, compare=False)
 
 
 def part_of(order: Record, person: str) -> Consent:
@@ -385,18 +392,22 @@ def people_to_ask(order: Record) -> list[str]:
 
 
 def check_consents(order: Record, consents: Mapping[str, Consent], at: datetime, *, terms: Iterable[Record] = (),
-                   agreed: Iterable[str] = ()) -> None:
+                   agreed: Iterable[str] = (), models: Mapping[str, Record] = MappingProxyType({}),
+                   notices: Mapping[str, Record] = MappingProxyType({})) -> None:
     """Everyone to whom the order gives a payment or a duty agreed to it (TRD-008).
 
     `consents` comes from `consented`. `terms` are work-terms that the caller sends in
     place of the consent of a source. `agreed` are those who agreed in advance by a
     confirmed notice about a call for work (WWAP Market). It counts for a duty, not for a
     payment. The caller checks this before it accepts, and the record keeper before it
-    sets money aside.
+    sets money aside. `models` and `notices` hold verified records by digest.
     """
     for person, consent in consents.items():
         _bound(consent == part_of(order, person), "A consent differs from the order")
+        if person == order["arbiter"]:
+            order_terms.check_ties(order, consent.statement)
     in_advance = {person for person in agreed if not part_of(order, person).slice_ids}
+    in_advance.update(order_terms.model_consents(order, models, notices, at))
     missing = [person for person in people_to_ask(order) if person not in consents and person not in in_advance]
     require(_paid_by_terms(order, missing, terms, at), "NOT_AUTHORIZED",
             "Somebody with a payment or a duty did not agree to this order")
@@ -442,7 +453,12 @@ def consented(order: Record, consents: Iterable[Record], ended: Iterable[str] = 
     for record in consents:
         _bound(record["order_digest"] == name, "A consent is for another order")
         if digest(record) not in gone:
-            consent = Consent(tuple(record["slice_ids"]), tuple(record["events"]))
+            statement = record.get("extensions", {}).get("arbiter-statement/1")
+            if record["issuer"] == order["arbiter"]:
+                if statement is None:
+                    continue
+                order_terms.check_ties(order, statement)
+            consent = Consent(tuple(record["slice_ids"]), tuple(record["events"]), statement)
             _bound(found.setdefault(record["issuer"], consent) == consent, "One person signed two different consents")
     return found
 
@@ -474,10 +490,22 @@ def check_order_quote(order: Record, quote: Record) -> None:
     check_quote_payees(order, quote["terms"]["payees"])
 
 
+def latest_after(order: Record, slice_id: str, deadline: str) -> datetime:
+    """What to show before extending a waiting slice of a new order (TRD-038)."""
+    parts = _by_name(order)
+    _bound(slice_id in parts, "The order has no such slice")
+    added = parse_time(deadline) - parse_time(parts[slice_id]["deadline"])
+    require(added > timedelta(0), "NOT_CURRENT", "The deadline has to be later")
+    names = {slice_id, *_dependents(order, slice_id)}
+    return latest_hold({**order, "slices": [
+        {**part, "deadline": format_time(parse_time(part["deadline"]) + added)} if name in names else part
+        for name, part in parts.items()]})
+
+
 def latest_hold(order: Record) -> datetime:
     """The latest instant at which money of this order can still be held (TRD-009).
 
-    Every pause of the record keeper adds its length and one hour (WIR-057).
+    This bound precedes any later settlement or keeper pause (WIR-057).
     """
     arbiter = 0 if order["arbiter"] is None else order["decide_within_seconds"] * len(order["slices"])
     return _after(max(parse_time(part["deadline"]) for part in order["slices"]),
@@ -590,6 +618,9 @@ class _Slice:
     cause: str | None = None            # what stated or ended it, see `Hold.cause`
     open_until: datetime | None = None  # the end of the time for objections. None for an event during a stop
     stopped_at: datetime | None = None
+    seen: datetime | None = None        # arrival during a stop, pending the actual deadline
+    last_hour: datetime | None = None   # WIR-057, for the current deadline or objection time
+    delays: list[list[str]] = field(default_factory=list)  # intervals that may overlap during a stop
     counts: str | None = None           # "met" or "not-met" once the slice is final
     released: int = 0
 
@@ -615,6 +646,25 @@ class _Dispute:
     record: str | None = None           # the digest of the signed dispute
     answers: dict[str, str] = field(default_factory=dict)
     decision: str | None = None
+    ended: bool = False
+    began: datetime | None = None
+    hearing: datetime | None = None
+    moves_from: datetime | None = None
+    last_hour: datetime | None = None
+    heard_hour: datetime | None = None
+    previous_answers: list[str] = field(default_factory=list)
+    again: list[str] = field(default_factory=list)
+    renewed: bool = False
+
+    def hear(self, at: datetime, seconds: int) -> None:
+        """An event for a named slice starts a new hearing, including the person who disputed."""
+        self.moves_from = self.moves_from or at
+        self.renewed, self.hearing = True, at
+        self.until, self.heard_until = _after(at, seconds), _after(at, (seconds + 1) // 2)
+        self.last_hour = self.heard_hour = None
+        self.previous_answers.extend(self.answers.values())
+        self.answers.clear()
+        self.again.clear()
 
 
 class Hold:
@@ -631,8 +681,9 @@ class Hold:
     """
 
     def __init__(self, order: Record, *, hold_id: str, subject: str, acceptance_digest: str | None,
-                 at: datetime, service_until: datetime | None = None):
-        check_order(order)
+                 at: datetime, service_until: datetime | None = None, under_call: bool = False,
+                 cover: CoverHold | None = None):
+        check_order(order, under_call=under_call)
         if service_until is not None:
             require(latest_hold(order) <= service_until, "NOT_AVAILABLE",
                     "The hold can last longer than the service of the record keeper")
@@ -640,12 +691,18 @@ class Hold:
         self.hold_id, self.subject, self.acceptance_digest = hold_id, subject, acceptance_digest
         self.service_until = service_until
         self.state, self.revision = "reserved", 1
+        self.previous: str | None = None
         self.recorded_at = self._clock = _second(at)
         require(self._clock < parse_time(order["confirm_by"]), "NOT_CURRENT", "confirm_by has passed")
         self._parts = _by_name(self.order)
         self._slices = {name: _Slice(int(part["amount"]), parse_time(part["deadline"]))
                         for name, part in self._parts.items()}
         self._disputes: dict[str, _Dispute] = {}
+        self._withdrawn = False
+        self._cover = None
+        if cover is not None:
+            check_trial_ready(cover.trial, order, cover.record(), at)
+            self._cover = (cover.slice_id, cover.owner)
         self._owed: list[dict[str, str]] = []
         self._settlements: dict[str, dict[str, Record]] = {}
 
@@ -709,11 +766,12 @@ class Hold:
             return parse_time(self.order["confirm_by"])
         times = [self._disputes[name].until for name in self.open_disputes]
         for name, part in self._slices.items():
-            if part.final or part.stopped_at is not None:
+            if part.final:
                 continue
             if part.stated is None:
-                times.append(part.deadline)
-            elif part.stated == "not-met" or self._dependencies_final(name):
+                if part.stopped_at is None:
+                    times.append(part.deadline)
+            elif part.stopped_at is None and (part.stated == "not-met" or self._dependencies_final(name)):
                 times.append(part.open_until)
         return min(times, default=None)
 
@@ -724,9 +782,14 @@ class Hold:
 
     def can_answer(self, dispute_id: str) -> list[str]:
         """Who can answer an open dispute, and has to be heard before the arbiter decides (TRD-044)."""
-        found = [self.order["caller"], self.order["issuer"],
-                 *(self._parts[name]["payee"] for name in self._stopped_by(dispute_id))]
-        return [person for person in dict.fromkeys(found) if person != self._disputes[dispute_id].issuer]
+        stopped = self._stopped_by(dispute_id)
+        found = [self.order["caller"], self.order["issuer"], *(self._parts[name]["payee"] for name in stopped)]
+        if self._cover and self._cover[0] in stopped:
+            found.append(self._cover[1])
+        dispute = self._disputes[dispute_id]
+        if dispute.renewed:
+            found.append(dispute.issuer)
+        return [person for person in dict.fromkeys(found) if dispute.renewed or person != dispute.issuer]
 
     def next_decision(self, dispute_id: str) -> datetime | None:
         """From when the arbiter can decide: None when everyone was heard, else the half of its time (TRD-044)."""
@@ -735,10 +798,12 @@ class Hold:
 
     def record(self) -> dict[str, Any]:
         """The `wwap.hold` record of this revision, without signatures. It is the same each time."""
-        return records.build("wwap.hold", hold_id=self.hold_id, issuer=self.order["record_keeper"],
-                             caller=self.order["caller"], subject=self.subject,
-                             acceptance_digest=self.acceptance_digest, revision=counter(self.revision),
-                             state=self.state, slices=self.slices, recorded_at=format_time(self.recorded_at))
+        return records.build("wwap.hold", **self._members())
+
+    def _members(self) -> dict[str, Any]:
+        return dict(hold_id=self.hold_id, issuer=self.order["record_keeper"], caller=self.order["caller"],
+                    subject=self.subject, acceptance_digest=self.acceptance_digest, revision=counter(self.revision),
+                    previous=self.previous, state=self.state, slices=self.slices, recorded_at=format_time(self.recorded_at))
 
     def receipt(self, quote: Record, acceptance: Record, *, receipt_id: str,
                 previous: Record | None) -> dict[str, Any]:
@@ -778,33 +843,47 @@ class Hold:
 
     # Steps
 
-    def tick(self, at: datetime) -> Hold:
-        """Apply everything that the clock decided up to `at`."""
+    def tick(self, at: datetime, *, noted: datetime | None = None) -> Hold:
+        """Apply decisions through `at`. Supply the last note if reachability is uncertain.
+
+        Affected dates need a note strictly after them. A pending confirmation is
+        independent of the keeper's availability (WIR-057).
+        """
+        if noted is not None and self.state == "confirmed":
+            at = min(at, _second(noted) - timedelta(seconds=1))
         return self._done(self._step(at))
+
+    def withdraw(self, at: datetime, *, issuer: str) -> Hold:
+        """A verified withdrawal by the arbiter bars future decisions, even after reservation."""
+        new = self._step(at)
+        if issuer == new.order["arbiter"]:
+            new._withdrawn = True
+        return self._done(new)
 
     def pause(self, begins: datetime, at: datetime) -> Hold:
         """The record keeper could not be reached from `begins` until now (WIR-057).
 
-        Everything up to `begins` happens with the old dates. Those that had not passed then
-        move by `pause_extension`. For a stopped slice only the time of the arbiter moves,
-        because the stop moves its other dates. `confirm_by` never moves. The same pause a
-        second time changes nothing.
+        Work strictly before the first note uses the old dates. A pause inside a
+        counted stop moves only the hearing and arbiter dates. Keep it with the
+        stop until we know whether that stop actually moves any dates.
         """
         begins, now = _second(begins), _second(at)
-        extension = pause_extension(begins, now)
-        if not extension or now <= self._clock:
+        if not pause_extension(begins, now) or now <= self._clock:
             return self.tick(at)
-        new = self._step(begins)
+        new = self._step(begins - timedelta(seconds=1))
         for name in new.open_disputes:
-            dispute = new._disputes[name]
-            dispute.until = _after(dispute.until, extension)
-            if dispute.heard_until > begins:
-                dispute.heard_until = _after(dispute.heard_until, extension)
+            d = new._disputes[name]
+            d.until, d.last_hour = _after_pause(d.until, begins, now, d.last_hour)
+            d.heard_until, d.heard_hour = _after_pause(d.heard_until, begins, now, d.heard_hour)
         for part in new._slices.values():
-            if part.state == "waiting":
-                part.deadline = _after(part.deadline, extension)
-            elif part.state == "stated" and part.open_until > begins:
-                part.open_until = _after(part.open_until, extension)
+            if part.final:
+                continue
+            if part.stopped_at is not None:
+                part.delays.append([format_time(begins), format_time(now), "pause"])
+            elif part.stated is None:
+                part.deadline, part.last_hour = _after_pause(part.deadline, begins, now, part.last_hour)
+            elif part.cause in ("event", "settlement"):
+                part.open_until, part.last_hour = _after_pause(part.open_until, begins, now, part.last_hour)
         new._run(now)
         return self._done(new)
 
@@ -832,7 +911,7 @@ class Hold:
         return self._done(new)
 
     def event(self, at: datetime, *, slice_id: str, issuer: str, result: str,
-              delegation: Delegation | None = None) -> Hold:
+              delegation: Delegation | None = None, confirmed: bool = True) -> Hold:
         """The named person stated the event of a slice. Only the first one in time counts (TRD-014).
 
         `delegation` is the authority of the working key that signed, or None for identity
@@ -846,8 +925,16 @@ class Hold:
                 "Somebody else states the event of this slice")
         require(result in ("met", "not-met"), "MALFORMED", "An event is met or not-met")
         if issuer == new.order["caller"] and result == "met":
+            require(delegation is None or confirmed, "BUSY", "The buyer key needs confirmation after a loss")
             new._check_key(delegation, part.amount, "serve", "spend")
+        if part.final or part.stated is not None:
+            return self._done(new)
+        if slice_id in new._disputed() and new._clock >= new._deadline(slice_id):
+            return self._done(new)
         new._state(part, result, "event")
+        for key in new.open_disputes:
+            if slice_id in new._undecided(key):
+                new._disputes[key].hear(new._clock, new.order["decide_within_seconds"])
         new._apply_rules()
         return self._done(new)
 
@@ -867,16 +954,19 @@ class Hold:
         known = new._disputes.get(dispute_id)
         if known is not None:
             require((known.issuer, set(known.slice_ids), known.record) == (issuer, set(names), record),
-                    "NOT_CURRENT", "This name was used for another dispute")
+                    "OPERATION_KEY_CONFLICT", "This name was used for another dispute")
             return self._done(new)
         parts = [new._named(name) for name in names]
         taken = {name for dispute in new.open_disputes for name in new._disputes[dispute].slice_ids}
-        require(not any(part.final for part in parts) and not taken & set(names), "NOT_CURRENT",
-                "A slice is final or in another dispute")
+        require(not any(part.final or part.cause == "undecided" for part in parts)
+                and not taken.intersection(names), "NOT_CURRENT",
+                "A slice is final, in another dispute or stated by an undecided one")
         time = new.order["decide_within_seconds"]
         # A hold counts whole seconds, so the half of an odd time has passed one half later.
         new._disputes[dispute_id] = _Dispute(issuer, names, until=_after(new._clock, time),
-                                             heard_until=_after(new._clock, (time + 1) // 2), record=record)
+                                             heard_until=_after(new._clock, (time + 1) // 2), record=record,
+                                             began=new._clock, hearing=new._clock,
+                                             moves_from=new._clock if any(p.cause == "event" for p in parts) else None)
         new._move_stops()
         return self._done(new)
 
@@ -890,20 +980,31 @@ class Hold:
         new = self._step(at)
         _bound(dispute_id in new._disputes, "There is no such dispute")
         dispute = new._disputes[dispute_id]
-        if issuer in dispute.answers:
-            require(dispute.answers[issuer] == record, "NOT_CURRENT", "This person has answered before")
+        if record in dispute.previous_answers or dispute.answers.get(issuer) == record:
             return self._done(new)
         require(bool(new._undecided(dispute_id)), "NOT_CURRENT", "This dispute has ended")
-        require(issuer in new.can_answer(dispute_id), "NOT_AUTHORIZED", "The dispute does not concern this person")
+        if issuer == dispute.issuer and not dispute.renewed:
+            require(new._clock < dispute.heard_until, "NOT_CURRENT", "The time for later evidence has passed")
+            dispute.again = list(dispute.answers)
+        else:
+            paid = any(p.released and new._parts[k]["payee"] == issuer for k, p in new._slices.items())
+            require(issuer in new.can_answer(dispute_id) or paid, "NOT_AUTHORIZED",
+                    "The dispute does not concern this person")
+        if issuer in dispute.answers:
+            require(issuer in dispute.again and issuer != dispute.issuer, "NOT_CURRENT",
+                    "This person has answered before")
+            dispute.again.remove(issuer)
+            dispute.previous_answers.append(dispute.answers[issuer])
         dispute.answers[issuer] = record
         return self._done(new)
 
     def decide(self, at: datetime, *, dispute_id: str, issuer: str, awards: Sequence[Record],
-               owed: Sequence[Record] = ()) -> Hold:
+               owed: Sequence[Record] = (), issued_at: str | None = None) -> Hold:
         """The arbiter ended a dispute, after it could hear everyone (TRD-016, 017, 044)."""
         new = self._step(at)
         new._confirmed()
-        require(issuer == new.order["arbiter"], "NOT_AUTHORIZED", "Only the arbiter decides")
+        require(issuer == new.order["arbiter"] and not new._withdrawn, "NOT_AUTHORIZED",
+                "Only an arbiter that has not withdrawn can decide")
         _bound(dispute_id in new._disputes, "There is no such dispute")
         dispute = new._disputes[dispute_id]
         content = raw_digest(canonical([list(awards), list(owed)]))
@@ -911,8 +1012,11 @@ class Hold:
         if not open_names:
             require(dispute.decision == content, "NOT_CURRENT", "This dispute has ended")
             return self._done(new)
-        waits = new.next_decision(dispute_id)
-        require(waits is None or new._clock >= waits, "NOT_CURRENT",
+        require(issued_at is None or parse_time(issued_at) >= dispute.hearing, "NOT_CURRENT",
+                "The decision predates the latest hearing")
+        required = set(new.can_answer(dispute_id))
+        required.update(entry["from"] for entry in owed if entry["from"] != dispute.issuer)
+        require(new._clock >= dispute.heard_until or dispute.answers.keys() >= required, "NOT_CURRENT",
                 "Somebody can still answer the dispute before it is decided")
         _bound(sorted(award["slice_id"] for award in awards) == sorted(open_names),
                "A decision has one award for each open slice of its dispute")
@@ -921,6 +1025,7 @@ class Hold:
                    "An award does not add up to what is held")
         new._add_owed(owed)
         dispute.decision = content
+        new._count_stop(dispute_id)
         for award in awards:
             new._finish(award["slice_id"], int(award["to_payee"]), "met" if award["met"] else "not-met", "decision")
         new._move_stops()
@@ -954,6 +1059,9 @@ class Hold:
             for name, date in new._moved(slice_id, parse_time(deadline)).items():
                 new._slices[name].deadline = date
         elif both or (caller in signed and int(to_caller) == 0):
+            for key in new.open_disputes:
+                if slice_id in new._undecided(key):
+                    new._count_stop(key)
             new._finish(slice_id, int(to_payee), "met", "settlement")
         elif payee in signed and int(to_payee) == 0 and slice_id not in new._disputed():
             if part.stated == "met":
@@ -1032,7 +1140,8 @@ class Hold:
             "wwap.dispute-answer": lambda: self.answer(at, dispute_id=self._dispute_of(record["dispute_digest"]),
                                                        issuer=record["issuer"], record=digest(record)),
             "wwap.decision": lambda: self.decide(at, dispute_id=record["dispute_id"], issuer=record["issuer"],
-                                                 awards=record["awards"], owed=record["owed"]),
+                                                 awards=record["awards"], owed=record["owed"],
+                                                 issued_at=record["issued_at"]),
             "wwap.settlement": lambda: self.settlement(at, record, delegation),
         }
         if kind not in steps:
@@ -1061,13 +1170,14 @@ class Hold:
         first of two settlements is stored without one.
         """
         if (new.state, new.slices) != (self.state, self.slices):
+            new.previous = digest({"type": "wwap.hold", "version": 1, **self._members()})
             new.revision, new.recorded_at = self.revision + 1, new._clock
         elif new._inside() == self._inside():
             return self
         return new
 
     def _inside(self) -> tuple[Any, ...]:
-        return self.state, self._slices, self._disputes, self._owed, self._settlements
+        return self.state, self._slices, self._disputes, self._owed, self._settlements, self._withdrawn
 
     def _run(self, until: datetime) -> None:
         # The clock of a record keeper that was set back does not undo a decision.
@@ -1084,16 +1194,20 @@ class Hold:
             for name, part in self._slices.items():
                 if part.state == "waiting" and part.deadline <= self._clock:
                     # Silence has no time for objections: nobody made a statement to object to.
-                    part.stated = "met" if self._parts[name]["if_silent"] == "release" else "not-met"
-                    part.cause, part.open_until = "silence", part.deadline
+                    self._silent(name, part.deadline)
             self._apply_rules()
         self._clock = until
 
     def _undecided_in_time(self, dispute_id: str) -> None:
-        to_payee = self.order["if_undecided"] == "payee"
+        dispute = self._disputes[dispute_id]
+        if dispute.moves_from is not None:
+            self._count_stop(dispute_id)
         for name in self._undecided(dispute_id):
-            self._finish(name, self._slices[name].amount if to_payee else 0, "met" if to_payee else "not-met",
-                         "undecided")
+            part = self._slices[name]
+            if part.cause == "event":
+                part.stated = "met" if self.order["if_undecided"] == "payee" else "not-met"
+                part.cause, part.open_until = "undecided", self._clock
+        dispute.ended = True
 
     def _apply_rules(self) -> None:
         """The three rules of TRD-014, for as long as they change something."""
@@ -1118,32 +1232,86 @@ class Hold:
         if all(part.final for part in self._slices.values()):
             self.state = "finished"
 
-    def _move_stops(self) -> None:
-        """Stop and restart clocks. A stopped slice gets the time back that it was stopped (TRD-015).
+    def _silent(self, name: str, deadline: datetime) -> None:
+        part = self._slices[name]
+        part.stated = "met" if self._parts[name]["if_silent"] == "release" else "not-met"
+        part.cause, part.open_until = "silence", deadline
 
-        A time for objections that had passed when the stop began stays. For an event that
-        arrived during the stop it begins only now.
+    def _count_stop(self, key: str) -> None:
+        """Record the interval up to a decision, settlement or expiry."""
+        dispute = self._disputes[key]
+        start = dispute.moves_from or dispute.began
+        for name in self._stopped_by(key):
+            self._slices[name].delays.append([format_time(start), format_time(self._clock), "stop"])
+        dispute.moves_from = self._clock
+
+    @staticmethod
+    def _adjusted(part: _Slice, date: datetime,
+                  ongoing: Iterable[list[str]] = ()) -> tuple[datetime, datetime | None]:
+        """Union overlapping stops and omit a pause covered by a stop (TRD-015, WIR-057).
+
+        No keeper operation takes place between the two notes of a pause, so
+        a stop either covers the entire pause or none of it.
         """
-        stopped = set().union(*(self._stopped_by(name) for name in self.open_disputes))
+        hour, through = part.last_hour, None
+        for first, last, kind in sorted([*part.delays, *ongoing], key=lambda row: (row[0], row[2] == "pause")):
+            begin, end = parse_time(first), parse_time(last)
+            if through is not None:
+                begin = max(begin, through)
+            if end <= begin:
+                continue
+            if kind == "stop":
+                if date > begin:
+                    date = _after(date, int((end - begin).total_seconds()))
+                through = end
+            else:
+                date, hour = _after_pause(date, begin, end, hour)
+        return date, hour
+
+    def _deadline(self, name: str, *, pending: bool = False) -> datetime:
+        """For silence, allow for a decision that could still count the entire stop."""
+        part = self._slices[name]
+        spans = []
+        for key in self.open_disputes:
+            dispute = self._disputes[key]
+            if (pending or dispute.moves_from) and name in self._stopped_by(key):
+                spans.append([format_time(dispute.moves_from or dispute.began), format_time(self._clock), "stop"])
+        return self._adjusted(part, part.deadline, spans)[0]
+
+    def _move_stops(self) -> None:
+        """Release each slice only when its last direct or indirect stop has ended."""
+        stopped = set().union(*(self._stopped_by(key) for key in self.open_disputes))
+        named = self._disputed()
         for name, part in self._slices.items():
-            if name in stopped and part.stopped_at is None:
-                part.stopped_at = self._clock
-            elif name not in stopped and part.stopped_at is not None:
-                length = int((self._clock - part.stopped_at).total_seconds())
-                # A deadline that had passed decides nothing any more, so it can move as well.
-                part.deadline = _after(part.deadline, length)
-                if part.stated is not None and part.open_until is None:
-                    part.open_until = _after(self._clock, self.order["object_within_seconds"])
-                elif part.open_until is not None and part.open_until > part.stopped_at:
-                    part.open_until = _after(part.open_until, length)
-                part.stopped_at = None
+            if name in stopped:
+                part.stopped_at = part.stopped_at or self._clock
+                if name not in named and part.stated is None:
+                    due = self._deadline(name, pending=True)
+                    if due <= self._clock:
+                        self._silent(name, due)
+            elif part.stopped_at is not None:
+                if not part.final:
+                    if part.stated is None:
+                        part.deadline, part.last_hour = self._adjusted(part, part.deadline)
+                    elif part.open_until is None:
+                        due = self._deadline(name)
+                        if part.seen >= due:
+                            self._silent(name, due)
+                        else:
+                            part.open_until = _after(self._clock, self.order["object_within_seconds"])
+                    elif part.cause in ("event", "settlement"):
+                        part.open_until, part.last_hour = self._adjusted(part, part.open_until)
+                part.stopped_at = part.seen = None
+                part.delays.clear()
 
     def _state(self, part: _Slice, result: str, cause: str) -> None:
         if part.final or part.stated is not None:
             return
-        part.stated, part.cause = result, cause
+        part.stated, part.cause, part.last_hour = result, cause, None
         if part.stopped_at is None:
             part.open_until = _after(self._clock, self.order["object_within_seconds"])
+        else:
+            part.seen = self._clock
 
     def _finish(self, name: str, to_payee: int, counts: str, cause: str | None) -> None:
         part = self._slices[name]
@@ -1211,7 +1379,10 @@ class Hold:
         return self._slices[slice_id]
 
     def _undecided(self, dispute_id: str) -> list[str]:
-        return [name for name in self._disputes[dispute_id].slice_ids if not self._slices[name].final]
+        dispute = self._disputes[dispute_id]
+        if dispute.ended:
+            return []
+        return [name for name in dispute.slice_ids if not self._slices[name].final]
 
     def _disputed(self) -> set[str]:
         return {name for dispute in self._disputes for name in self._undecided(dispute)}
@@ -1239,13 +1410,14 @@ class Hold:
         return {
             "order": self.order, "hold_id": self.hold_id, "subject": self.subject,
             "acceptance_digest": self.acceptance_digest, "service_until": plain(self.service_until),
-            "state": self.state, "revision": self.revision, "recorded_at": plain(self.recorded_at),
+            "state": self.state, "revision": self.revision, "previous": self.previous,
+            "recorded_at": plain(self.recorded_at),
             "clock": plain(self._clock), "owed": self._owed, "settlements": self._settlements,
+            "withdrawn": self._withdrawn, "cover": list(self._cover) if self._cover else None,
             "slices": {name: {key: plain(value) for key, value in asdict(part).items()}
                        for name, part in self._slices.items()},
-            "disputes": {name: {"issuer": dispute.issuer, "slice_ids": list(dispute.slice_ids),
-                                "until": plain(dispute.until), "heard_until": plain(dispute.heard_until),
-                                "record": dispute.record, "answers": dispute.answers, "decision": dispute.decision}
+            "disputes": {name: {**{key: plain(value) for key, value in asdict(dispute).items()},
+                                "slice_ids": list(dispute.slice_ids)}
                          for name, dispute in self._disputes.items()}}
 
     @classmethod
@@ -1256,17 +1428,24 @@ class Hold:
         stored = deepcopy(dict(stored))
         hold = cls.__new__(cls)
         hold.order, hold._parts = stored["order"], _by_name(stored["order"])
+        hold.previous = stored.get("previous")
+        require(stored["revision"] == 1 or hold.previous is not None,
+                "EVIDENCE_MISSING", "The prior revision of this hold is missing")
         for name in ("hold_id", "subject", "acceptance_digest", "state", "revision"):
             setattr(hold, name, stored[name])
         hold.service_until, hold.recorded_at = time(stored["service_until"]), time(stored["recorded_at"])
         hold._clock, hold._owed, hold._settlements = time(stored["clock"]), stored["owed"], stored["settlements"]
+        hold._withdrawn = stored.get("withdrawn", False)
+        hold._cover = tuple(stored["cover"]) if stored.get("cover") else None
         for part in stored["slices"].values():
-            part.update({name: time(part[name]) for name in ("deadline", "open_until", "stopped_at")})
+            part.update({name: time(part.get(name)) for name in ("deadline", "open_until", "stopped_at", "last_hour", "seen")})
         hold._slices = {name: _Slice(**part) for name, part in stored["slices"].items()}
-        hold._disputes = {name: _Dispute(**{**dispute, "slice_ids": tuple(dispute["slice_ids"]),
-                                            "until": time(dispute["until"]),
-                                            "heard_until": time(dispute["heard_until"])})
-                          for name, dispute in stored["disputes"].items()}
+        hold._disputes = {}
+        for name, dispute in stored["disputes"].items():
+            dispute["slice_ids"] = tuple(dispute["slice_ids"])
+            for key in ("until", "heard_until", "began", "hearing", "moves_from", "last_hour", "heard_hour"):
+                dispute[key] = time(dispute.get(key))
+            hold._disputes[name] = _Dispute(**dispute)
         return hold
 
 
@@ -1284,7 +1463,9 @@ def check_settlement_form(to_payee: str | None, to_caller: str | None, deadline:
 
 def reserve(quote: Record, order: Record, consents: Iterable[Record], acceptance: Record, *, at: datetime,
             hold_id: str, record_keeper: str, delegation: Delegation | None = None, ended: Iterable[str] = (),
-            service_until: datetime | None = None, terms: Iterable[Record] = (), agreed: Iterable[str] = ()) -> Hold:
+            service_until: datetime | None = None, terms: Iterable[Record] = (), agreed: Iterable[str] = (),
+            models: Iterable[Record] = (), notices: Iterable[Record] = (), under_call: bool = False,
+            cover: CoverHold | None = None) -> Hold:
     """Compare the records of a purchase and make the first revision of its hold (TRD-010).
 
     `delegation` is the result of `identity.check_signer` for the acceptance. `ended` holds
@@ -1306,9 +1487,19 @@ def reserve(quote: Record, order: Record, consents: Iterable[Record], acceptance
     consents, terms = list(consents), [entry for entry in terms if digest(entry) not in gone]
     for record in (*consents, *terms):
         check_start(record["issued_at"], at)
-    check_consents(order, consented(order, consents, gone), at, terms=terms, agreed=agreed)
+    verified = {digest(r): r for r in notices}
+    for notice in verified.values():
+        check_start(notice["issued_at"], at)
+    check_consents(order, consented(order, consents, gone), at, terms=terms, agreed=agreed,
+                   models={digest(r): r for r in models if digest(r) not in gone}, notices=verified)
     return Hold(order, hold_id=hold_id, subject=digest(order), acceptance_digest=digest(acceptance), at=at,
-                service_until=service_until)
+                service_until=service_until, under_call=under_call, cover=cover)
+
+
+def lookup_hold(hold: Hold | None, person: str, at: datetime) -> Hold:
+    """The same refusal for a missing order as for a person outside that order (TRD-010)."""
+    require(hold is not None, "OPERATION_NOT_FOUND", "There is no such operation")
+    return hold.ask(at, person)
 
 
 def check_accepted(acceptance: Record, first_hold: Record, known: Known) -> Delegation | None:
@@ -1321,11 +1512,6 @@ def check_accepted(acceptance: Record, first_hold: Record, known: Known) -> Dele
     _bound(first_hold["revision"] == "1" and first_hold["acceptance_digest"] == digest(acceptance),
            "This is not the first revision of the hold for this acceptance")
     return check_statement(dict(acceptance), "wwap.acceptance", known, parse_time(first_hold["recorded_at"]))
-
-
-_HOLD_CAN_BECOME = {"reserved": {"reserved", "confirmed", "lapsed", "closed", "finished"},
-                    "confirmed": {"confirmed", "finished"}, "lapsed": {"lapsed"}, "closed": {"closed"},
-                    "finished": {"finished"}}
 
 
 def _slices_of(hold: Record) -> list[Record]:
@@ -1370,18 +1556,14 @@ def check_hold_change(first: Record, second: Record) -> None:
     """
     first, second = sorted((first, second), key=lambda hold: int(hold["revision"]))
 
-    def holds(condition: bool, detail: str) -> None:
-        if not condition:
-            raise Contradiction("BINDING_MISMATCH", detail, (first, second))
-    if digest(first) == digest(second):
+    older, newer = digest(first), digest(second)
+    if older == newer:
         return
-    holds(first["hold_id"] == second["hold_id"], "One acceptance has two holds")
-    holds(first["revision"] != second["revision"], "Two different holds have one revision")
-    holds(second["state"] in _HOLD_CAN_BECOME[first["state"]],
-          f"State {first['state']} cannot change to {second['state']}")
-    for old, new in zip(_slices_of(first), _slices_of(second)):
-        holds(old["state"] != "final" or old == new, "A final slice changed")
-        holds((old["state"], new["state"]) != ("stated", "waiting"), "A stated event was taken back")
+    gap = int(second["revision"]) - int(first["revision"])
+    if gap == 1 and second["previous"] != older or gap > 1 and second["previous"] == older:
+        raise Contradiction("BINDING_MISMATCH", "The hold names another predecessor", (first, second))
+    if not hold_history.follows(first, second):
+        raise Contradiction("BINDING_MISMATCH", "These holds cannot belong to one history", (first, second))
 
 
 def hold_that_counts(first: Record, second: Record) -> Record:
@@ -1389,8 +1571,8 @@ def hold_that_counts(first: Record, second: Record) -> Record:
     try:
         check_hold_change(first, second)
     except Contradiction:
-        return min(first, second, key=lambda hold: sum(int(part["held"]) + int(part["released"])
-                                                       for part in hold["slices"]))
+        return min(first, second, key=lambda hold: (sum(int(p["released"]) for p in hold["slices"]),
+                                                    sum(int(p["held"]) for p in hold["slices"]), digest(hold)))
     return max(first, second, key=lambda hold: int(hold["revision"]))
 
 
@@ -1457,9 +1639,9 @@ def payable_award(decision: Record, order: Record, issuer: str, booked: int = 0)
 
 
 def decide_payment(payment: Record, *, record_keeper: str, at: datetime, free: int, pays: Payable | None = None,
-                   earlier: tuple[str, str] | None = None, delegation: Delegation | None = None,
-                   used: int | None = None) -> str:
-    """`booked` or `refused`, for the signed result of a payment (TRD-042).
+                   earlier: tuple[str, str | None] | None = None, delegation: Delegation | None = None,
+                   used: int | None = None) -> str | None:
+    """`booked`, `refused`, or None while a payment out waits for evidence (TRD-042, 050).
 
     `earlier` is the digest and the result of the payment that is stored for the same
     issuer and `payment_id`. `pays` is what `for` names, or None when this record keeper
@@ -1477,6 +1659,10 @@ def decide_payment(payment: Record, *, record_keeper: str, at: datetime, free: i
         return "refused"
     check_period(payment, at)
     amount = payment["amount"]
+    outside = "pay-out/1" in payment.get("extensions", {})
+    if outside:
+        _bound(payment["payee"] == record_keeper and payment["for"] is None,
+               "An outgoing payment is to this keeper and names no debt")
     if payment["for"] is not None:
         _bound(pays is not None, "The record that this payment pays is not known here")
         require(payment["issuer"] == pays.debtor, "NOT_AUTHORIZED", "Somebody else owes this")
@@ -1485,7 +1671,7 @@ def decide_payment(payment: Record, *, record_keeper: str, at: datetime, free: i
         _bound(int(amount["amount"]) <= pays.open, "The payment is above the open part")
     _check_new_spending(delegation, amount, record_keeper, used)
     require(int(amount["amount"]) <= free, "FUNDS_NOT_AVAILABLE", "The free money does not cover the payment")
-    return "booked"
+    return None if outside else "booked"
 
 
 def _check_spending(delegation: Delegation | None, amount: Record, record_keeper: str, used: int | None) -> None:
@@ -1544,6 +1730,15 @@ class Reduction:
     recorded_at: datetime
 
 
+def offline_reduction(obligation: Record, source: str, owner: str, payee: str, amount: int,
+                      paid: int | None, at: datetime) -> Reduction | None:
+    """A debt counts the amount at handover, then only the settled part (TRD-019, 026)."""
+    if (owner, payee) != (obligation["debtor"], obligation["creditor"]):
+        return None
+    _bound(paid is None or 0 <= paid <= amount, "An offline settlement exceeds its payment")
+    return Reduction(source, amount if paid is None else paid, at)
+
+
 def open_part(obligation: Record, changes: Mapping[str, Record], reductions: Iterable[Reduction] = (),
               can_expire: bool = False) -> int:
     """What is still open of a debt, after checking its whole history (TRD-019, 036, 042).
@@ -1596,14 +1791,20 @@ def _delta(text: str) -> int:
     return int(text)
 
 
-def check_clearing(proposal: Record) -> None:
-    """Check every entry and position of a proposal (TRD-021)."""
+def check_clearing(proposal: Record, obligations: Iterable[Record] = ()) -> None:
+    """Check entries and positions, including all verified names of each obligation (TRD-021)."""
     _clearing_proposal(proposal)
+    names = {entry["obligation_digest"] for entry in proposal["entries"]}
+    algorithms = {name.partition(":")[0] for name in names if ":" in name}
+    for debt in obligations:
+        aliases = {digest(debt, algorithm) for algorithm in algorithms}
+        _bound(len(names.intersection(aliases)) <= 1, "The same debt appears under two names")
     expected: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     exponents: dict[str, int] = {}
     for entry in proposal["entries"]:
         asset, reduce = entry["asset_id"], int(entry["reduce"])
-        _bound(0 < reduce <= int(entry["open"]), "An entry reduces nothing or more than is open")
+        require(reduce > 0, "MALFORMED", "A reduction is positive")
+        _bound(reduce <= int(entry["open"]), "An entry reduces more than is open")
         require(exponents.setdefault(asset, entry["exponent"]) == entry["exponent"], "ASSET_MISMATCH",
                 "One asset has two exponents")
         expected[entry["debtor"]][asset] += reduce
@@ -1909,7 +2110,8 @@ def check_offline_payment(allowance: Record, payment: Record, *, before: tuple[s
     require(asset_of(payment["amount"]) == asset_of(allowance["ceiling"]), "ASSET_MISMATCH",
             "The payment is in another asset")
     amount = int(payment["amount"]["amount"])
-    _bound(0 < amount <= int(allowance["ceiling"]["amount"]), "The amount is zero or above the ceiling")
+    require(amount > 0, "MALFORMED", "An offline payment is positive")
+    _bound(amount <= int(allowance["ceiling"]["amount"]), "The amount is above the ceiling")
     _bound(before is None or (payment["previous"], int(payment["sequence"])) == (before[0], before[1] + 1),
            "The payment does not follow the one before it")
     _bound(spent + amount <= int(allowance["ceiling"]["amount"]),
@@ -1983,6 +2185,7 @@ class Presented:
     sequence: int
     amount: int
     presented_at: datetime
+    charged: int | None = None          # immediate purchase charge, including zero
 
 
 @dataclass(frozen=True)
@@ -2009,14 +2212,20 @@ def settle_allowance(ceiling: int, overflow: str, present_by: datetime,
     paid = dict.fromkeys(first, 0)
     valid = {name: entry for name, entry in first.items() if _second(entry.presented_at) < present_by}
     total = sum(entry.amount for entry in valid.values())
-    if total <= ceiling:
-        paid |= {name: entry.amount for name, entry in valid.items()}
+    for name, entry in valid.items():
+        if entry.charged is not None:
+            _bound(0 <= entry.charged <= entry.amount, "The charge does not fit the offline payment")
+            paid[name] = entry.charged
+    left = ceiling - sum(paid.values())
+    _bound(left >= 0, "The purchases exceed the allowance")
+    waiting = {name: entry for name, entry in valid.items() if entry.charged is None}
+    if sum(entry.amount for entry in waiting.values()) <= left:
+        paid.update({name: entry.amount for name, entry in waiting.items()})
     elif overflow == "share":
-        paid |= zip(valid, split(ceiling, [entry.amount for entry in valid.values()]))
+        paid.update(zip(waiting, split(left, [entry.amount for entry in waiting.values()])))
     else:
-        left = ceiling
-        for name in sorted(valid, key=lambda name: (valid[name].sequence, name)):
-            paid[name] = min(left, valid[name].amount)
+        for name in sorted(waiting, key=lambda key: (waiting[key].sequence, key)):
+            paid[name] = min(left, waiting[name].amount)
             left -= paid[name]
     return AllowanceSettlement(total, paid, ceiling - sum(paid.values()))
 
@@ -2293,6 +2502,7 @@ class SingleHold:
     until: datetime
     recorded_at: datetime
     revision: int = 1
+    previous: str | None = None
     released: int = 0
     returned: int = 0
     final: bool = False
@@ -2322,14 +2532,15 @@ class SingleHold:
         """The `wwap.hold` record of this revision, without signatures. It has no receipt."""
         return records.build("wwap.hold", hold_id=self.hold_id, issuer=self.record_keeper, caller=self.owner,
                              subject=self.subject, acceptance_digest=None, revision=counter(self.revision),
-                             state=self.state, slices=self.slices, recorded_at=format_time(self.recorded_at))
+                             previous=self.previous, state=self.state, slices=self.slices, recorded_at=format_time(self.recorded_at))
 
     def _next(self: _Single, at: datetime, **changes: Any) -> _Single:
         """The next revision, or the same object when the changes change nothing."""
         new = replace(self, **changes)
         if new == self:
             return self
-        return replace(new, revision=self.revision + 1, recorded_at=max(_second(at), self.recorded_at))
+        return replace(new, revision=self.revision + 1, previous=digest(self.record()),
+                       recorded_at=max(_second(at), self.recorded_at))
 
     def _end(self: _Single, released: bool, at: datetime) -> _Single:
         """Everything that is held goes to the other side, or back to its owner."""
@@ -2344,7 +2555,9 @@ class SingleHold:
     @classmethod
     def from_dict(cls: type[_Single], stored: Mapping[str, Any]) -> _Single:
         """The hold that `to_dict` wrote. Read it only from your own store."""
-        return cls(**{name: parse_time(value) if name in _TIMES_OF_A_HOLD else deepcopy(value)
+        if stored["revision"] > 1 and not stored.get("previous"):
+            raise ValueError("A later revision needs the digest of the preceding hold")
+        return cls(**{name: parse_time(value) if name in _TIMES_OF_A_HOLD and value is not None else deepcopy(value)
                       for name, value in stored.items()})
 
 
@@ -2487,6 +2700,7 @@ def check_funding_result(funding_round: Record, result: Record) -> None:
 class PledgeHold(SingleHold):
     """The money of one pledge at its record keeper (TRD-010, 031, 032). `until` is `give_up_at`."""
     funding_round: Record
+    last_hour: datetime | None = None
     first: str = ""
     """The digest of the first revision, which the pledge names."""
 
@@ -2512,10 +2726,10 @@ class PledgeHold(SingleHold):
 
     def pause(self, begins: datetime, at: datetime) -> PledgeHold:
         """The record keeper could not be reached from `begins` until now (WIR-057). See `Hold.pause`."""
-        now = self.tick(begins)
-        if now.final or _second(at) <= now.recorded_at:
-            return now
-        return now._next(at, until=after_pauses(now.until, [(_second(begins), _second(at))])).tick(at)
+        if self.final or _second(at) <= self.recorded_at:
+            return self
+        until, hour = _after_pause(self.until, _second(begins), _second(at), self.last_hour)
+        return self._next(at, until=until, last_hour=hour).tick(at)
 
     def result(self, at: datetime, result: Record, pledges: Iterable[Record]) -> PledgeHold:
         """The signed result arrived. `pledges` are the records behind the digests in it.
@@ -2565,6 +2779,40 @@ def delivery_confirmed(provider: str, actions: Mapping[str, Record], notices: It
 
 
 # Limits of a working key
+
+@dataclass(frozen=True)
+class Spending:
+    """One commitment for one owner, net of returns, with every signing key (WIR-022)."""
+    record_keeper: str | None
+    amount: Record
+    keys: Collection[str]
+    allowance_keys: Collection[str] = ()
+
+    def counts(self, key: Delegation) -> bool:
+        return key.key_id in self.keys and key.key_id not in self.allowance_keys
+
+
+def key_total(key: Delegation, new: Spending, done: Iterable[Spending]) -> int:
+    """Before signing, apply the same limit entry across all keepers and providers.
+
+    Supply one item per record, including commitments that this key signed
+    again later. A key that signed the allowance already counted its ceiling.
+    The purchase still needs per-operation authority from that key.
+    """
+    key = replace(key, records=tuple(r for r in key.records if "spend" in r["purposes"]))
+    key.check_amount(new.amount, new.record_keeper)
+    unit = asset_of(new.amount)
+    limit = key.limit(*unit, new.record_keeper)
+    if limit is None:  # only a zero amount can reach here
+        return 0
+    total = sum(int(entry.amount["amount"]) for entry in done
+                if entry.counts(key) and asset_of(entry.amount) == unit
+                and key.limit(*unit, entry.record_keeper) == limit)
+    if new.counts(key):
+        key.check_total(new.amount, new.record_keeper, total)
+        total += int(new.amount["amount"])
+    return total
+
 
 def promised(record: Record, signer: str, order: Record | None = None) -> list[Record]:
     """The money that a record promises or gives up for `signer` (WIR-022).
@@ -2649,6 +2897,8 @@ def _order_consent(record: Record) -> None:
 
 def _hold(record: Record) -> None:
     require(record["revision"] != "0", "MALFORMED", "The first revision is 1")
+    _bound((record["revision"] == "1") == (record["previous"] is None),
+           "Only the first revision has no predecessor")
     for part in record["slices"]:
         final, state = part["state"] == "final", part["state"]
         _bound((part["until"] is None) == final, "Every slice has a date until it is final, and none afterwards")
@@ -2656,7 +2906,8 @@ def _hold(record: Record) -> None:
                "A slice has no result while it waits, and one as soon as it is stated or final")
         _bound(not final or part["held"] == "0", "A final slice still holds money")
     if record["acceptance_digest"] is None:
-        _bound(len(record["slices"]) == 1 and record["state"] in ("confirmed", "finished"),
+        _bound(len(record["slices"]) == 1 and record["slices"][0]["slice_id"] == SINGLE_SLICE
+               and record["state"] in ("confirmed", "finished"),
                "A hold without an order has one slice and is confirmed from the start")
 
 
@@ -2749,9 +3000,6 @@ FORM_RULES: dict[str, Callable[[Record], Any]] = {
 
 _WHOLE_RULES: dict[str, Callable[[Record], Any]] = {
     "wwap.order": check_order,
-    "wwap.hold": lambda record: _bound(
-        record["acceptance_digest"] is not None or record["slices"][0]["slice_id"] == SINGLE_SLICE,
-        "The one slice of a hold without an order is called all"),
     "wwap.clearing-proposal": check_clearing,
     "wwap.clearing-consent": lambda record: _bound(record["position"]["party"] == record["issuer"],
                                                    "The position is that of another party"),
@@ -2765,7 +3013,7 @@ def check_record(record: dict[str, Any], expected_type: str, known_extensions: I
     Use this for received records instead of `records.check`, which checks the form only.
     It does not look at signatures.
     """
-    records.check(record, expected_type, known_extensions)
+    records.check(record, expected_type, (*EXTENSIONS, *known_extensions))
     rule = _WHOLE_RULES.get(expected_type)
     if rule is not None:
         rule(record)

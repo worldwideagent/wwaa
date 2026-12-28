@@ -1,6 +1,6 @@
 {
   "registry": "relations",
-  "description": "Known ties between an issuer and the subject of an observation.",
+  "description": "Known ties between the issuer of an observation and its subject, or between an arbiter and a person of an order. There the arbiter is the issuer.",
   "document": "WWAP standard documents",
   "revision": 1,
   "entries": [

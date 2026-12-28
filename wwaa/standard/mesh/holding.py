@@ -17,6 +17,7 @@ from ..errors import Refused
 from ..records import Record, check_period, label
 from . import rules
 from .bundled import require
+from .choices import Choices, Subject
 from .finding import asks_for, item_of, next_of, start_of
 from .forms import check
 from .names import BOOK_RECORDS, Region, key_of, keys_of
@@ -75,6 +76,7 @@ class Page:
     records: list[Record]
     following: str
     more: bool
+    left_out: Record | None = None
 
 
 def _issuer(record: Mapping[str, Any], name: str) -> str:
@@ -118,6 +120,21 @@ class Holder:
         self._gives_way: Callable[[Record, Iterable[str]], bool] = lambda record, keys: False
         self._guests: dict[Slot, None] = {}                            # records that go first, the oldest first
         self.guest_bytes = 0
+        self.choices = Choices(self._subjects, self._remove_one)
+
+    def _subjects(self) -> Iterable[Subject]:
+        for shelf, kept in self._at.values():
+            yield Subject.of(kept.name, kept.record, slot_of(kept.record), shelf.listed)
+
+    def _remove_one(self, name: str) -> None:
+        """An object decision does not discard another name in a disputed slot."""
+        shelf = self._shelves[self._names[name]]
+        if len(shelf.records) == 1:
+            self.remove(name)
+        else:
+            self._no_guest(shelf)
+            self._erase(shelf, next(row for row in shelf.records if row.name == name))
+            self._sort(shelf)
 
     def __len__(self) -> int:
         return len(self._shelves)
@@ -194,7 +211,18 @@ class Holder:
                 "This record is not for listing")
         check(record, kind)
         check_period(_dated(record), at)
+        self.choices.advance(at)
         slot = slot_of(record)
+        subject = Subject.of(name, record, slot)
+        if self.choices.refusal(subject, at):
+            # Do not tell the sender which check failed. Only verified records
+            # can advance the mark or contribute to the count.
+            try:
+                self._check_signers(record, at, verify)
+                self._refused(subject, record, book, at)
+            except Refused:
+                pass
+            return Result(name, "refused", "NOT_WANTED")
         shelf = self._shelves.get(self._names.get(name, ()))
         if shelf is not None and (len(shelf.records) > 1 or self._shown(shelf, shelf.records[0], at)):
             self._offered_again(shelf, at)
@@ -208,18 +236,41 @@ class Holder:
             if older or second:
                 return Result(name, "refused", "NOT_CURRENT", mark.name)
         self._room(record, slot, book, 0, evidence)
-        signers = frozenset(verify(record))
-        for signer in signers:
-            ended = self._lost.get((record.get("issuer"), signer), {})
-            require(not ended or at < min(ended.values()), "NOT_AUTHORIZED", "The delegation has ended")
+        signers = self._check_signers(record, at, verify)
         # Only now: nothing leaves for a record that does not verify. And again, because the evidence needs
         # room too, and because the evidence of a change of keys has taken the records of the old ones away.
         self._drop_guests(self._room(record, slot, book, beside(), evidence), slot)
         self._keep(slot or (kind, name), name, record, at, signers, book, groups, known)
+        self.choices.supersede(slot)
         if slot is not None and not (mark is not None and mark.name == name and at < mark.until):
             self.marks[slot] = mark_for(record, name, at)
             self._changed_marks[slot] = None
         return Result(name, "kept")
+
+    def _check_signers(self, record: Record, at: datetime,
+                       verify: Callable[[Record], Iterable[str]]) -> frozenset[str]:
+        signers = frozenset(verify(record))
+        for signer in signers:
+            ended = self._lost.get((record.get("issuer"), signer), {})
+            require(not ended or at < min(ended.values()), "NOT_AUTHORIZED", "The delegation has ended")
+        return signers
+
+    def _refused(self, item: Subject, record: Record, book: str | None, at: datetime) -> None:
+        keys = tuple(key_of(*key) for key in keys_of(record, book))
+        if item.slot:
+            mark = self.marks.get(item.slot)
+            if mark and at < mark.until and int(record["revision"]) < mark.revision:
+                return
+            if not mark or at >= mark.until or int(record["revision"]) > mark.revision:
+                if not mark and len(self.marks) >= self._most:
+                    return
+                self.choices.supersede(item.slot)
+                shelf = self._shelves.get(item.slot)
+                if shelf:
+                    self.remove(shelf.records[0].name)
+                self.marks[item.slot] = mark_for(record, item.name, at)
+                self._changed_marks[item.slot] = None
+        self.choices.remember(replace(item, keys=keys))
 
     def _offered_again(self, shelf: _Shelf, at: datetime) -> None:
         # The day is enough for a rule about 90 days, and an offer that changes nothing need not be stored.
@@ -284,6 +335,11 @@ class Holder:
             if slot not in there:
                 offered.append(shelf.place)
             if self._limited(kind, key[0], len(offered)):
+                if kind == "wwap.notice" and key[0] == "object":
+                    subject = self.get(record["subject"], at)
+                    if subject:
+                        author = _issuer(subject, record["subject"])
+                        offered = [replace(place, by_the_issuer=place.issuer == author) for place in offered]
                 offered = places_kept(offered, topic=key[0] == "topic", own_key=key[0] == "id", places=self._places)
             kept[text] = {place.slot for place in offered}
         require(any(slot in slots for slots in kept.values()), "BUSY", "No place is free for this record")
@@ -340,13 +396,16 @@ class Holder:
 
     def _clear(self, shelf: _Shelf) -> None:
         self._no_guest(shelf)
-        for kept in shelf.records:
-            del self._names[kept.name], self._at[kept.position]
-            self._changed[kept.name] = None
-            self.bytes -= kept.size
-            positions = self._order[kept.record["type"]]
-            del positions[bisect_left(positions, kept.position)]
-        shelf.records = []
+        for kept in list(shelf.records):
+            self._erase(shelf, kept)
+
+    def _erase(self, shelf: _Shelf, kept: Kept) -> None:
+        shelf.records.remove(kept)
+        del self._names[kept.name], self._at[kept.position]
+        self._changed[kept.name] = None
+        self.bytes -= kept.size
+        positions = self._order[kept.record["type"]]
+        del positions[bisect_left(positions, kept.position)]
 
     def _list(self, shelf: _Shelf, kind: str, text: str) -> None:
         if text not in self._under:
@@ -503,14 +562,20 @@ class Holder:
 
     def get(self, name: str, at: datetime) -> Record | None:
         """The record with this name, unless it is outside its period or its signer lost the right to it."""
+        self.choices.advance(at)
         shelf = self._shelves.get(self._names.get(name, ()))
         for kept in shelf.records if shelf is not None else ():
             if kept.name == name and self._shown(shelf, kept, at):
                 return kept.record
         return None
 
+    def get_error(self, name: str, at: datetime) -> str | None:
+        """The public error for a missing or refused name, or None if available."""
+        return None if self.get(name, at) else self.choices.get_error(name, at)
+
     def under(self, key: str, types: Sequence[str], at: datetime) -> list[Record]:
         """Everything that is held under one key and may be shown, for a lookup by this node itself."""
+        self.choices.advance(at)
         there = (self._at[position] for position in self._positions(Region.of(key), types, 0))
         return [kept.record for shelf, kept in there if key in shelf.listed and self._shown(shelf, kept, at)]
 
@@ -544,6 +609,12 @@ class Holder:
             require(abs((at - issued).total_seconds()) <= rules.CLOCK_JUMP and nonce not in self._nonces,
                     "NOT_CURRENT", "The time or nonce of a signed question is not fresh")
             self._nonces.add(nonce)
+        return self.page(question, at, evidence)
+
+    def page(self, question: Record, at: datetime,
+             evidence: Callable[[Record], Mapping[str, int]] = lambda record: {}) -> Page:
+        """Read a page of a question already accepted by find, including after waiting."""
+        self.choices.advance(at)
         start = start_of(question, self.order)
         if question["region"] is None:
             return Page([], [], next_of(self.order, start, question), False)
@@ -558,7 +629,8 @@ class Holder:
                 chosen.append(kept)
         after = chosen[-1].position + 1 if more else max(start, self._next)
         return Page([item_of(kept.record) for kept in chosen], _that_fit(chosen, question["bytes"], evidence),
-                    next_of(self.order, after, question), more)
+                    next_of(self.order, after, question), more,
+                    self.choices.left_out(region, question["types"], at))
 
 
 def _dated(record: Record) -> Record:

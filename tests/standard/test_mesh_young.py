@@ -142,18 +142,25 @@ def turns(timer, count, *, live=1, copies=0, work=(PUBLISH, COPY, CHECK, EXPLORE
 def test_a_new_node_tries_and_publishes_in_its_first_12_actions():
     made = turns(upkeep.Timer(NOW), 17)
     assert made[:12] == [(CANDIDATE, (1, 3)), (PUBLISH, (1, 3))] * 6
-    assert made[12:] == [(CANDIDATE, (5, 15)), (COPY, (5, 15)), (CANDIDATE, (5, 15)), (CHECK, (5, 15)),
+    # EXPLORE was last. PUBLISH still has its ordinary turn after startup.
+    assert made[12:] == [(CANDIDATE, (5, 15)), (PUBLISH, (5, 15)), (CANDIDATE, (5, 15)), (COPY, (5, 15)),
                          (CANDIDATE, (5, 15))]
 
 
 def test_a_node_with_enough_contacts_is_new_until_each_key_has_4_copies():
     made = turns(upkeep.Timer(NOW), 14, live=4, copies=3)
-    assert made == [(PUBLISH, (1, 3))] * 12 + [(COPY, (30, 90)), (CHECK, (30, 90))]
+    assert made == [(PUBLISH, (1, 3))] * 12 + [(PUBLISH, (30, 90)), (COPY, (30, 90))]
     timer = upkeep.Timer(NOW)
     assert turns(timer, 3, live=4, copies=3) == [(PUBLISH, (1, 3))] * 3
-    assert turns(timer, 2, live=4, copies=4) == [(COPY, (30, 90)), (CHECK, (30, 90))]
+    assert turns(timer, 2, live=4, copies=4) == [(PUBLISH, (30, 90)), (COPY, (30, 90))]
     # It is new again when copies are lost, but only until its twelfth action.
     assert [wait for _, wait in turns(timer, 9, live=4, copies=0)] == [(1, 3)] * 7 + [(30, 90)] * 2
+
+
+def test_startup_publications_preserve_the_turn_of_a_waiting_repair():
+    timer = upkeep.Timer(NOW, last=COPY)
+    assert turns(timer, 2, live=4, copies=3) == [(PUBLISH, (1, 3))] * 2
+    assert turns(timer, 2, live=4, copies=4) == [(CHECK, (30, 90)), (EXPLORE, (30, 90))]
 
 
 def test_the_wait_is_short_only_while_the_node_is_still_new_after_the_action():

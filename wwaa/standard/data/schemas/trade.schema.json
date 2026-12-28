@@ -4,9 +4,37 @@
   "title": "WWAP Trade records, version 1",
   "description": "Structure only. trade.md states the rules that a schema cannot express.",
   "$defs": {
+    "pay-out/1": {"$ref": "urn:wwap:schema:core:1#/$defs/digest", "description": "In wwap.payment, always critical: the digest of the text that says where outside the money goes"},
     "delta": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,37})$"},
     "uri": {"type": "string", "pattern": "^[a-z][a-z0-9+.-]*:[!-~]{1,250}$"},
     "digests": {"type": "array", "items": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, "minItems": 0, "maxItems": 1024, "uniqueItems": true},
+    "arbiters/1": {"type": "array", "items": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, "minItems": 1, "maxItems": 16, "uniqueItems": true, "description": "In wwap.request, the arbiters that the caller accepts, sorted"},
+    "arbiter-from/1": {"const": "caller", "description": "In wwap.order, when the arbiter stands in arbiters/1 of the request"},
+    "arbiter-statement/1": {
+      "type": "object",
+      "properties": {
+        "ties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "identity": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
+              "relations": {"type": "array", "items": {"$ref": "urn:wwap:schema:core:1#/$defs/name"}, "minItems": 1, "maxItems": 16, "uniqueItems": true},
+              "orders": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"}
+            },
+            "required": ["identity", "relations", "orders"],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "decided_by": {"enum": ["person", "program"]},
+        "contact": {"$ref": "#/$defs/uri"}
+      },
+      "required": ["ties", "decided_by", "contact"],
+      "additionalProperties": false,
+      "description": "In wwap.order-consent and wwap.notice of an arbiter"
+    },
     "slice": {
       "type": "object",
       "properties": {
@@ -53,7 +81,7 @@
         "version": {"const": 1},
         "module_id": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"},
         "issuer": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
-        "edition": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
+        "edition": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"},
         "previous": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
         "title": {"type": "string", "minLength": 1, "maxLength": 300},
         "summary": {"type": "string", "minLength": 1, "maxLength": 4000},
@@ -204,7 +232,8 @@
         "caller": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
         "subject": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
         "acceptance_digest": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
-        "revision": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
+        "revision": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"},
+        "previous": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
         "state": {"enum": ["reserved", "confirmed", "lapsed", "closed", "finished"]},
         "slices": {
           "type": "array",
@@ -230,7 +259,7 @@
         "extensions": {"$ref": "urn:wwap:schema:core:1#/$defs/extensions"},
         "critical_extensions": {"$ref": "urn:wwap:schema:core:1#/$defs/critical_extensions"}
       },
-      "required": ["type", "version", "hold_id", "issuer", "caller", "subject", "acceptance_digest", "revision", "state", "slices", "recorded_at", "signatures"],
+      "required": ["type", "version", "hold_id", "issuer", "caller", "subject", "acceptance_digest", "revision", "previous", "state", "slices", "recorded_at", "signatures"],
       "additionalProperties": false
     },
     "wwap.event": {
@@ -358,7 +387,7 @@
               "asset_id": {"$ref": "urn:wwap:schema:core:1#/$defs/asset_id"},
               "exponent": {"type": "integer", "minimum": 0, "maximum": 30},
               "open": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
-              "reduce": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"}
+              "reduce": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"}
             },
             "required": ["obligation_digest", "debtor", "creditor", "asset_id", "exponent", "open", "reduce"],
             "additionalProperties": false
@@ -454,8 +483,8 @@
         "payment_id": {"$ref": "urn:wwap:schema:core:1#/$defs/identifier"},
         "allowance_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
         "payee": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
-        "amount": {"$ref": "urn:wwap:schema:core:1#/$defs/money"},
-        "sequence": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
+        "amount": {"$ref": "urn:wwap:schema:core:1#/$defs/money_above_zero"},
+        "sequence": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"},
         "previous": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
         "pays": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
         "issued_at": {"$ref": "urn:wwap:schema:core:1#/$defs/instant"},
@@ -558,8 +587,8 @@
             "properties": {
               "asset_id": {"$ref": "urn:wwap:schema:core:1#/$defs/asset_id"},
               "exponent": {"type": "integer", "minimum": 0, "maximum": 30},
-              "numerator": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
-              "denominator": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"}
+              "numerator": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"},
+              "denominator": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"}
             },
             "required": ["asset_id", "exponent", "numerator", "denominator"],
             "additionalProperties": false
@@ -681,7 +710,7 @@
         "version": {"const": 1},
         "obligation_digest": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
         "issuer": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
-        "sequence": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
+        "sequence": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"},
         "previous": {"anyOf": [{"$ref": "urn:wwap:schema:core:1#/$defs/digest"}, {"type": "null"}]},
         "kind": {"enum": ["paid", "released", "written-off", "expired"]},
         "amount": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"},
@@ -853,7 +882,7 @@
             "properties": {
               "identity": {"$ref": "urn:wwap:schema:core:1#/$defs/digest"},
               "role": {"$ref": "urn:wwap:schema:core:1#/$defs/name"},
-              "weight": {"$ref": "urn:wwap:schema:core:1#/$defs/counter"}
+              "weight": {"$ref": "urn:wwap:schema:core:1#/$defs/counter_above_zero"}
             },
             "required": ["identity", "role", "weight"],
             "additionalProperties": false

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "AgentInUse", "ApprovalNeeded", "AssetMismatch", "BindingMismatch", "Busy", "Declined", "FundsNotAvailable",
+    "BookConflict", "EpochEnded", "EvidenceMissing", "NotHeld", "NotWanted",
     "IdentityForked", "KeyProblem", "LimitTooLow", "Malformed", "NoReply", "NotAuthorized", "NotAvailable",
     "NotCurrent", "NotDelivered", "OperationKeyConflict", "OperationNotFound", "OutcomeUnknown", "PaidNotAnswered",
     "QuoteExpired", "RecoverFirst", "SignatureInvalid", "StillOpen", "StillWorking", "StoreProblem", "TooLarge",
@@ -204,6 +205,41 @@ class Busy(WWAPError):
     safe_to_retry = True
     happened = "The other party is busy."
     todo = "Wait a moment and ask the same again."
+
+
+class EvidenceMissing(WWAPError):
+    """The receiver needs more evidence to verify this record."""
+    code = "EVIDENCE_MISSING"
+    happened = "Some supporting records are missing."
+    todo = "Supply the missing records before trying again."
+
+
+class EpochEnded(WWAPError):
+    """The book has moved past this term or epoch."""
+    code = "EPOCH_ENDED"
+    happened = "The book has moved on."
+    todo = "Check the current term and epoch before sending another entry."
+
+
+class BookConflict(WWAPError):
+    """The supplied history contradicts a checkpoint."""
+    code = "BOOK_CONFLICT"
+    happened = "The histories of the book disagree."
+    todo = "Keep both records and check the last checkpoint they share."
+
+
+class NotHeld(WWAPError):
+    """The node has no copy of the object."""
+    code = "NOT_HELD"
+    happened = "This node does not hold the object."
+    todo = "Ask another holder for the object by name."
+
+
+class NotWanted(WWAPError):
+    """The node declines to hold the object."""
+    code = "NOT_WANTED"
+    happened = "This node declined the record."
+    todo = "Check the mesh and the policy of the node before offering it again."
 
 
 # Errors of this package

@@ -41,7 +41,7 @@ _T = TypeVar("_T")
 _BELOW = "/wwap/v1/mesh/"
 _OBJECT = re.compile(r"objects/([a-z0-9-]{1,64})/([0-9a-f]{1,256})")
 _NAME = re.compile(r"([a-z0-9-]{1,64}):([0-9a-f]{1,256})")
-_OPERATIONS = {"find": "find", "put": "put"}
+_OPERATIONS = {"find", "put", "report"}
 _LONGEST = 120.0
 """Seconds. A reply that comes byte by byte must not keep a place for longer."""
 

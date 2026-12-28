@@ -156,6 +156,7 @@ def _items(schema: dict[str, Any], base: str) -> Check:
 
 def _members(schema: dict[str, Any], base: str) -> Check:
     known = {name: _compile(part, base) for name, part in schema.get("properties", {}).items()}
+    names = _compile(schema["propertyNames"], base) if "propertyNames" in schema else None
     required = schema.get("required", [])
     rest = schema.get("additionalProperties", True)
     other = _compile(rest, base) if isinstance(rest, dict) else None
@@ -165,6 +166,8 @@ def _members(schema: dict[str, Any], base: str) -> Check:
             if name not in value:
                 raise _fault(path, f"has no member {name}")
         for name, item in value.items():
+            if names is not None:
+                names(name, path)
             if name in known:
                 known[name](item, f"{path}.{name}" if path else name)
             elif other is not None:
@@ -190,7 +193,8 @@ def _compile(schema: dict[str, Any], base: str) -> Check:
     if "pattern" in rules:
         checks.append(_pattern(rules.pop("pattern")))
     for name, reason, smallest in (("minLength", "is too short", True), ("minItems", "has too few entries", True),
-                                   ("maxLength", "is too long", False), ("maxItems", "has too many entries", False)):
+                                   ("maxLength", "is too long", False), ("maxItems", "has too many entries", False),
+                                   ("minProperties", "has too few members", True), ("maxProperties", "has too many members", False)):
         if name in rules:
             bound = rules.pop(name)
             checks.append(_expect(lambda value, bound=bound, smallest=smallest:
@@ -207,9 +211,10 @@ def _compile(schema: dict[str, Any], base: str) -> Check:
         checks.append(_items(items, base))
         if _absolute(items.get("$ref", ""), base) == f"{CORE}#/$defs/name":
             checks.append(_sorted_names)
-    if {"properties", "required", "additionalProperties"} & set(rules):
+    members = {"properties", "required", "additionalProperties", "propertyNames"}
+    if members.intersection(rules):
         checks.append(_members(rules, base))
-        for name in ("properties", "required", "additionalProperties"):
+        for name in members:
             rules.pop(name, None)
     if "anyOf" in rules:
         checks.append(_any_of([_compile(part, base) for part in rules.pop("anyOf")]))

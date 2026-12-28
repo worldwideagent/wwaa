@@ -82,7 +82,7 @@ class Timer:
         if task == "contact":
             return EXPLORE
         if task == "fewest copies":
-            self._last = PUBLISH
+            # A new node borrows this turn. The ordinary task still has it.
             return PUBLISH
         if task is not None:
             self._last = task
@@ -135,6 +135,11 @@ def wait_after(moved: int, live: int, capacity_bits: float | None = None, *, new
         least = 8 * moved / (rules.SLOW_LINK_PART * capacity_bits)
         shortest, longest = max(shortest, least), max(longest, least)
     return shortest, longest
+
+
+def asks_for_notices(since: int, others_wait: bool) -> bool:
+    """Make every tenth copying action a separate question for notices (MSH-037)."""
+    return not others_wait or since >= 9
 
 
 def copies_after(brought: Iterable[str]) -> int:
@@ -417,6 +422,8 @@ def copy_first(record: Mapping[str, Any]) -> int:
         return 0
     if kind in BOOK_RECORDS:
         return 1
+    if kind == "wwap.notice":
+        return 4
     return 2 if kind == "wwap.node" or record.get("withdrawn") else 3
 
 

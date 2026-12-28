@@ -20,7 +20,7 @@ from ..standard.mesh import joining, rules, upkeep
 from ..standard.mesh.bundled import entries
 from ..standard.mesh.contacts import node_state, read_back_from
 from ..standard.mesh.finding import LISTING
-from ..standard.mesh.forms import check
+from ..standard.mesh.forms import check, check_question
 from ..standard.mesh.lookup import Lookup
 from ..standard.mesh.names import Region, check_topic, key_of, region_or_none
 from ..standard.mesh.slots import slot_of
@@ -28,7 +28,7 @@ from ..standard.records import Record
 from ..store import Clock
 from . import packs, words
 from .asking import Carrier
-from .base import Base, _here
+from .base import Base, _here, question
 from .joining import Choice
 from .keeping import Keeping, Shares
 from .looking import Findings, Looking, Sought
@@ -543,6 +543,21 @@ class Core:
             return await packs.pack_of(records, self.base, self._sign)
         return await packs.joining_pack(self.meeting, self.owning.node_record, self._sign)
 
+    async def report(self, node: str, report: Record, *, identify: bool = False) -> Record:
+        """A report has no sender identity. Only an issuer objecting may prove who it is."""
+        check_question("report", report)
+        proof = None
+        if identify:
+            if report["class"] != "objection":
+                raise ValueError("Only an objection may identify its sender")
+            asked = dict(question(self.base, None), issuer=self.base.me, audience=node, nonce=report["report_id"])
+            signed = await self._sign(asked, "ask")
+            proof = {"record": signed, "evidence": self.base.evidence.of({self.base.me}).body()}
+        reply = await self.meeting.report(node, report, proof)
+        if report["class"] == "objection" and reply["state"] == "kept":
+            self.working.objection_kept(node, report["about"])
+        return reply
+
     # Looking things up
 
     async def find(self, topic: str, *, wanted: int = 16, only: Mapping[str, Any] | None = None) -> Findings:
@@ -640,7 +655,7 @@ class Core:
     # Answering
 
     async def handle(self, operation: str, body: Any, address: str) -> Record:
-        """Answer `find`, `get` or `put` from the IP address `address`, or raise `Refused`."""
+        """Answer a mesh request from the IP address `address`, or raise `Refused`."""
         if not self.on:
             raise Refused("BUSY", "This node is switched off")
         self.reached()

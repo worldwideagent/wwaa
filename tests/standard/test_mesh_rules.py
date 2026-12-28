@@ -202,7 +202,9 @@ def test_silence_ends_with_no_answer_and_never_says_that_nothing_exists():
     assert search.end == "nobody left" and str(search.report) == "no answer"
     search = lookup.Lookup(Region.of(KEY), 0, [named("a", where=WHOLE_SPACE)])
     search.answered(search.take().node, covers=True)
-    assert search.take() is None and str(search.report) == "not found by 1 nodes in 1 address groups"
+    assert search.take() is None
+    assert str(search.report) == ("not found by 1 nodes in 1 address groups, nor by 0 others. "
+                                  "0 of them left something out by choice")
 
 
 # Publishing, MSH-035
@@ -216,11 +218,11 @@ def publish(nodes, keeps=lambda named: True):
     return work, asked
 
 
-def test_a_record_goes_to_8_nodes_in_4_address_groups():
+def test_after_eight_covering_copies_only_further_groups_receive_an_offer():
     crowd = [named(f"a{number}", "one group", WHOLE_SPACE) for number in range(20)]
     others = [named(f"b{number}", where=WHOLE_SPACE) for number in range(5)]
     work, asked = publish(crowd + others)
-    assert work.copies == 8 and asked == [f"a{number}" for number in range(5)] + ["b0", "b1", "b2"]
+    assert work.copies == 11 and asked == [f"a{number}" for number in range(8)] + ["b0", "b1", "b2"]
     work, asked = publish(crowd)
     assert work.copies == 8 and len(asked) == 8
 
