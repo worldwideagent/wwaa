@@ -694,11 +694,23 @@ def check_signers(record: Record, signers: Sequence[str], purpose: str, known: K
 
 # What a verifier must remember about a working key
 
+def adds_stop(item: Mapping[str, Any], covered: dict[str, int]) -> bool:
+    """Track the highest key set that stopped each name. Return whether this record adds anything (WIR-021)."""
+    number = int(item["identity_sequence"])
+    changed = False
+    for name in item["delegation_ids"]:
+        if number > covered.get(name, -1):
+            covered[name] = number
+            changed = True
+    return changed
+
+
 class Memory:
     """The durable state of one identity for WIR-021, with reports under WIR-023.
 
     Every delegation and revocation passed here was verified before. `room` is how many
-    revocations the store can hold. A lost or full store never gives a current answer.
+    revocations the store can hold. A missing revocation affects the key sets it
+    could have stopped, including delegations that later key sets kept.
     """
 
     IDLE = timedelta(days=400)
@@ -709,7 +721,7 @@ class Memory:
         self.known_at: datetime | None = None
         self.lost_at: datetime | None = None
         self.last: datetime | None = None
-        self.full = False
+        self.full_at: int | None = None
         self.delegations: dict[str, Record] = {}
         self.revocations: dict[str, Record] = {}
         self.shown: dict[str, Record] = {}
@@ -726,20 +738,28 @@ class Memory:
             if self.lost_at is not None and asked_at >= self.lost_at:
                 self.lost_at = None
         if sequence is not None and int(sequence) > int(self.sequence or "-1"):
-            self.sequence, self.full, self.keeps = sequence, False, tuple(keeps)
+            self.sequence, self.keeps = sequence, tuple(keeps)
             self.delegations = {name: item for name, item in self.delegations.items()
                                 if name in self.keeps or item["identity_sequence"] == sequence}
             self.revocations = {name: item for name, item in self.revocations.items()
                                 if set(item["delegation_ids"]) & set(self.keeps)
                                 or item["identity_sequence"] == sequence}
-        self.delegations.update({item["delegation_id"]: item for item in delegations})
-        self.shown.update({item["delegation_id"]: item for item in delegations})
+        received = {item["delegation_id"]: item for item in delegations}
+        self.delegations.update(received)
+        self.shown.update(received)
+        covered: dict[str, int] = {}
         for item in revocations:
-            self._forget(at)
+            if not covered:
+                self._forget(at)
+                for held in self.revocations.values():
+                    adds_stop(held, covered)
+            if not adds_stop(item, covered):
+                continue
             if len(self.revocations) < self.room or item["digest"] in self.revocations:
                 self.revocations[item["digest"]] = item
             else:
-                self.full = True
+                sequence_number = int(item["identity_sequence"])
+                self.full_at = sequence_number if self.full_at is None else max(self.full_at, sequence_number)
 
     def _forget(self, at: datetime) -> None:
         over = {name for name, item in self.delegations.items() if at >= parse_time(item["expires_at"])}
@@ -760,7 +780,7 @@ class Memory:
         if held:
             self.last = at
         elif self.last is not None and at - self.last >= self.IDLE:
-            self.sequence = self.known_at = self.last = None
+            self.sequence = self.known_at = self.last = self.full_at = None
             self.shown = {}
 
     def use(self, delegation_id: str, at: datetime, *, recent_seconds: int, spend: bool = False) -> Record:
@@ -773,12 +793,17 @@ class Memory:
         require(at < parse_time(item["expires_at"]), "NOT_CURRENT", "The delegation has expired")
         require("not_before" not in item or parse_time(item["not_before"]) <= at + CLOCK_DIFFERENCE,
                 "NOT_CURRENT", "The delegation has not begun")
-        require(not any(delegation_id in stop["delegation_ids"] for stop in self.revocations.values()),
+        require(not any(delegation_id in stop["delegation_ids"]
+                        and int(stop["identity_sequence"]) >= int(item["identity_sequence"])
+                        for stop in self.revocations.values()),
                 "NOT_AUTHORIZED", "The delegation was revoked")
-        if spend and (self.full or self.lost_at is not None):
-            raise Refused("NOT_AUTHORIZED" if self.full else "BUSY", "A revocation can be missing")
+        # A newer identity can keep an old delegation. The missing
+        # revocation still affects that delegation, but no newer one.
+        uncertain = self.full_at is not None and int(item["identity_sequence"]) <= self.full_at
+        if spend and (uncertain or self.lost_at is not None):
+            raise Refused("NOT_AUTHORIZED" if uncertain else "BUSY", "A revocation can be missing")
         old = self.known_at is None or at - self.known_at > timedelta(seconds=recent_seconds)
-        if self.lost_at is not None or self.full or old:
+        if self.lost_at is not None or uncertain or old:
             return {"report": "as-of", "time": format_time(self.known_at or at)}
         return {"report": "current"}
 
