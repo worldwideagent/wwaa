@@ -52,14 +52,16 @@ class Evidence:
     Supply checked records and certified entries. A later book may rely
     on an order without checking its signature (LDG-027). Give its digest
     in unproven. Set doubt only for a reason under LDG-024, LDG-046 or
-    the rules of the term. Missing records leave the decision open.
+    the rules of the term. Use binding only to recheck a covered entry or
+    the start of a turn (LDG-010). Missing records leave the decision open.
     """
 
     def __init__(self, verified: Iterable[Record], *, writers: Collection[str] = (),
-                 unproven: Iterable[str] = (), doubt: bool = False):
+                 unproven: Iterable[str] = (), doubt: bool = False, binding: bool = False):
         self.writers = frozenset(writers)
         self._unproven = frozenset(unproven)
-        self._doubt = doubt
+        self._doubt = doubt or binding
+        self._binding = binding
         self._records = {}
         for record in verified:
             name = digest(record)
@@ -90,7 +92,10 @@ class Evidence:
             return
         require(kind == "post", "UNSUPPORTED_CRITICAL", "No record check for this entry kind")
         transfers.settlement(entry, found)
-        payment = outside.Payment(entry, rows, history, rules, self._records.values(), self.writers)
+        # Recheck what the entry actually names. A member's private knowledge
+        # of a return or witness conflict cannot veto a binding history.
+        known = found if self._binding else self._records.values()
+        payment = outside.Payment(entry, rows, history, rules, known, self.writers, binding=self._binding)
         if (any(r["type"] in ("wwap.paid-in", "wwap.paid-out") for r in found)
                 or any(n.startswith("outside:") for n in names)
                 or any(p["account"] in ("missing", "reversible")

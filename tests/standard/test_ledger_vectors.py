@@ -17,6 +17,7 @@ from wwaa.standard.ledger import (
     groups,
     histories,
     listing,
+    member,
     notes,
     pauses,
     purchases,
@@ -40,7 +41,8 @@ def assumed(case):
         name = digest(item)
         if name in case.get("not_checked", ()):
             return None
-        return groups.Signature(name not in case.get("not_accepted", ()), name not in case.get("working", ()))
+        return groups.Signature(name not in case.get("not_accepted", ()), name not in case.get("working", ()),
+                                frozenset(case.get("signed_by", ())))
     return check
 
 
@@ -289,6 +291,70 @@ def writer(case):
     return result
 
 
+def decisions(case, group="members"):
+    if "replies" in case:
+        return writer(case)
+    shared = GROUPS[group]["records"]
+
+    def paper(key):
+        return shared[key] if isinstance(key, str) else key
+
+    def when(text):
+        return parse_time(text) if text else None
+
+    held = [paper(e) for e in case.get("holds", ())]
+    voter = member.Member(case["member"], paper(case["book"]), verify=assumed(case), held=held,
+                          covered=case.get("covered"), forked=case.get("forked", ()), made=case.get("made", ()))
+    signed = [r for r in shared.values() if r["type"] not in ("wwap.book", "wwap.entry")]
+    keys = None
+
+    def perform(step):
+        nonlocal keys
+        verb = step["do"]
+        if verb == "new-keys":
+            keys = "present"
+            return {"keys": "new"}
+        if verb == "resign":
+            return {"digest": voter.resign(step["statement"]), "keys": "identity"}
+        voter.verify = assumed({"working": step.get("working", ()), "signed_by": step.get("signed_by", ()),
+                                "not_accepted": [*case.get("not_accepted", ()), *step.get("not_accepted", ())]})
+        papers = {digest(paper(v)): paper(v) for v in step.get("papers", signed)}
+        if "next_book" in step:
+            next_term = paper(step["next_book"])
+            papers[digest(next_term)] = next_term
+            papers.update(consents=step["consents"], ready=step["ready"])
+        if "certificates" in step:
+            papers["certificates"] = step["certificates"]
+        supply = dict(entries=[paper(v) for v in step.get("entries", ())], papers=papers)
+        if verb == "ask-turn":
+            result = voter.promise(paper(step["turn"]), when(step["at"]),
+                                   pending=when(step["passed"]), fault=when(step["contradiction"]),
+                                   ended=when(step.get("ended")), proof=step["proof"], **supply)
+        elif verb == "turned":
+            voter.follow(paper(step["turn"]), step["cosigns"], **supply)
+            return {"confirmed": str(voter.confirmed)}
+        elif verb == "checkpoint":
+            result = voter.see(paper(step["checkpoint"]), when(step["at"]), **supply)
+        elif verb == "show":
+            result = voter.confirm(paper(step["checkpoint"]), step["cosigns"], issued_at=step.get("at"))
+        else:
+            assert verb == "cover"
+            voter.cover(paper(step["checkpoint"]), step["cosigns"], previous=paper(step.get("old")))
+            return {"confirmed": str(voter.confirmed)}
+        return {"statement": result, **({"keys": keys} if keys else {})}
+
+    answers = []
+    for step in case["steps"]:
+        try:
+            answers.append(perform(step))
+        except Refused as err:
+            result = {"error": err.code}
+            if isinstance(err, member.Behind) and "sends" in step["expect"]:
+                result["sends"] = err.reply
+            answers.append(result)
+    return answers
+
+
 def restart(case):
     if "wanted" in case:
         class Place:
@@ -351,14 +417,13 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts,
-       "restarts": restart, "members": writer}
+       "restarts": restart, "members": decisions, "competitions": lambda case: decisions(case, "competitions")}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
-CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]
-         if key != "members" or "replies" in case]
+CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1043
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1210
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])

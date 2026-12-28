@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 7580283](https://github.com/worldwideagent/wwaa-spec/tree/75802834647c86bf9ab4615b9d4ed835a17e6603/standard).
+This checkout uses [WWAP draft 55dc146](https://github.com/worldwideagent/wwaa-spec/tree/55dc1466d111d851a459a0742a890ae55d27e324/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 1,043 of 1,265 | Writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Ledger | 1,210 of 1,276 | Member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -291,6 +291,42 @@ stored note again before signing. If the place is newer, discard any
 pending statement and recover under LDG-011. Save the recovered state.
 The result lists statement kinds to consider. Each still needs its own
 checks, including personal confirmation of a specific rescue.
+
+### Check a checkpoint and a writer change
+
+Use a `Member` for one authenticated term. Supply the entries checked
+through the start of that term and the last covered time. The reader
+returns the kind of statement it can make. The caller signs and stores it.
+
+```python
+from wwaa.standard.ledger import groups, member
+
+verify = groups.current_keys(known_identities, now)
+voter = member.Member(my_identity, term, verify=verify, held=prior, covered=last_time)
+kind = voter.see(checkpoint, now, entries=additions, papers=verified_records)
+note = voter.note()
+```
+
+Index the records by digest. Supply the certificates of other books in
+`papers["certificates"]` by the digest of the entry they prove. Membership
+changes also take `consents` and `ready`. On `EVIDENCE_MISSING` keep the
+reader for later copies. Use `confirm` only with the signed statements
+for that checkpoint. Use `cover` with the actual confirmations.
+
+For a planned handoff give `groups.current_keys` the additional argument
+`planned_by={digest(turn): previous_writer}` from the verified history.
+Refresh `voter.verify` as the time or evidence changes. `promise` checks a
+proposal. Supply the statements for its start in `proof`. The same proposal
+can arrive in pieces. Each attempt checks which members still count.
+A `member.Behind` refusal carries `reply` for the writer.
+`follow` adopts a turn backed by a quorum. A promise for a higher epoch
+still applies.
+
+This is an in-memory reader. Serialize decisions, bound retained data
+and check the clock under LDG-010. Save the records, decision and note
+durably before publishing the note and releasing any signature. After
+a restart restore that state and follow LDG-011. Construction from a term
+alone cannot restore promises. See the [signed exchange](../tests/standard/test_ledger_member.py).
 
 ### Choose a history after a refused turn
 
