@@ -1,8 +1,7 @@
 """An answer that was stored in time and reaches a separate record keeper after the keeper's own time.
 
-The keeper refuses it with `NOT_AUTHORIZED` and can never charge again. The operation ends `failed`, the
-content is deleted, and the caller has its money back without doing anything. When the refusal can have
-another reason, the provider waits, because it would lose its price.
+The keeper replies with `NOT_AUTHORIZED`. The provider asks for the signed refusal that ends the
+operation and frees the caller's money. Without the refusal the provider waits for a decision.
 """
 import math
 from datetime import timedelta
@@ -46,19 +45,43 @@ def test_it_ends_failed_and_the_money_is_free(trio, buyer, net):
     time_passes(net, 3_600)  # Nobody asks and nobody closes
     assert three.kept(buyer) == credit("20.00") and three.accounts.problems() == []
     assert state(three, acceptance) == ("failed", None)
-    assert buyer.lookup(three.desk, acceptance)["operation"]["code"] == "NOT_DELIVERED_IN_TIME"
+    assert buyer.lookup(three.desk, acceptance)["operation"]["code"] == "CHARGE_REFUSED"
     [sale] = three.desk.sales()
     assert (sale.state, sale.charged, three.kept(three.seller.party)) == ("failed", credit("0"), credit("0"))
 
 
-def test_it_waits_as_long_as_the_clocks_can_differ(trio, buyer, net):
+def test_a_signed_refusal_decides_even_while_the_clocks_can_differ(trio, buyer, net):
     three, acceptance, ends = cut_off(trio, buyer, net)
     until(net, ends + timedelta(seconds=30))
     net.heal()
     time_passes(net, 200)
-    assert state(three, acceptance) == ("unknown", None)
+    assert state(three, acceptance) == ("failed", None)
     time_passes(net, 3_600)
     assert state(three, acceptance) == ("failed", None) and three.kept(buyer) == credit("20.00")
+
+
+def test_an_unsigned_error_is_not_enough_even_after_the_clocks_agree(trio, buyer, net, monkeypatch):
+    three, acceptance, ends = cut_off(trio, buyer, net)
+    until(net, ends + timedelta(seconds=310))
+    net.heal()
+    handle = three.keeper.desk.handle
+    withheld = []
+
+    def hide_refusal(operation, body):
+        reply = handle(operation, body)
+        if operation == "lookup" and reply["operation"] is not None:
+            withheld.append(reply["operation"])
+            return dict(reply, operation=None, receipt=None)
+        return reply
+
+    with monkeypatch.context() as patch:
+        patch.setattr(three.keeper.desk, "handle", hide_refusal)
+        time_passes(net, 600)
+        assert state(three, acceptance) == ("unknown", None)
+        assert withheld and all(item["state"] == "refused" for item in withheld)
+    time_passes(net, 3600)
+    assert state(three, acceptance) == ("failed", None)
+    assert three.kept(buyer) == credit("20.00")
 
 
 def refusing(three, monkeypatch, *, also_take=False):

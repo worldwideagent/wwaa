@@ -1554,7 +1554,12 @@ def test_the_signer_knows_every_record_that_spends():
 
     entries = data.registry("record-types")
     spending = [name for name, entry in entries.items() if "spend" in (entry["purpose"] or "")]
-    assert len(spending) > 10 and [name for name in spending if not is_decided(name)] == []
+    # The shared registry also lists profiles outside Core, Trade and Mesh.
+    # They must stay refused until the signer accounts for their commitments.
+    unavailable = {"wwap.transfer", "wwap.call", "wwap.budget", "wwap.budget-use"}
+    assert len(spending) > 10 and {name for name in spending if not is_decided(name)} == unavailable
+    for name in unavailable:
+        refused("UNSUPPORTED_RECORD", promises, {"type": name, "issuer": "buyer"}, "buyer")
     asked = ", ".join(f"{purpose} for the {member}" for member, purpose in signing._PURPOSES["wwap.allowance"].items())
     assert sorted(entries["wwap.allowance"]["purpose"].split(", ")) == sorted(asked.split(", "))
 
@@ -1583,7 +1588,8 @@ def first_job(worker, underwriter, keeper, **members):
     trial, order = EXAMPLES["trial"], EXAMPLES["order"]
     part = {**order["slices"][0], "payee": worker, "event_by": trial["evaluator"], "depends_on": []}
     order = {**order, "issuer": worker, "caller": trial["caller"], "record_keeper": keeper, "price": euro(10),
-             "object_within_seconds": 172800, "slices": [
+             "extensions": {"arbiter-from/1": "caller"}, "critical_extensions": ["arbiter-from/1"],
+             "decide_within_seconds": 86400, "object_within_seconds": 172800, "slices": [
                  {**part, "slice_id": "rest", "event": "approved", "if_silent": "return"},
                  {**part, "slice_id": "sure", "event": "delivered", "if_silent": "release"}], **members}
     return {**trial, "worker": worker, "underwriter": underwriter, "order_digest": digest(order), "signatures": []}, \

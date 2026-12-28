@@ -210,6 +210,17 @@ def _receipt(record: Mapping[str, Any]) -> None:
             "The status is reversed exactly when everything charged was returned")
 
 
+def _outside(record: Mapping[str, Any]) -> None:
+    """Outside payments without a ledger always name an owner (WIR-059)."""
+    account = record["account"]
+    if record["book"] is None:
+        require(account != "missing" and not account.startswith("book:"), "BINDING_MISMATCH",
+                "Only a book can have this account")
+    if record["type"] == "wwap.paid-out":
+        require((account == "missing") == (record["for"] is None), "BINDING_MISMATCH",
+                "A loss without a payment names the missing account")
+
+
 def _open_operations_list(record: Mapping[str, Any]) -> None:
     require(strictly_sorted(record["revocations"]), "MALFORMED", "revocations is not sorted")
     for member, name in (("operations", "acceptance_digest"), ("other", "digest"), ("balances", "asset_id")):
@@ -227,6 +238,8 @@ FORM_RULES: dict[str, Callable[[Mapping[str, Any]], None]] = {
     "wwap.operation": _operation,
     "wwap.answer": _answer,
     "wwap.receipt": _receipt,
+    "wwap.paid-in": _outside,
+    "wwap.paid-out": _outside,
     "wwap.open-operations-list": _open_operations_list,
 }
 
@@ -258,8 +271,33 @@ def _order(value: Any, record: Mapping[str, Any]) -> None:
     _described("digest")(value["order_digest"], record)
 
 
+def _trade_form(name: str) -> Callable[[Any, Mapping[str, Any]], None]:
+    """Trade defines extensions that also occur on Core requests and notices."""
+    pointer = name.replace("/", "~1")
+
+    def check(value: Any, record: Mapping[str, Any]) -> None:
+        schema.definition(f"urn:wwap:schema:trade:1#/$defs/{pointer}")(value, name)
+        if name == "arbiters/1":
+            require(strictly_sorted(value), "MALFORMED", "arbiters/1 is not sorted")
+        elif name == "arbiter-from/1":
+            require(record["arbiter"] is not None, "BINDING_MISMATCH", "The order has no arbiter")
+        elif name == "arbiter-statement/1":
+            ties = value["ties"]
+            require(strictly_sorted([t["identity"] for t in ties])
+                    and all(strictly_sorted(t["relations"]) for t in ties),
+                    "MALFORMED", "Arbiter ties and relations must be sorted without duplicates")
+        elif name == "pay-out/1":
+            require(record["payee"] == record["record_keeper"] and record["for"] is None,
+                    "BINDING_MISMATCH", "A payment out goes to the record keeper and names no debt")
+    return check
+
+
 # The record type in which each extension has a meaning, and the form of its value.
-_EXTENSIONS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any]], None]]] = {
+_EXTENSIONS: dict[str, tuple[str | tuple[str, ...], Callable[[Any, Mapping[str, Any]], None]]] = {
+    "arbiters/1": ("wwap.request", _trade_form("arbiters/1")),
+    "arbiter-from/1": ("wwap.order", _trade_form("arbiter-from/1")),
+    "arbiter-statement/1": (("wwap.order-consent", "wwap.notice"), _trade_form("arbiter-statement/1")),
+    "pay-out/1": ("wwap.payment", _trade_form("pay-out/1")),
     "keep-delegations/1": ("wwap.identity", _kept),
     "rehash/1": ("wwap.identity", _rehash),
     "order/1": ("wwap.quote", _order),
@@ -268,6 +306,10 @@ _EXTENSIONS: dict[str, tuple[str, Callable[[Any, Mapping[str, Any]], None]]] = {
         ("reversible-until/1", "wwap.receipt"), ("charge-until/1", "wwap.receipt"),
         ("records-lost/1", "wwap.manifest"))},
 }
+
+
+def _applies(kinds: str | tuple[str, ...], kind: str) -> bool:
+    return kind == kinds if isinstance(kinds, str) else kind in kinds
 
 
 def _critical_rule(name: str) -> bool | None:
@@ -288,7 +330,7 @@ def _check_extensions(record: Mapping[str, Any], known: frozenset[str] | None,
         require(name in present, "UNSUPPORTED_CRITICAL", f"The critical extension {name} is absent")
         require(_critical_rule(name) is not False, "MALFORMED", f"The extension {name} is never critical")
         place = _EXTENSIONS.get(name)
-        require((known is None or name in known or name in definitions) and (place is None or place[0] == record["type"]),
+        require((known is None or name in known or name in definitions) and (place is None or _applies(place[0], record["type"])),
                 "UNSUPPORTED_CRITICAL", f"The critical extension {name} is not implemented here")
         definition = definitions.get(name, {})
         if definition.get("replaces"):
@@ -302,7 +344,7 @@ def _check_extensions(record: Mapping[str, Any], known: frozenset[str] | None,
                     "The replaced rules or definition differ from the implemented extension")
     for name, value in present.items():
         place = _EXTENSIONS.get(name)
-        here = place is None or place[0] == record["type"]
+        here = place is None or _applies(place[0], record["type"])
         require(not here or name in critical or not _critical_rule(name), "MALFORMED",
                 f"The extension {name} is always critical")
         if place is not None and here:

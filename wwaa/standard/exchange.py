@@ -805,6 +805,11 @@ class Entry:
     def price(self) -> int:
         return sum(self.agreed)
 
+    def refund_due(self, total: int) -> int:
+        """Given the latest receipt, how much is left to refund in the smallest unit."""
+        _bound(type(total) is int and 0 <= total <= self.charged, "More would be returned than was charged")
+        return max(0, total - self.returned)
+
     @property
     def used(self) -> int:
         """What the operation takes from the total of a working key (WIR-022)."""
@@ -846,6 +851,9 @@ class Book(Protocol):
 
     def save(self, entry: Entry) -> None: ...
 
+    def stored_digest(self, entry: Entry, kind: str) -> str | None:
+        """The digest of this party's last stored record of this type for the operation."""
+
     def quote(self, quote_digest: str) -> Record | None: ...
 
     def last_quote_end(self, caller: str) -> datetime | None:
@@ -873,6 +881,7 @@ class MemoryBook:
     def __init__(self, quotes: Iterable[Record] = (), paid_in: Mapping[tuple[str, str, int], int] | None = None,
                  others: Mapping[str, Iterable[Record]] | None = None, payments: Iterable[Record] = ()):
         self.entries: dict[tuple[str, str, str], Entry] = {}
+        self._issued: dict[tuple[str, str], str] = {}
         self.quotes = {digest(quote): quote for quote in quotes}
         self.paid_in = dict(paid_in or {})
         self.others = {identity: list(rows) for identity, rows in (others or {}).items()}
@@ -897,7 +906,23 @@ class MemoryBook:
         return [entry for entry in self.entries.values() if entry.still_chargeable]
 
     def save(self, entry: Entry) -> None:
+        old = self.find(entry.provider, entry.caller, entry.operation_key)
+        if old is not None:
+            if old.revision != entry.revision:
+                self._issued.pop((old.acceptance_digest, "wwap.operation"), None)
+            if old.receipt_revision != entry.receipt_revision:
+                self._issued.pop((old.acceptance_digest, "wwap.receipt"), None)
         self.entries[entry.provider, entry.caller, entry.operation_key] = entry
+
+    def remember(self, entry: Entry, *issued: Record) -> None:
+        """Keep the exact digests in the decision that issued these records (WIR-038)."""
+        for record in issued:
+            _bound(record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+                   "Record about a different acceptance")
+            self._issued[entry.acceptance_digest, record["type"]] = digest(record)
+
+    def stored_digest(self, entry: Entry, kind: str) -> str | None:
+        return self._issued.get((entry.acceptance_digest, kind))
 
     def quote(self, quote_digest: str) -> Record | None:
         return self.quotes.get(quote_digest) or next(
@@ -1029,6 +1054,11 @@ class _Rules(ABC):
     def __init__(self, issuer: str, book: Book, complete: bool, announced_at: datetime | None):
         self.issuer, self.book = issuer, book
         self.complete, self.announced_at = complete, announced_at
+
+    def _stored(self, entry: Entry, record: Mapping[str, Any]) -> Record:
+        _bound(self.book.stored_digest(entry, record["type"]) == digest(record),
+               "The record differs from the one issued here")
+        return {name: value for name, value in record.items() if name != "signatures"}
 
     # Lost records
 
@@ -1308,18 +1338,39 @@ class OperationRules(_Rules):
         # An entry that nobody had to give back was in the backup.
         return not entry.shown_by or self._everybody_showed(entry)
 
-    def may_change(self, entry: Entry) -> bool:
+    def may_change(self, entry: Entry, at: datetime | None = None) -> bool:
         """Whether a new state, receipt or charge may be signed for this operation (WIR-053).
 
         While records are missing, an operation that the backup holds as open can have ended already, and its work can have
         been done. The same is true of a receipt that this provider keeps itself. So nothing new is signed until every party
         has shown what it holds. A lookup still shows what is here. What was decided after the loss goes on.
         """
-        if self.complete or self._everybody_showed(entry):
+        if self.complete or self._everybody_showed(entry) or at is not None and self._is_complete(at):
             return True
         if not entry.shown_by and self.restored_at is not None and entry.decided_at > self.restored_at:
             return True
         return entry.state in FINAL_STATES and not (entry.kept_here and entry.price)
+
+    def needs_keeper(self, entry: Entry) -> bool:
+        """A separate keeper may have seen another charge or refund before a loss."""
+        return (not entry.kept_here and bool(entry.price) and self.restored_at is not None
+                and entry.decided_at <= self.restored_at)
+
+    def before_money(self, entry: Entry, at: datetime, newest: Mapping[str, Any] | None) -> None:
+        """Check before asking to charge or return money. Pass a fresh, verified receipt (WIR-053)."""
+        self._may_write(entry, at)
+        if self.needs_keeper(entry) and newest is None:
+            raise Refused("BUSY", "No reply yet from the record keeper", retry_after_seconds=60)
+        if newest is not None:
+            _bound(newest["type"] == "wwap.receipt" and newest["issuer"] == entry.record_keeper
+                   and newest["provider"] == entry.provider and newest["caller"] == entry.caller
+                   and newest["operation_key"] == entry.operation_key
+                   and newest["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+                   "The receipt belongs to another operation")
+
+    def _may_write(self, entry: Entry, at: datetime) -> None:
+        if not self.may_change(entry, at):
+            raise Refused("BUSY", "The parties have not shown their records since the loss", retry_after_seconds=60)
 
     def _delivery_begins(self, acceptance: Mapping[str, Any], decided_at: datetime) -> datetime:
         return decided_at
@@ -1330,7 +1381,7 @@ class OperationRules(_Rules):
     def _now(self, entry: Entry, at: datetime) -> Entry:
         """Record that the delivery time has passed, before anything is said about the operation."""
         if (entry.state in FINAL_STATES or entry.answer_stored or entry.deliver_until is None
-                or at < entry.deliver_until or not self.may_change(entry)):
+                or at < entry.deliver_until or not self.may_change(entry, at)):
             return entry
         if entry.state == "accepted":
             return self._change(entry, entry, "failed", at, "NOT_DELIVERED_IN_TIME")
@@ -1439,7 +1490,7 @@ class OperationRules(_Rules):
             _bound(entry.receipt_revision > 0
                    and (_amount(record["charged"]), _amount(record["returned"]), _amount(record["still_chargeable"]))
                    == (entry.charged, entry.returned, entry.still_chargeable), "This receipt is not recorded here")
-        return {name: value for name, value in record.items() if name != "signatures"}
+        return self._stored(entry, record)
 
     def store_answer(self, caller: str, operation_key: str, at: datetime,
                      answer: Mapping[str, Any] | None = None) -> Entry:
@@ -1450,6 +1501,7 @@ class OperationRules(_Rules):
         entry = self._now(self._existing(caller, operation_key, at), at)
         if entry.state in FINAL_STATES:
             return entry
+        self._may_write(entry, at)
         entry = self._with_answer(entry, answer)
         entry = replace(entry, answer_in_time=entry.deliver_until is not None and at < entry.deliver_until)
         self.book.save(entry)
@@ -1476,6 +1528,7 @@ class OperationRules(_Rules):
         """
         entry = before = self._now(self._existing(caller, operation_key, at), at)
         _bound(self.can_change(entry.state, state), f"State {entry.state} cannot change to {state}")
+        self._may_write(entry, at)
         if code is not None and (state == "ready" or code not in data.registry("outcomes")):
             raise ValueError(f"State {state} cannot have the code {code!r}")
         if answer is not None:
@@ -1500,6 +1553,26 @@ class OperationRules(_Rules):
         return self._change(before, entry, state, at, code)
 
     @staticmethod
+    def charge_refused(entry: Entry, receipt: Mapping[str, Any] | None,
+                       refusal: Mapping[str, Any] | None) -> bool:
+        """Whether verified records prove a separate keeper will never charge (WIR-034, 041).
+
+        Even after a delivery deadline an error alone decides nothing. A receipt
+        showing a charge counts beside a contradictory refusal. Keep both as evidence.
+        """
+        for record in (receipt, refusal):
+            if record is not None:
+                _bound(record["issuer"] == entry.record_keeper and record["caller"] == entry.caller
+                       and record["operation_key"] == entry.operation_key
+                       and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+                       "The record does not belong to this reservation")
+        if refusal is None:
+            return False
+        _bound(refusal["type"] == "wwap.operation" and refusal["state"] == "refused",
+               "The keeper has not refused the charge")
+        return not entry.charged and (receipt is None or not _amount(receipt["charged"]))
+
+    @staticmethod
     def _charged_elsewhere(entry: Entry, state: str, receipt: Mapping[str, Any] | None,
                            refusal: Mapping[str, Any] | None) -> Entry:
         """Take the amounts from the party that keeps the payment record (WIR-034)."""
@@ -1521,7 +1594,9 @@ class OperationRules(_Rules):
 
     def give_back(self, caller: str, operation_key: str, amount: int, at: datetime) -> Entry:
         """Return a part or all of a charge, as the refund rule or WIR-035 says."""
-        return self._returned(self._existing(caller, operation_key, at), amount, at)
+        entry = self._existing(caller, operation_key, at)
+        self._may_write(entry, at)
+        return self._returned(entry, amount, at)
 
     def _existing(self, caller: str, operation_key: str, at: datetime) -> Entry:
         entry = self._find(self.provider, caller, operation_key, at)
@@ -1614,6 +1689,10 @@ class RecordKeeperRules(_Rules):
         provider, caller = acceptance["audience"], acceptance["caller"]
         entry = self._found(provider, caller, acceptance["operation_key"], at)
         if entry is not None:
+            # A close bars the scope. The matching acceptance still gets
+            # the same signed refusal every time (WIR-033, WIR-054).
+            if entry.state == "refused" and _named(entry.acceptance_digest, acceptance):
+                return entry
             self._not_barred(entry)
             _same_acceptance(entry, digest(acceptance))
             return self._also_signed(entry, quote, acceptance, delegation)
@@ -1650,18 +1729,23 @@ class RecordKeeperRules(_Rules):
         return self._save(entry, replace(entry, charged=sum(amounts), charged_to=amounts, still_chargeable=0,
                                          answer_stored=True, recorded_at=at), at)
 
-    def lookup(self, question: Mapping[str, Any], at: datetime) -> Entry:
+    def lookup(self, question: Mapping[str, Any], at: datetime, *, reached_at: datetime | None = None) -> Entry:
         """What is recorded for a caller, a provider or somebody whom the order names (WIR-038).
 
         Return the receipt, and the signed refusal when the state is `refused`. Whoever has only
-        an order asks with its digest in `acceptance_digest` (TRD-010).
+        an order asks with its digest in `acceptance_digest` (TRD-010). A provider
+        lookup at or after the delivery deadline also closes an uncharged reservation.
+        When a pause can still move the deadline, pass the last verified contact as
+        `reached_at`. Always check the signed question against the present time.
         """
         _check_question(question, self.keeper, at, self.book)
         entry = self._for_party(question)
         if entry is None:
             raise self._not_found(at)
-        if not self._goes_on(entry):
-            self._ready(at)
+        if (question["caller"] == entry.provider and entry.deliver_until is not None
+                and (reached_at or at) >= entry.deliver_until
+                and (self._is_complete(at) or self._goes_on(entry))):
+            return self._end(entry.provider, entry.caller, question, at, None)
         return entry
 
     def close(self, question: Mapping[str, Any], at: datetime, ended: Mapping[str, Any] | None = None) -> Entry:
@@ -1673,6 +1757,12 @@ class RecordKeeperRules(_Rules):
         close its hold instead.
         """
         check_start(question["issued_at"], at)
+        if not self._is_complete(at):
+            # A stopped copy may show its last written records, but cannot free money.
+            entry = self.book.find(question["audience"], question["caller"], question["operation_key"])
+            if entry is not None and not self._goes_on(entry):
+                _same_acceptance(entry, question["acceptance_digest"])
+                return entry
         return self._end(question["audience"], question["caller"], question, at, ended, "CLOSED_BY_CALLER")
 
     def provider_ended(self, operation: Mapping[str, Any], at: datetime) -> Entry:
@@ -1742,7 +1832,7 @@ class RecordKeeperRules(_Rules):
         elif record["type"] == "wwap.operation":
             _bound(record["state"] == entry.state and int(record["revision"]) == entry.revision,
                    "This is not the last operation record")
-        return {name: value for name, value in record.items() if name != "signatures"}
+        return self._stored(entry, record)
 
     def give_back(self, provider: str, caller: str, operation_key: str, amount: int, at: datetime) -> Entry:
         """Return a part or all of a charge. The next receipt states it."""

@@ -63,7 +63,8 @@ def test_a_late_action_is_failed_without_content_when_the_record_keeper_also_ref
         three.desk.deliver(buyer.id, acceptance["operation_key"], "It took place after all")
     found = buyer.lookup(three.desk, acceptance)
     assert found["operation"]["state"] == "failed"
-    assert found["operation"]["code"] == "NOT_DELIVERED_IN_TIME"
+    # The answer was stored. The signed refusal from the separate keeper ends it.
+    assert found["operation"]["code"] == "CHARGE_REFUSED"
     assert found["content"] is None and found["answer"] is None
     assert amounts(buyer.lookup(three.keeper.desk, acceptance)["receipt"]) == (0, 0, 0)
     costs_nothing(three, acceptance)

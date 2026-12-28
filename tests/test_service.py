@@ -2075,12 +2075,21 @@ def test_an_answer_that_is_not_paid_is_not_shown(trio, buyer, net, found):
     quote, buyer.last = three.order()
     receipt = three.set_aside(quote, buyer.last)
     reply = buyer.hand_in(three.desk, buyer.last, receipt, evidence=three.evidence())
+    if found == "both":
+        # The paid receipt still counts. Keep the refusal as evidence of the contradiction.
+        assert reply["operation"]["state"] == "ready" and reply["answer"] is not None
+        assert amounts(reply["receipt"]) == (200, 0, 0)
+        assert len(three.seller.store.faults()) == 1
+        cure()
+        net.advance(60)
+        assert three.desk.sales()[0].returned == credit("0") and three.kept(buyer) == credit("18.00")
+        return
     assert (reply["operation"]["state"], reply["operation"]["code"]) == ("failed", "CHARGE_REFUSED")
     assert buyer.lookup(three.desk, buyer.last)["answer"] is None
     cure()
     net.advance(60)
     [sale] = three.desk.sales()
-    assert len(three.seller.store.faults()) == {"less": 0, "refusal": 1, "both": 1}[found]
+    assert len(three.seller.store.faults()) == {"less": 0, "refusal": 1}[found]
     if found != "less":  # The provider learns that it was paid, and gives it back
         assert (sale.returned, sale.to_return) == (credit("2.00"), credit("0")) and three.kept(buyer) == credit("20.00")
     else:  # The record keeper does not know its own receipt, so the owner has to look at this
@@ -2269,7 +2278,8 @@ def test_a_close_without_any_papers_bars_the_key(trio, buyer, net):
     closed = buyer.close(three.keeper.desk, acceptance, audience=three.desk)
     assert (closed["operation"]["state"], closed["receipt"]) == ("refused", None)
     three.keeper.restart()
-    refused("NOT_AUTHORIZED", three.set_aside, quote, acceptance)
+    repeated = three.set_aside(quote, acceptance)
+    assert digest(repeated) == digest(closed["operation"])
     # The provider asks, gets the signed refusal and ends the operation.
     reply = buyer.hand_in(three.desk, acceptance)
     assert (reply["operation"]["state"], reply["operation"]["code"]) == ("failed", "CHARGE_REFUSED")

@@ -507,8 +507,8 @@ def test_the_record_keeper_gets_the_acceptance_first(wallet, store, me, desk, ba
 def a_hold(deal, by, name):
     return by.sign(
         "wwap.hold", hold_id="hold-1", issuer=by.id, caller=deal.me.id, subject=raw_digest(b"order"),
-        acceptance_digest=name, revision="1", state="reserved" if name else "confirmed", recorded_at=at(30),
-        slices=[{"slice_id": "work", "state": "waiting", "result": None, "until": at(days=1), "released": "0",
+        acceptance_digest=name, revision="1", previous=None, state="reserved" if name else "confirmed", recorded_at=at(30),
+        slices=[{"slice_id": "work" if name else "all", "state": "waiting", "result": None, "until": at(days=1), "released": "0",
                  "held": str(deal.price), "returned": "0"}])
 
 

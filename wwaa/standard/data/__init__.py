@@ -25,6 +25,8 @@ def versions() -> Mapping[str, Any]:
 def registry(name: str) -> Mapping[Any, Mapping[str, Any]]:
     """The entries of one registry, by name, code or asset identifier."""
     entries = _load("registries", f"{name}.json")["entries"]
+    if not entries:
+        return MappingProxyType({})
     key = next(k for k in ("name", "code", "asset_id") if k in entries[0])
     return MappingProxyType({entry[key]: MappingProxyType(entry) for entry in entries})
 
