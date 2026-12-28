@@ -13,6 +13,7 @@ from wwaa.standard.ledger import (
     forms,
     groups,
     histories,
+    listing,
     purchases,
     reads,
     replacements,
@@ -190,16 +191,22 @@ def read(case):
     return {"found": sorted(reads.read_objects(case["names"], case["objects"]))}
 
 
+def listed(case):
+    terms = [GROUPS["lists"]["records"][name] for name in case["terms"].values()]
+    return {"kept": listing.kept_positions(case["listed"], terms, faults=case["faults"],
+                                           proofs=case["proofs"], extended=case["extended"])}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
-       "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read}
+       "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 608
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 628
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -495,3 +502,34 @@ def test_book_read_binds_an_object_to_the_request():
     names, objects = case["names"], case["objects"]
     assert set(reads.read_objects(names, reversed(objects)).values()) == set(map(unb64, objects))
     assert reads.read_objects(names, []) == {}
+
+
+def test_a_public_list_keeps_both_proofs_until_continuation_is_shown():
+    data = GROUPS["lists"]
+    case = next(c for c in data["cases"] if c["id"] == "newer-covered-one-extends-it")
+    terms = [data["records"]["first"]]
+    records, proofs = case["listed"], case["proofs"]
+    assert listing.kept_positions(records, terms, proofs=proofs) == list(range(8))
+    assert listing.kept_positions(records, terms, proofs=proofs[::-1], extended=True) == [4, 5, 6, 7]
+    assert listing.kept_positions(records, terms, proofs=proofs, extended=True, faults=[1, 5]) == [1, 4, 5, 6, 7]
+
+
+def test_a_public_list_excludes_other_books_even_with_the_same_signer():
+    data = GROUPS["lists"]
+    term = data["records"]["first"]
+    case = next(c for c in data["cases"] if c["id"] == "newest-checkpoint-of-a-writer")
+    head = case["listed"][1]
+    foreign = dict(head, book=digest(data["records"]["guarded"]))
+    assert listing.kept_positions([head, foreign], [term]) == [0]
+    with pytest.raises(Refused, match="BINDING_MISMATCH"):
+        listing.kept_positions([head, foreign], [term], proofs=[[1]])
+    with pytest.raises(Refused, match="BINDING_MISMATCH"):
+        listing.kept_positions([head], [term, data["records"]["guarded"]])
+
+
+@pytest.mark.parametrize("proof", [[], [1, 0], [0, -1], [0, 99]])
+def test_a_public_list_requires_positions_in_the_verified_evidence(proof):
+    data = GROUPS["lists"]
+    case = next(c for c in data["cases"] if c["id"] == "proof-of-the-covered-one-stays")
+    with pytest.raises(Refused, match="BINDING_MISMATCH"):
+        listing.kept_positions(case["listed"], [data["records"]["first"]], proofs=[proof])

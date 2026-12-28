@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 608 of 1,240 | Membership, certificates, reads, row proofs, histories, conflicts, limits, routes and quotes |
+| Ledger | 628 of 1,240 | Membership, certificates, reads, public lists, row proofs, histories, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -91,6 +91,16 @@ verifier that also authenticates earlier signatures under LDG-014. Do not
 infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
+
+### Keep a public list for one book
+
+Use `listing.kept_positions(records, terms, faults=positions, proofs=proofs)`
+from `wwaa.standard.ledger` on authenticated public records. Supply the known
+term records separately. Each proof is a list of positions in `records`,
+beginning with a covered checkpoint. Keep fault evidence even after a term
+change. Pass `extended=True` only after the Mesh history comparison shows
+that the newest covered checkpoint continues all the earlier ones.
+The result gives positions to retain. It grants no access to private entries.
 
 ### Read from a book
 
