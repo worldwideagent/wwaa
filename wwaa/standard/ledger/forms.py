@@ -70,7 +70,7 @@ def _entry(entry: Record) -> None:
     _ordered(entry["spent"], "identity", "key_id", "asset_id", "exponent")
     _ordered(entry["postings"], "account", "part", "asset_id")
     for side in ("from", "to"):
-        if entry[side]:
+        if entry[side] and entry[side]["open"] is not None:
             _ordered(list(map(int, entry[side]["open"])))
     for result in entry["results"]:
         records.signed_rule(*records.label(result))

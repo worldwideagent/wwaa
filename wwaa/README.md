@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 941af26](https://github.com/worldwideagent/wwaa-spec/tree/941af26b9fce3de4360a59f2fc536bdce0459e82/standard).
+This checkout uses [WWAP draft 1667ff8](https://github.com/worldwideagent/wwaa-spec/tree/1667ff8997ec345549e6708896ad53a50b265479/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 543 of 1,230 | Membership, certificates, row proofs, histories, conflicts, comparisons, key limits, routes and quotes |
+| Ledger | 608 of 1,240 | Membership, certificates, reads, row proofs, histories, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -91,6 +91,23 @@ verifier that also authenticates earlier signatures under LDG-014. Do not
 infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
+
+### Read from a book
+
+Use `reads.check_body(body, reply=False)` for a question. For an answer, use
+`reply=True`, verify its certificate, then call
+`reads.read_objects(question["names"], body["objects"])`. The result maps
+requested names to bytes. Check the contents and signatures separately.
+A missing object proves nothing. For a public name, ask for the latest entry
+even after the name ends.
+
+When answering, use `reads.positions(entries, names)` over the complete
+history to find the positions to prove. With the confirmed current term and
+authenticated caller, use `reads.can_read(term, asker, entry=entry)` for one
+checked entry. Omit `entry` to decide whether to share a row or a node.
+Use `asker=None` for anonymous requests. Only supply `signers` and `books`
+from evidence you verified for this caller and entry. For a proposed term,
+supply `proposed`, `consents` and `verify` together.
 
 ### Check one row of a book
 
