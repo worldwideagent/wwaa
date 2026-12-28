@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft cb6739b](https://github.com/worldwideagent/wwaa-spec/tree/cb6739ba0e77dbf84c1ca6ec2b9de2ef50bc121d/standard).
+This checkout uses [WWAP draft 941af26](https://github.com/worldwideagent/wwaa-spec/tree/941af26b9fce3de4360a59f2fc536bdce0459e82/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 468 of 1,222 | Forms, quorums, membership, replacements, certificates, histories, older entries, key limits, routes and quotes |
+| Ledger | 529 of 1,230 | Membership, certificates, histories, conflicts, comparisons, key limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -105,6 +105,19 @@ For unequal sizes, supply the path of the last certified entry in the longer
 current history. Equal sizes need only the two roots. Keep both statements
 on `BOOK_CONFLICT` and apply LDG-024. A `BINDING_MISMATCH` alone gives no
 proof of a conflict.
+
+### Compare what holders show
+
+Give `conflicts.compare_holders` the checkpoint you relied on, followed by
+the replies as `(holder_identity, checkpoint, tiles)`. Take the identity from
+your authenticated connection. Check the authority of each checkpoint first.
+The same holder can answer twice but counts once, even for a large credit.
+
+`conflicts.compare` returns `fault` and `stops` separately. Keep and show
+both statements on a fault. A previous term can have ended by an ordinary
+confirmed change or by rescue. Give `rescued_terms` the terms that ended
+by rescue. When two covered entries disagree, give `covered_in` the term
+of each covering checkpoint. The entry itself has no term.
 
 ### Check a proposed change of members
 
