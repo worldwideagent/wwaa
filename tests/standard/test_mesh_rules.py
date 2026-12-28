@@ -464,14 +464,61 @@ def test_the_last_byte_must_come_before_the_attempt_ends():
     assert [joining.attempt_ends([second]) for second in (9, 10, 11)] == [19, 10, 10]
 
 
-def test_1024_former_contacts_are_kept_the_last_ones():
-    known = contacts.Contacts(None, former=[contacts.FormerContact(f"f{number}", None, NOW, NOW)
-                                            for number in range(1024)])
+def test_a_refresh_in_the_same_group_and_list_keeps_its_existing_place():
+    known = contacts.Contacts(None)
+    for i in range(6):
+        assert known.offer(contact(f"c{i}", "one", since=-20))[0]
+    for i in range(8):
+        assert known.offer(contact(f"s{i}", since=-10))[0]
+    assert known.limited and len(known) == 14
+    assert known.offer(contact("c3", "one", sources=["second"], at=(locator(),))) == (True, ())
+    assert known.get("c3").sources == {"card", "second"}
+    assert known.get("c3").since == later(-20)
+    assert len(known) == 14 and not known.former
+    assert known.offer(contact("new", "one")) == (False, ())
+
+
+def test_a_refresh_in_another_list_still_needs_a_place():
+    own = region(4)
+    other = own.neighbour(1)
+    known = contacts.Contacts(own, [contact(f"s{i}", where=own) for i in range(8)])
+    for node in ("left", "right"):
+        assert known.offer(contact(node, "one", where=other))[0]
+    assert known.offer(contact("moving", "one", where=own))[0]
+    assert not known.offer(contact("moving", "one", where=other))[0]
+    assert known.get("moving") is None
+    assert [item.node for item in known.former] == ["moving"]
+
+
+def test_widening_cannot_combine_two_lists_into_an_oversized_one():
+    own = region(1)
+    mine = [contact(f"m{i}", where=own, since=i) for i in range(48)]
+    others = [contact(f"o{i}", where=own.neighbour(0), since=100 + i) for i in range(16)]
+    known = contacts.Contacts(own, [*mine, *others]).with_region(own.first(0))
+    assert known.in_list(-1) == mine
+    assert {item.node for item in known.former} == {item.node for item in others}
+
+
+def test_former_contacts_keep_the_recent_half_and_the_longest_earlier_contacts():
+    # The oldest departure was a long-standing contact. The next is the shortest.
+    old = [contacts.FormerContact(f"f{n}", None, later(-1000), later(-999 if n == 1 else -5))
+           for n in range(1024)]
+    known = contacts.Contacts(None, former=old)
     known.offer(contact("a"))
     known.offer(contact("b", answered=-500))
     for second in (0, 300, 600):
         known.failed("a", later(second))
-    assert len(known.former) == 1024 and [item.node for item in known.former][::1023] == ["f1", "a"]
+    assert len(known.former) == 1024
+    assert [item.node for item in known.former[:2]] == ["f0", "f2"]
+    assert known.former[-1].node == "a"
+
+
+def test_repeated_departures_protect_the_last_half_even_with_short_tenures(monkeypatch):
+    monkeypatch.setattr(rules, "FORMER_CONTACTS", 4)
+    known = contacts.Contacts(None)
+    for i, duration in enumerate((50, 40, 40, 1, 0, 0)):
+        known._remember(contact(str(i), since=-duration))
+    assert [item.node for item in known.former] == ["0", "2", "4", "5"]
 
 
 def test_a_regionless_node_takes_a_place_in_the_own_list():
