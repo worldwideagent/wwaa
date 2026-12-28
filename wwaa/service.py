@@ -549,8 +549,8 @@ class _Party(ABC):
         try:
             return self._answers[operation](body)
         except NoteNotWritten as error:
-            # What was decided is stored, but nothing signed may leave, because another copy of this store can have gone
-            # on (WIR-053). When only the place of the note was away, the same bytes get the result later.
+            # A competing note undoes the change. A temporary outage can leave it pending.
+            # In both cases nothing signed may leave yet (WIR-053).
             _log.error("The message %s got no result: %s", operation, error)
             raise Refused("BUSY", "The restart note could not be replaced", retry_after_seconds=60) from error
 
@@ -2532,6 +2532,10 @@ def _first(found: Iterable[Record], kind: str) -> Record:
 
 
 def _need_separate_note(store: Store) -> None:
+    if not store.note_is_atomic():
+        raise StoreError(
+            "This restart note cannot compare and replace in one step.",
+            "Use a note with atomic replace(expected, text) for the record keeper (WIR-053).")
     if not store.note_is_separate():
         raise StoreError(
             "This party would keep money for others, and its restart note lies beside its records.",

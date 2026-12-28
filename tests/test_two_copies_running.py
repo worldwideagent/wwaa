@@ -7,6 +7,8 @@ unwritable note places, copying while a transaction is open, and three copies.
 import json
 import os
 import shutil
+import sqlite3
+
 import pytest
 
 from test_store import (
@@ -48,6 +50,7 @@ def test_a_second_copy_that_runs_beside_the_first_is_stopped(tmp_path, clock):
     with (Store.open(tmp_path / "a", clock=clock, note=note, flush_disk=False) as first,
           Store.open(tmp_path / "b", clock=clock, note=note, flush_disk=False) as second):
         assert not first.restart.pending(SELLING) and not second.restart.pending(SELLING)
+        before = _state_note(second)
         put(first, "ten units for Ana")
         sent = []
         with pytest.raises(NoteNotWritten, match="Another copy"):
@@ -58,6 +61,7 @@ def test_a_second_copy_that_runs_beside_the_first_is_stopped(tmp_path, clock):
         assert second.restart.pending(BUYING) and second.restart.pending(SELLING)
         assert second.restart.last_change is None
         assert second.losses == 1
+        assert second.outbox.waiting() == [] and _state_note(second) == before
         # Trying to send from the second copy still fails and sends nothing.
         with pytest.raises(NoteNotWritten, match="Another copy"):
             second.outbox.send(number, sent.append)
@@ -70,6 +74,7 @@ def test_a_second_copy_that_runs_beside_the_first_is_stopped(tmp_path, clock):
         assert first.problems() == [] and second.problems() == []
     # Reopening the second copy still detects a loss and does not disturb the note.
     with Store.open(tmp_path / "b", clock=clock, note=note, flush_disk=False) as second_again:
+        assert second_again.outbox.waiting() == [] and _state_note(second_again) == before
         assert second_again.restart.pending(BUYING) and second_again.restart.pending(SELLING)
         assert json.loads(note.read())["store"] == second_again.row("SELECT store_id FROM state")["store_id"]
     with Store.open(tmp_path / "a", clock=clock, note=note, flush_disk=False) as first_again:
@@ -126,6 +131,7 @@ def test_read_write_only_note_stops_second_copy_and_uses_at_most_one_extra_read(
             put(second, "second")
         assert second.restart.why == "different"
         assert second.restart.pending(BUYING) and second.restart.pending(SELLING)
+        assert second.setting("second") is None
         put(first, "third")
         assert first.restart == Restart()
 
@@ -233,6 +239,8 @@ def test_crash_after_change_while_another_copy_goes_on_is_caught_on_restart(tmp_
         note_b = note_path.read_text()
     # When A restarts, its DB has its own change #3 while the note has B's change #3 -> "different".
     with Store.open(dir_a, clock=clock, note=FileNote(note_path, flush_disk=False), flush_disk=False) as copy_a:
+        assert copy_a.setting("from-a-before-crash") is None
+        assert copy_a.setting("before") == 1
         assert copy_a.restart.why == "different"
         assert copy_a.restart.pending(BUYING) and copy_a.restart.pending(SELLING)
         assert note_path.read_text() == note_b
@@ -275,6 +283,7 @@ def test_two_processes_writing_at_the_same_instant_30_rounds(tmp_path, clock):
                             "why": s.restart.why,
                             "buying": s.restart.pending(BUYING),
                             "selling": s.restart.pending(SELLING),
+                            "unconfirmed": s.setting(f"from-{who}"),
                         }
                 os.write(res_w, (json.dumps(outcome) + "\n").encode("utf-8"))
             finally:
@@ -325,6 +334,7 @@ def test_two_processes_writing_at_the_same_instant_30_rounds(tmp_path, clock):
         losers = [r for r in results if not r["ok"]]
         assert len(winners) == 1 and len(losers) == 1, f"round {round_no}: {results}"
         assert losers[0]["why"] == "different" and losers[0]["buying"] and losers[0]["selling"]
+        assert losers[0]["unconfirmed"] is None
         assert json.loads(note_path.read_text()) == winners[0]["note"]
 
         # Winner goes on cleanly without disturbance.
@@ -537,3 +547,144 @@ def test_three_copies_only_one_goes_on(tmp_path, clock):
         assert reopened_a.restart == Restart()
         put(reopened_a, "decision-3")
         assert reopened_a.restart == Restart()
+
+
+def test_losing_copy_returns_to_the_last_confirmed_rows(tmp_path, clock):
+    """One change touches several tables. Only its effects disappear, including after restart."""
+    note = LostAnswerNote(with_replace=True)
+    path = tmp_path / "copy"
+    with Store.create(path, clock=clock, note=note, flush_disk=False) as store:
+        store.component("desk", [[
+            "CREATE TABLE desk_book (a TEXT, b TEXT, value BLOB, PRIMARY KEY (a,b)) STRICT, WITHOUT ROWID",
+        ]])
+        with store.transaction() as tx:
+            tx.execute("INSERT INTO desk_book VALUES ('x','y',?)", (b"\x00\xff",))
+            store.set_setting("count", 1)
+            held = store.outbox.add("confirmed", "ana", "accept", {"amount": "4"})
+        before = _state_note(store)
+        note.text = "moved elsewhere"
+        with pytest.raises(NoteNotWritten, match="Another copy"):
+            with store.transaction() as tx:
+                store.set_setting("count", 2)
+                with store.within():
+                    store.set_setting("count", 3)
+                store.outbox.finish(held)
+                tx.execute("UPDATE desk_book SET b = 'z', value = NULL")
+                tx.execute("DELETE FROM desk_book")
+                tx.execute("INSERT INTO desk_book VALUES ('new','entry',NULL)")
+        assert store.setting("count") == 1
+        assert _state_note(store) == before
+        assert store.outbox.waiting() == [store.outbox.get(held)]
+        assert [tuple(row) for row in store.rows("SELECT * FROM desk_book")] == [("x", "y", b"\x00\xff")]
+        assert store.problems() == []
+        assert note.text == "moved elsewhere"
+    with Store.open(path, clock=clock, note=note, flush_disk=False) as again:
+        assert again.restart.pending(SELLING)
+        assert _state_note(again) == before
+        assert again.setting("count") == 1
+        assert again.outbox.waiting() == [again.outbox.get(held)]
+
+
+def test_reopen_after_lost_confirmation_keeps_the_change(tmp_path, clock):
+    note = LostAnswerNote(with_replace=True)
+    path = tmp_path / "copy"
+    with Store.create(path, clock=clock, note=note, flush_disk=False) as store:
+        note.drop_next_answer = True
+        with pytest.raises(NoteNotWritten, match="not written"):
+            put(store, "confirmed", 42)
+    with Store.open(path, clock=clock, note=note, flush_disk=False) as again:
+        assert again.restart == Restart()
+        assert again.setting("confirmed") == 42
+        note.text = "moved elsewhere"
+        with pytest.raises(NoteNotWritten, match="Another copy"):
+            put(again, "confirmed", 43)
+        assert again.setting("confirmed") == 42
+
+
+def test_a_file_note_cannot_replace_without_the_lock(tmp_path, clock, monkeypatch):
+    from wwaa import store as storage
+
+    note = FileNote(tmp_path / "elsewhere" / "note.json", flush_disk=False)
+    with Store.create(tmp_path / "a", clock=clock, note=note, flush_disk=False) as store:
+        before = note.read()
+        with monkeypatch.context() as changed:
+            changed.setattr(storage, "_lock_file", lambda handle: False)
+            with pytest.raises(NoteNotWritten, match="file locks"):
+                put(store, "delayed")
+            assert note.read() == before
+        with store.transaction():
+            pass
+        assert store.setting("delayed") == 1
+        assert json.loads(note.read()) == _state_note(store)
+
+
+def test_a_record_keeper_requires_compare_and_replace(tmp_path, clock):
+    from wwaa.service import _need_separate_note
+    from wwaa.store import StoreError
+
+    with Store.create(tmp_path / "a", clock=clock, note=ReadWriteOnlyNote(), flush_disk=False) as simple:
+        with pytest.raises(StoreError, match="compare and replace"):
+            _need_separate_note(simple)
+    note = LostAnswerNote(with_replace=True)
+    with Store.create(tmp_path / "b", clock=clock, note=note, flush_disk=False) as atomic:
+        _need_separate_note(atomic)
+
+
+@pytest.mark.parametrize("trigger", [False, True])
+def test_undo_does_not_repeat_a_trigger_or_cascade(tmp_path, clock, trigger):
+    note = LostAnswerNote(with_replace=True)
+    with Store.create(tmp_path / "copy", clock=clock, note=note, flush_disk=False) as store:
+        setup = [
+            "CREATE TABLE desk_buy (id INTEGER PRIMARY KEY, paid INTEGER)",
+            "CREATE TABLE desk_item (id INTEGER PRIMARY KEY, p INTEGER REFERENCES desk_buy(id) ON DELETE CASCADE)",
+            "CREATE TABLE desk_events (id INTEGER PRIMARY KEY, paid INTEGER)",
+        ]
+        if trigger:
+            setup.append("CREATE TRIGGER desk_log AFTER INSERT ON desk_buy BEGIN "
+                         "INSERT INTO desk_events(paid) VALUES (new.paid); END")
+        store.component("desk", [setup])
+        with store.transaction() as tx:
+            tx.execute("INSERT INTO desk_buy VALUES (1, 7)")
+            tx.execute("INSERT INTO desk_item VALUES (4, 1)")
+        note.text = "some other history"
+        if trigger and not hasattr(sqlite3.Connection, "setconfig"):
+            # On earlier Python, stop before running a component trigger twice.
+            with pytest.raises(sqlite3.OperationalError, match="application triggers"):
+                with store.transaction() as tx:
+                    tx.execute("UPDATE desk_buy SET paid = 12")
+            return
+        with pytest.raises(NoteNotWritten, match="Another copy"):
+            with store.transaction() as tx:
+                tx.execute("UPDATE desk_buy SET paid = 12")
+                tx.execute("INSERT OR REPLACE INTO desk_buy VALUES (2, 10)")
+        assert [tuple(row) for row in store.rows("SELECT * FROM desk_buy")] == [(1, 7)]
+        assert [tuple(row) for row in store.rows("SELECT * FROM desk_item")] == [(4, 1)]
+        assert [row[0] for row in store.rows("SELECT paid FROM desk_events")] == ([7] if trigger else [])
+        assert store.row("PRAGMA foreign_keys")[0] == 1
+        assert not store.rows("SELECT * FROM pending_change")
+
+def test_recovery_retries_an_interrupted_undo(tmp_path, clock, monkeypatch):
+    from wwaa import _pending
+    from wwaa.store import StoreError
+
+    path = tmp_path / "copy"
+    note = LostAnswerNote(with_replace=True)
+    with Store.create(path, clock=clock, note=note, flush_disk=False) as store:
+        put(store, "count", 10)
+        before = _state_note(store)
+        note.text = "moved elsewhere"
+
+        def interrupted(db):
+            assert db.execute("SELECT value FROM settings WHERE name = 'count'").fetchone()[0] == "10"
+            raise sqlite3.OperationalError("interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(_pending, "confirm", interrupted)
+            with pytest.raises(sqlite3.OperationalError, match="interrupted"):
+                put(store, "count", 6)
+            with pytest.raises(StoreError, match="closed"):
+                store.setting("count")
+    with Store.open(path, clock=clock, note=note, flush_disk=False) as again:
+        assert again.restart.pending(SELLING)
+        assert again.setting("count") == 10 and _state_note(again) == before
+        assert not again.rows("SELECT * FROM pending_change")
