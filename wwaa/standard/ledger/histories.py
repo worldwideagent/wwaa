@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from typing import Literal
 
 from ..data import schema
-from ..encoding import unb64
+from ..encoding import digest, unb64
 from ..mesh import tree
 from ..mesh.rules import TILE_NAMES
 from ..records import Record, require
@@ -36,6 +36,14 @@ def leaf(history: Record, position: int, tiles: Sequence[str]) -> str:
     """Read the entry digest at a position using the covered size and root."""
     size = _size(history)
     return tree.leaf_at(position, size, _path(size, position, tiles), history["root"])
+
+
+def resume(checkpoint: Record, last: Record, tiles: Sequence[str]) -> tree.RunningRoot:
+    """Bind the final entry and every tile to a covered checkpoint (LDG-042)."""
+    size = _size(checkpoint)
+    check(last, "wwap.entry")
+    bound(last["book"] == checkpoint["book"] and last["position"] == str(size - 1))
+    return tree.RunningRoot.resume(digest(last), size, _path(size, size - 1, tiles), checkpoint["root"])
 
 
 def extends(earlier: Record, later: Record, tiles: Sequence[str]) -> bool:

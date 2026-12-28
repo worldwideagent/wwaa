@@ -79,6 +79,21 @@ class RunningRoot:
         self.count = 0
         self._open: list[list[bytes]] = []
 
+    @classmethod
+    def resume(cls, last: str, count: int, tiles: bytes, root: str) -> "RunningRoot":
+        """Continue a nonempty list using only the proven path of its last name."""
+        steps = _proven(count - 1, count, tiles, root)
+        bottom, position = steps[0]
+        require(_name_at(bottom, position) == _bytes(last), "BINDING_MISMATCH", "Another last name")
+        history = cls()
+        history.count = count
+        # Keep the final leaf. Above it keep only its left siblings, since
+        # root and add compute the rightmost branch from the level below.
+        for level, (tile, place) in enumerate(steps):
+            length = place + (level == 0)
+            history._open.append([_name_at(tile, i) for i in range(length)])
+        return history
+
     def add(self, name: str) -> None:
         self.count += 1
         value, level = _bytes(name), 0

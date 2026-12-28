@@ -24,6 +24,24 @@ _SIZE = 64
 _BRANCHES = 16
 _PREFIX = DIGEST_ALGORITHM + ":"
 _EMPTY = bytes(_SIZE)
+_VALUES = {
+    "balance": ("delta",),
+    "name": ("position", "until"),
+    "spent": ("delta", "until"),
+    "limit": ("amount",),
+    "book": ("sent", "returned", "refused", "open"),
+    "transit": ("account", "asset_id", "exponent", "amount"),
+}
+
+
+def row_index(row: Record) -> tuple:
+    """Local lookup key of a complete LDG-007 row, without its value."""
+    kind = row.get("row")
+    require(isinstance(kind, str) and kind in _KEYS and set(row) == {"row", *_KEYS[kind], *_VALUES[kind]},
+            "MALFORMED", "Expected a complete state row")
+    key = (kind, *(row[k] for k in _KEYS[kind]))
+    require(all(type(v) in (int, str) for v in key), "MALFORMED", "Invalid state row key")
+    return key
 
 
 def _match(ok: bool) -> None:
