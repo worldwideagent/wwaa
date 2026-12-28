@@ -98,3 +98,41 @@ units have no value.
 
 The tests skip when `WWAA_CORE_PEER` is unset. They exercise one Core
 service on one machine, without mesh discovery or an external record keeper.
+
+## Repeat the interrupted purchase on two hosts
+
+Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/1c1b7b75838c344540260c47901baf1aa60ed4c4/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
+on 192.0.2.2 and the Python provider on 192.0.2.1. Keep the machines on a
+private segment with no outside routes. Give them separate writable stores and
+a trusted console on each. Only this explicit test command opens ports 8443
+and 8444 on the provider.
+
+With the draft installed as above, also install pytest in that environment.
+On 192.0.2.1 run
+
+```sh
+.venv-draft/bin/python -I -u tests/test_live_core.py --segment-provider
+```
+
+Build the test binary in the Go checkout. On 192.0.2.2 run
+
+```sh
+go test -c -o core.test ./internal/wwap
+WWAA_CORE_ROLE=recover-on-segment ./core.test -test.run '^TestCoreHTTPS$' -test.timeout=180s
+```
+
+1. Pass the first JSON line from the provider to the caller on standard input.
+   It gives the test address, identity and TLS trust anchor.
+2. On accepting the request the provider commits the sale. The worker exits
+   with status 73 before sending the reply. After it reopens, forward its
+   second line the same way. The identity stays the same. The port and
+   certificate change.
+3. Pass the caller's single JSON result line back to the provider. This line
+   contains five digests. Keep all application data on the HTTPS connection.
+4. Require both programs to report `PASS` and exit successfully. The provider
+   checks all five digests, one logged effect, one completed sale at 0.40 test
+   credits and no amount still chargeable.
+
+A local controller can relay those three lines between the consoles. This
+trial uses direct addresses. It does not test mesh discovery, a second record
+keeper or service effects outside the test process.

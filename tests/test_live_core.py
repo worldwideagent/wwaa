@@ -1,4 +1,4 @@
-"""Real Core exchanges over loopback HTTPS with a separately built peer.
+"""Real Core exchanges over HTTPS with a separately built peer.
 
 See wwaa/README.md. The control pipe carries the test address and the five
 digests to compare. Both peers check the actual messages independently.
@@ -10,12 +10,14 @@ import os
 import secrets
 import ssl
 import subprocess
+import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import pytest
-
 from wwaa import Agent, Money
 from wwaa.errors import NoReply
 from wwaa.net import Internet
@@ -49,7 +51,7 @@ def papers(lookup):
 
 
 @contextmanager
-def provide(seller, effects, *, drop=False):
+def provide(seller, effects, *, drop=False, host="127.0.0.1"):
     lookups = []
 
     class Endpoint:
@@ -61,8 +63,10 @@ def provide(seller, effects, *, drop=False):
                 lookups.append(result)
             return result
 
-    cert = make_certificate()
-    with HttpServer(Endpoint(), tls=cert.server) as server:
+    cert = make_certificate(host)
+    # Give the isolated two-host trial a distinct endpoint after restart.
+    port = 0 if host == "127.0.0.1" else (8443 if drop else 8444)
+    with HttpServer(Endpoint(), host=host, port=port, tls=cert.server) as server:
         seller.endpoints["https"] = [server.locator]
 
         @seller.service("echo", price=PRICE)
@@ -76,23 +80,23 @@ def provide(seller, effects, *, drop=False):
                "ca": base64.b64encode(root).decode("ascii")}, lookups
 
 
-def until_commit(folder, password, effects, pipe):
+def until_commit(folder, password, effects, pipe, host):
     with Agent.create(folder, "seller", passphrase=password) as seller:
-        with provide(seller, effects, drop=True) as (address, _):
+        with provide(seller, effects, drop=True, host=host) as (address, _):
             pipe.send(address)
             threading.Event().wait(120)
 
 
-def start_purchase(process, folder, password, effects):
+def start_purchase(out, folder, password, effects, host="127.0.0.1"):
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=until_commit, args=(folder, password, effects, writer))
+    worker = ctx.Process(target=until_commit, args=(folder, password, effects, writer, host))
     with reader, writer:
         worker.start()
         try:
             assert reader.poll(90), "provider did not start"
             initial = reader.recv()
-            print(json.dumps(initial), file=process.stdin, flush=True)
+            print(json.dumps(initial), file=out, flush=True)
             worker.join(90)
             assert worker.exitcode == 73, "the provider must stop after the decision"
             return initial
@@ -107,7 +111,7 @@ def test_python_provider(tmp_path, restart):
     folder, password, effects = tmp_path / "provider", secrets.token_urlsafe(), tmp_path / "effects"
     with peer("recover" if restart else "caller") as caller:
         if restart:
-            initial = start_purchase(caller, folder, password, effects)
+            initial = start_purchase(caller.stdin, folder, password, effects)
             agent = Agent.open(folder, passphrase=password)
         else:
             agent = Agent.create(folder, "seller", passphrase=password, quick=True)
@@ -117,13 +121,17 @@ def test_python_provider(tmp_path, restart):
                     assert initial["identity"] == address["identity"]
                     assert initial["ca"] != address["ca"]
                 bought = report(caller, address)
-            reply, = lookups
-            assert papers(reply) == bought
-            assert effects.read_text(encoding="utf-8").splitlines() == [unb64(reply["content"]).decode()]
-            sale, = seller.desk.sales()
-            assert sale.state == "ready" and sale.charged == PRICE
-            assert sale.returned.amount == sale.still_chargeable.amount == 0
-            assert digest(sale.receipt) == bought["receipt"]
+            check_sale(seller, effects, lookups, bought)
+
+
+def check_sale(seller, effects, lookups, bought):
+    reply, = lookups
+    assert papers(reply) == bought
+    assert effects.read_text(encoding="utf-8").splitlines() == [unb64(reply["content"]).decode()]
+    sale, = seller.desk.sales()
+    assert sale.state == "ready" and sale.charged == PRICE
+    assert sale.returned.amount == sale.still_chargeable.amount == 0
+    assert digest(sale.receipt) == bought["receipt"]
 
 
 class Trace(Internet):
@@ -193,3 +201,29 @@ def test_python_caller(tmp_path):
         assert again.continued and again.text == question and again.paid == PRICE
         assert again.operation.acceptance_digest == bought["acceptance"]
         assert len(buyer.history()) == 1 and len(trace.calls) == count
+
+
+def serve_segment():
+    """Exchange only addresses and the final digest comparison over the two consoles."""
+    if not __debug__:
+        raise RuntimeError("The test requires Python assertions")
+    host = "192.0.2.1"
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        folder, password, effects = path / "provider", secrets.token_urlsafe(), path / "effects"
+        initial = start_purchase(sys.stdout, folder, password, effects, host)
+        with Agent.open(folder, passphrase=password) as seller:
+            with provide(seller, effects, host=host) as (address, lookups):
+                assert initial["identity"] == address["identity"]
+                assert initial["ca"] != address["ca"]
+                assert initial["url"] != address["url"]
+                print(json.dumps(address), flush=True)
+                bought = json.loads(input())
+            check_sale(seller, effects, lookups, bought)
+            print("PASS one signed purchase after restart", flush=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--segment-provider"]:
+        raise SystemExit("Use --segment-provider on the isolated test segment")
+    serve_segment()
