@@ -3,12 +3,12 @@ from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 
 from . import rules
 from .addresses import limit_applies
 from .names import Region
-
 
 # Proof, MSH-026
 
@@ -127,11 +127,19 @@ class Contacts:
                  former: Iterable[FormerContact] = ()):
         self.own = own
         self._lists: dict[int, dict[str, Contact]] = {}
-        self._former: dict[str, FormerContact] = {item.node: item for item in former}
+        self._former: dict[str, FormerContact] = {}
+        for item in former:
+            self._keep_former(item)
         for contact in sorted(contacts, key=lambda item: item.since):
             number = list_of(own, contact.region)
             if number is not None:
-                self._lists.setdefault(number, {})[contact.node] = contact
+                places = self._lists.setdefault(number, {})
+                if len(places) < places_in(own, number):
+                    # A new group limit alone cannot displace an existing contact.
+                    places[contact.node] = contact
+                elif not self.offer(contact)[0]:
+                    # Widening a region can combine several lists into one.
+                    self._remember(contact)
 
     def __iter__(self) -> Iterator[Contact]:
         """All contacts, those known longest first. Store them, and try them in this order after a restart (MSH-029)."""
@@ -168,9 +176,12 @@ class Contacts:
             if known is not None:
                 contact = replace(contact, since=min(contact.since, known.since),
                                   sources=contact.sources | known.sources)
-        if present is not None:
-            self._take_out(present)
         number = list_of(self.own, contact.region)
+        if present is not None:
+            if present.group == contact.group and list_of(self.own, present.region) == number:
+                self._change(contact)
+                return True, ()
+            self._take_out(present)
         dropped = None if number is None else self._room(contact, number)
         if dropped is None:
             if present is not None:
@@ -185,22 +196,22 @@ class Contacts:
     def _room(self, contact: Contact, number: int) -> tuple[Contact, ...] | None:
         """Who has to go for this contact, or None when it gets no place."""
         members = self._lists.get(number, {})
-        dropped: tuple[Contact, ...] = ()
-        if len(members) >= places_in(self.own, number):
-            above = []
-            if self.limited:
-                for group in {item.group for item in members.values()}:
-                    same_group = sorted((item for item in members.values() if item.group == group),
-                                        key=lambda item: item.since)
-                    above += same_group[rules.GROUP_LIMIT:]
-            nowhere = [item for item in members.values() if item.region is None and contact.region is not None]
-            younger = [item for item in members.values() if item.since > contact.since]
-            choices = above or nowhere or younger
-            if not choices:
-                return None
-            dropped = (max(choices, key=lambda item: item.since),)
-        same = Counter(item.group for item in members.values() if item not in dropped)[contact.group]
-        return None if self.limited and same >= rules.GROUP_LIMIT else dropped
+        limited = self.limited
+        if limited and sum(item.group == contact.group for item in members.values()) >= rules.GROUP_LIMIT:
+            return None
+        if len(members) < places_in(self.own, number):
+            return ()
+        above = []
+        if limited:
+            seen: Counter[str] = Counter()
+            for item in sorted(members.values(), key=lambda item: item.since):
+                seen[item.group] += 1
+                if seen[item.group] > rules.GROUP_LIMIT:
+                    above.append(item)
+        nowhere = [item for item in members.values() if item.region is None and contact.region is not None]
+        younger = [item for item in members.values() if item.since > contact.since]
+        choices = above or nowhere or younger
+        return (max(choices, key=lambda item: item.since),) if choices else None
 
     def _take_out(self, contact: Contact) -> None:
         for number, part in list(self._lists.items()):
@@ -212,12 +223,18 @@ class Contacts:
         self._remember(contact)
 
     def _remember(self, contact: Contact) -> None:
-        """Keep the last 1,024 nodes that lost their place (MSH-029)."""
+        """Keep the newest half and the longest known of the earlier departures (MSH-029)."""
+        self._keep_former(FormerContact(contact.node, next(iter(contact.at), None), contact.since,
+                                        contact.answered, contact.sources))
+
+    def _keep_former(self, contact: FormerContact) -> None:
         self._former.pop(contact.node, None)
-        self._former[contact.node] = FormerContact(contact.node, next(iter(contact.at), None), contact.since,
-                                                   contact.answered, contact.sources)
-        while len(self._former) > rules.FORMER_CONTACTS:
-            del self._former[next(iter(self._former))]
+        self._former[contact.node] = contact
+        if len(self._former) > rules.FORMER_CONTACTS:
+            earlier = islice(self._former.values(), len(self._former) - rules.FORMER_CONTACTS // 2)
+            # On a tie the earliest departure goes first.
+            shortest = min(earlier, key=lambda item: item.answered - item.since)
+            del self._former[shortest.node]
 
     def answered(self, node: str, at: datetime) -> None:
         """A question to this contact got a well-formed answer."""
@@ -251,11 +268,7 @@ class Contacts:
 
     def with_region(self, own: Region | None) -> "Contacts":
         """The same contacts for a node whose own region changed, in new lists."""
-        result = Contacts(own, self, self._former.values())
-        for contact in self:
-            if result.get(contact.node) is None:
-                result._remember(contact)
-        return result
+        return Contacts(own, self, self._former.values())
 
     def live(self, at: datetime) -> list[Contact]:
         return [item for item in self if item.live(at)]

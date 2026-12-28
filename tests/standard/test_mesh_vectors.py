@@ -21,7 +21,7 @@ from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1283                                # in 37 groups. Change it with the edition of the vectors
+CASES = 1291                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -452,6 +452,11 @@ def contact(item, *, answered=0):
 
 
 def run_contacts(case):
+    if "former_seconds" in case:
+        prior = [contacts.FormerContact(str(i), None, after(-seconds), START)
+                 for i, seconds in enumerate(case["former_seconds"])]
+        kept = {item.node for item in contacts.Contacts(None, former=prior).former}
+        return {"forgotten": [i for i, item in enumerate(prior) if item.node not in kept]}
     if "at" in case:
         address, pins = contacts.expected(case["at"], case["address"], case.get("local", False))
         proof = contacts.prove(pins, case["tls_key"], records_verified=True, address_in_record=address,

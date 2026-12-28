@@ -74,3 +74,25 @@ def test_a_busy_named_node_keeps_its_place_and_can_be_reached_after_the_wait():
         net.run(20)
         net.do(work._candidate())
         assert peer.id in node.contacts and peer.id not in known
+
+
+def test_former_contacts_keep_their_order_and_age_when_reopened(monkeypatch):
+    from datetime import timedelta
+
+    from wwaa.standard.mesh import rules
+    from wwaa.standard.mesh.contacts import Contact
+
+    monkeypatch.setattr(rules, "FORMER_CONTACTS", 4)
+    with Network(seed=133) as net:
+        node = net.node("reader")
+        for i, days in enumerate((50, 40, 40, 1, 0, 0)):
+            work = node.make().working
+            old = Contact(str(i), "group", None, net.now - timedelta(days=days), net.now, at=(node.place,))
+            work.meeting.contacts._remember(old)
+            work._remember()
+            node.stop()
+            net.run(1)
+        known = node.make().meeting.contacts
+        assert [item.node for item in known.former] == ["0", "2", "4", "5"]
+        assert known.former[0].address == node.place
+        assert known.former[0].answered - known.former[0].since == timedelta(days=50)
