@@ -143,10 +143,30 @@ def test_nobody_goes_while_no_contact_answers():
     assert known.failed("a", later(4001))
 
 
-def test_a_contact_that_answered_at_the_same_instant_shows_that_the_own_connection_works():
+@pytest.mark.parametrize("other", [100, 200, 400, 401, 699, 700])
+def test_only_an_answer_between_the_last_two_failures_counts(other):
     known = contacts.Contacts(None, [contact("a"), contact("b")])
-    known.answered("b", later(100))
-    assert [known.failed("a", later(second)) for second in (100, 400, 700)] == [False, False, True]
+    assert not known.failed("a", later(100))
+    if other <= 400:
+        known.answered("b", later(other))
+    assert not known.failed("a", later(400))
+    if other > 400:
+        known.answered("b", later(other))
+    questions = [(later(second), None) for second in (100, 400, 700)]
+    expected = 400 < other < 700
+    assert contacts.loses_place(questions, [later(other)]) is expected
+    assert known.failed("a", later(700)) is expected
+
+
+def test_a_long_run_of_failures_keeps_its_count_and_only_three_instants():
+    known = contacts.Contacts(None, [contact("a"), contact("b")])
+    for second in range(1, 16):
+        assert not known.failed("a", later(second))
+    a = known.get("a")
+    assert a.failures == (later(1), later(14), later(15))
+    assert a.unanswered == 15
+    known.answered("a", later(16))
+    assert not known.get("a").failures and known.get("a").unanswered == 0
 
 
 def test_former_contacts_are_forgotten_after_400_days():
@@ -301,10 +321,11 @@ def test_when_to_sign_and_to_publish_again():
 
 # The timer, MSH-036
 
-def test_one_turn_in_12_tries_a_former_contact():
-    timer = upkeep.Timer(NOW)
-    turns = [timer.tries_former_contact() for _ in range(36)]
-    assert [place for place, turn in enumerate(turns, 1) if turn] == [12, 24, 36]
+def test_the_turn_of_a_former_contact_depends_on_elapsed_time():
+    assert upkeep.tries_background(1, 1, 3599) == "candidate"
+    assert upkeep.tries_background(0, 1, 3599) is None
+    assert upkeep.tries_background(1, 1, 3600) == "former contact"
+    assert upkeep.tries_background(1, 0, 3600) == "candidate"
 
 
 def test_background_work_stays_below_2_per_cent_of_a_slow_link():
@@ -447,7 +468,7 @@ def test_1024_former_contacts_are_kept_the_last_ones():
     known = contacts.Contacts(None, former=[contacts.FormerContact(f"f{number}", None, NOW, NOW)
                                             for number in range(1024)])
     known.offer(contact("a"))
-    known.offer(contact("b", answered=-700))
+    known.offer(contact("b", answered=-500))
     for second in (0, 300, 600):
         known.failed("a", later(second))
     assert len(known.former) == 1024 and [item.node for item in known.former][::1023] == ["f1", "a"]

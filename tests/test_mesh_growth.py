@@ -2,6 +2,8 @@
 
 Real nodes showed these faults first. Each test here fails without the rule that it names.
 """
+from unittest.mock import patch
+
 import pytest
 
 from mesh_network import DAY, HOUR, Liar, Network, Settings, _quick, digest, listing  # noqa: F401
@@ -132,22 +134,28 @@ def test_eight_nodes_that_only_claim_copies_do_not_hide_a_record_from_the_others
 def _actions_of_a_program_that_starts_every_15_seconds(forget=False):
     with Network(seed=78) as net:
         *_, node = grow(net, 8, gap=5.0)
-        done = []
+        starts, done = [], []
         for _ in range(80):
             if forget:
                 node.memory.entries.pop((STATE, "hurried"), None)
-            net.again(node).working.actions = done
-            net.run(15)
-        return len(done)
+            work = net.again(node).working
+            work.actions = done
+            # An idle turn need not send a question. Count timer turns independently.
+            with patch.object(work.timer, "next", wraps=work.timer.next) as timer:
+                net.run(15)
+                starts.append(timer.call_count)
+        assert 0 < len(done) <= sum(starts)
+        return starts
 
 
 def test_a_program_that_starts_every_15_seconds_does_not_repeat_its_fast_actions():
     # Each start does its first action. The fast ones of a new node come only once in an hour.
-    assert _actions_of_a_program_that_starts_every_15_seconds() <= 80 + rules.NEW_NODE_ACTIONS
+    starts = _actions_of_a_program_that_starts_every_15_seconds()
+    assert all(starts) and sum(starts) <= 80 + rules.NEW_NODE_ACTIONS
 
 
 def test_alone_restarts_do_not_repeat_fast_actions_even_without_memory():
-    assert _actions_of_a_program_that_starts_every_15_seconds(forget=True) == 80
+    assert _actions_of_a_program_that_starts_every_15_seconds(forget=True) == [1] * 80
 
 
 # Point 59: nodes that start together and refuse each other once (MSH-028)

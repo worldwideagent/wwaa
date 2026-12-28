@@ -18,7 +18,7 @@ from .names import BOOK_RECORDS, WHOLE_SPACE, Region, region_or_none
 # The timer, MSH-036
 
 PUBLISH, COPY, CHECK, HAND_OVER, FETCH, EXPLORE = TASKS = range(1, 7)
-"""The six tasks of MSH-036 in their order. The last one asks a contact for `near` and tries a candidate."""
+"""The six tasks of MSH-036 in their order. The last one asks a contact and tries a candidate."""
 CANDIDATE = 0
 """With few contacts: try the next candidate that MSH-028 allows, or a former contact when there is none."""
 
@@ -48,7 +48,6 @@ class Timer:
         self._new = False
         self._last = last
         self._few = 0
-        self._explored = 0
 
     @property
     def hurried(self) -> tuple[datetime, ...]:
@@ -107,11 +106,6 @@ class Timer:
         new = self._new if self._met else live > 0
         return wait_after(moved, live, capacity_bits, new=new and self._is_new(live, fewest_copies))
 
-    def tries_former_contact(self) -> bool:
-        """Call it once for each turn of `EXPLORE`. True at one turn in 12."""
-        self._explored += 1
-        return self._explored % rules.FORMER_CONTACT_TURN == 0
-
 
 def most_bytes(live: int) -> int:
     """How many bytes one action may move. One object, or one record with its evidence, is sent whole."""
@@ -167,8 +161,8 @@ def ask_contact(own: Region | None, contacts: Iterable[Mapping[str, Any]], alone
     contacts = list(contacts)
     over = [item for item in contacts if item.get("retry", 1) <= 0]
     rest = [item for item in contacts if "retry" not in item]
-    silent = all(item["heard"] >= 240 for item in contacts) or sum(
-        item["heard"] < rules.CONTACT_LIVE for item in contacts) < 5
+    silent = all(item["heard"] >= rules.ASK_AFTER for item in contacts) or sum(
+        item["heard"] < rules.CONTACT_LIVE for item in contacts) < rules.ASK_BELOW
     contact = over[0] if over else max(rest, key=lambda item: item["heard"]) if rest and silent else None
     if alone:
         contact = min([*over, *rest], key=lambda item: (item.get("unanswered", 0), item["heard"]), default=None)
@@ -181,7 +175,9 @@ def ask_contact(own: Region | None, contacts: Iterable[Mapping[str, Any]], alone
 
 def tries_background(candidates: int, former: int, passed: float) -> str | None:
     """Whether task 6 tries a former contact or a candidate."""
-    return "former contact" if former and passed >= 3_600 else "candidate" if candidates else None
+    if former and passed >= rules.FORMER_CONTACT_GAP:
+        return "former contact"
+    return "candidate" if candidates else None
 
 
 def next_task(last: int, work: Collection[int], live: int, actions: int, new: bool = False,

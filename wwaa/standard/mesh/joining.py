@@ -249,7 +249,6 @@ class Candidates:
         self._last_kind = "near"
         self._former: dict[str, Candidate] = {}
         self._addresses: dict[str, list[str]] = {}
-        self._tried: dict[str, Candidate] = {}
 
     def __len__(self) -> int:
         return len(self._nodes)
@@ -418,59 +417,50 @@ class Candidates:
     def turn(self, drawn: Sequence[str], proves: Collection[str] = (), waits: Collection[str] = (),
              no_place: Collection[str] = (), busy: Collection[str] = ()) -> str | None:
         """The candidate whose turn it is, and the list changes that this causes (MSH-028)."""
-        for node, candidate in self._nodes.items():
-            if candidate.kind == "person" and node not in waits and node not in no_place:
-                if node in proves:
-                    self.remove(node)
-                return node
-        while True:
-            ready = {kind: [node for node, item in self._nodes.items()
-                            if item.kind == kind and node not in waits] for kind in ("record", "near")}
-            if not ready["record"] and not ready["near"]:
-                return None
-            kind = "record" if ready["record"] and (self._last_kind == "near" or not ready["near"]) else "near"
-            node = min(ready[kind], key=drawn.index) if kind == "record" else ready[kind][0]
-            self._last_kind = kind
-            if node in busy and node not in no_place:
-                return node
-            candidate = self._nodes[node]
-            self.remove(node)
-            if node not in proves or node in no_place:
-                self._former.pop(node, None)
-            elif node in proves:
-                self._former[node] = candidate
-            if node not in no_place:
-                return node
+        chosen = self.choose(lambda item: item.node not in no_place, drawn=drawn, waits=waits, busy=busy)
+        if chosen is None:
+            return None
+        node = chosen.node
+        if chosen.kind == "person":
+            if node in proves:
+                self.remove(node)
+        elif node not in busy and node in proves:
+            self._former[node] = chosen
+        return node
 
     def choose(self, may_try: Callable[[Candidate], bool], region: Region | None = None,
-               drawn: Sequence[str] | None = None) -> Candidate | None:
-        """The next candidate under MSH-028. A busy one can be put back with `stay`."""
-        available = list(self._nodes.values() if region is None else self.inside(region))
-        for choice in available:
-            if choice.kind == "person" and may_try(choice):
-                return choice
-        while True:
-            available = [item for item in (self._nodes.values() if region is None else self.inside(region))
-                         if item.kind in ("record", "near")]
-            if not available:
-                return None
-            records = [item for item in available if item.kind == "record"]
-            near = [item for item in available if item.kind == "near"]
-            kind = "record" if records and (self._last_kind == "near" or not near) else "near"
-            choices = records if kind == "record" else near
-            if kind == "record" and drawn is not None:
-                order = {node: place for place, node in enumerate(drawn)}
-                choices.sort(key=lambda item: order.get(item.node, len(order)))
-            choice, self._last_kind = choices[0], kind
-            if not may_try(choice):
-                self.remove(choice.node)
-                continue
-            self._tried[choice.node] = choice
-            self.remove(choice.node)
-            return choice
+               drawn: Sequence[str] | None = None, *, waits: Collection[str] = (),
+               busy: Collection[str] = ()) -> Candidate | None:
+        """The next attempt under MSH-028. Waiting nodes keep their places and skip this turn.
 
-    def stay(self, node: str) -> None:
-        """Restore a candidate whose attempt answered `BUSY`."""
-        choice = self._tried.pop(node, None)
-        if choice is not None and node not in self._nodes:
+        A simulated turn can give the known BUSY replies in advance. For a live
+        attempt the caller can restore the returned candidate with `stay`.
+        """
+        here = self._nodes.values() if region is None else self.inside(region)
+        ready = [item for item in here if item.node not in waits]
+        for item in ready:
+            if item.kind == "person" and may_try(item):
+                return item
+        records = [item for item in ready if item.kind == "record"]
+        near = [item for item in ready if item.kind == "near"]
+        if drawn is not None:
+            order = {node: place for place, node in enumerate(drawn)}
+            records.sort(key=lambda item: order.get(item.node, len(order)))
+        records.reverse()
+        near.reverse()
+        while records or near:
+            choice = records.pop() if records and (self._last_kind == "near" or not near) else near.pop()
+            self._last_kind = choice.kind
+            allowed = may_try(choice)
+            if not allowed or choice.node not in busy:
+                self.remove(choice.node)
+                self._former.pop(choice.node, None)
+            if allowed:
+                return choice
+        return None
+
+    def stay(self, choice: Candidate) -> None:
+        """Restore a BUSY candidate unless a newer introduction already took its place."""
+        if (choice.node not in self._nodes and len(self) < rules.CANDIDATES
+                and self._places[choice.counted] < rules.CANDIDATES_OF_ONE_SOURCE):
             self._add(choice)
