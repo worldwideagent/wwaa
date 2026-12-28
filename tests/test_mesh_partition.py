@@ -1,0 +1,85 @@
+"""Reproduce a withdrawal across eight address groups with the virtual network."""
+import pytest
+from mesh_network import Network, Settings, _quick, digest, listing  # noqa: F401
+
+
+@pytest.mark.parametrize("old", [3, 7])
+def test_one_newer_withdrawal_wins_over_older_copies(old):
+    """The transport and time are simulated. Each message is serialized and parsed."""
+    with Network(seed=106, exact=True) as net:
+        owner = net.node("publisher")
+        holders = [net.node(f"holder-{i}") for i in range(8)]
+        left, right = holders[:old], holders[old:]
+        topic = "/demo/sample"
+        for host in [owner, *holders]:
+            host.settings = Settings(at=(host.place,), directory=True)
+            net.start(host)
+        net.run(1)
+        for host in holders:
+            assert net.do(host.core.join(net.card(owner))).reached
+            assert net.do(owner.core.join(net.card(host))).reached
+
+        def wait_for(record, nodes):
+            # Bound the wait in virtual time. Only eventual propagation is under test.
+            for _ in range(240):
+                if all(n.holds(record) for n in nodes):
+                    return
+                net.run(10)
+            assert all(n.holds(record) for n in nodes)
+
+        def read(label, nodes, item):
+            reader = net.node(label, reader=True)
+            # Only the fresh reader can reach each of the chosen holders.
+            net.split(*[[reader, holder] for holder in nodes])
+            net.start(reader)
+            net.run(1)
+            for holder in nodes:
+                assert net.do(reader.core.join(net.card(holder))).reached
+            result = net.do(reader.core.find(topic, wanted=1))
+            assert result.report.answers == result.report.groups == len(nodes)
+            assert not result.contradictions
+            if item["withdrawn"]:
+                assert not result.records
+                found, = result.withdrawals
+            else:
+                assert not result.withdrawals
+                found, = result.records
+            assert digest(found) == digest(item)
+            reader.stop()
+
+        def reopen_holders():
+            owner.stop()
+            net.split(*[[h] for h in holders])
+            for holder in holders:
+                net.again(holder)
+            net.run(1)
+
+        offer = net.do(owner.core.offer(**listing(topic)))
+        wait_for(offer, holders)
+        reopen_holders()
+        assert all(h.holds(offer) for h in holders)
+        read("before", holders, offer)
+
+        net.split(left, [owner, *right])
+        net.start(owner)
+        net.run(1)
+        withdrawn = net.do(owner.core.withdraw(offer["listing_id"]))
+        assert withdrawn["withdrawn"] and int(withdrawn["revision"]) > int(offer["revision"])
+        wait_for(withdrawn, right)
+        reopen_holders()
+        assert all(h.holds(withdrawn) and not h.holds(offer) for h in right)
+        read("stale", left, offer)
+        read("newer", right, withdrawn)
+        read("mixed", holders, withdrawn)
+        read("reverse", holders[::-1], withdrawn)
+
+        # Reading a mixed view did not repair the isolated stores.
+        assert all(h.holds(offer) and not h.holds(withdrawn) for h in left)
+        net.heal()
+        net.start(owner)
+        net.run(1)
+        net.do(owner.core.network_returned())
+        wait_for(withdrawn, holders)
+        reopen_holders()
+        assert all(h.holds(withdrawn) and not h.holds(offer) for h in holders)
+        read("recovered", holders, withdrawn)
