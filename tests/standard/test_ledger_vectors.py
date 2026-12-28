@@ -27,6 +27,7 @@ from wwaa.standard.ledger import (
     retention,
     routes,
     states,
+    turns,
 )
 from wwaa.standard.mesh import tree
 
@@ -273,6 +274,21 @@ def starts(case):
     return {"may_delete": list(decision.positions)}
 
 
+def writer(case):
+    shared = GROUPS["members"]["records"]
+
+    def resolve(item):
+        return shared[item] if isinstance(item, str) else item
+
+    term = forms.check(resolve(case["book"]), "wwap.book")
+    choice = turns.next_start(term, case["replies"], case["tried"], base=map(resolve, case.get("base", ())),
+                              verify=assumed(case))
+    result = {"start": choice.start}
+    if "last_covered" in case["expect"]:
+        result["last_covered"] = choice.last_covered
+    return result
+
+
 def restart(case):
     if "wanted" in case:
         class Place:
@@ -335,13 +351,14 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts,
-       "restarts": restart}
+       "restarts": restart, "members": writer}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
-CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
+CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]
+         if key != "members" or "replies" in case]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1024
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1043
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -1151,3 +1168,41 @@ def test_member_loses_an_answer_and_two_copies_want_different_notes(tmp_path):
     assert json.loads(FileNote(path).read()) == winner
     assert notes.publish(FileNote(path), prior, winner)
     assert not notes.publish(FileNote(path), prior, (a, b)[results.index(False)])
+
+
+def test_try_replies_in_every_order_including_repeats():
+    from itertools import permutations
+
+    for case in GROUPS["members"]["cases"]:
+        if "replies" in case:
+            for order in permutations(case["replies"]):
+                assert writer(dict(case, replies=order)) == case["expect"]
+                assert writer(dict(case, replies=order * 2)) == case["expect"]
+
+
+def test_a_signature_can_be_old_but_it_must_have_checked():
+    case = next(c for c in GROUPS["members"]["cases"] if c["id"] == "writer-tries-history-with-revoked-seen")
+    assert writer(case)["start"] is not None
+    assert writer(dict(case, not_checked=case["not_accepted"]))["start"] is None
+
+
+def test_a_supplied_record_has_to_match_its_name():
+    import copy
+
+    case = next(c for c in GROUPS["members"]["cases"] if c["id"] == "writer-accepts-completed-second-copy")
+    only = copy.deepcopy(case)
+    supplied = only["replies"][1]["papers"]
+    name, = supplied
+    supplied[name]["operation_key"] = "another"
+    assert writer(only)["start"] is None
+    assert writer(dict(only, replies=only["replies"] + case["replies"])) == case["expect"]
+
+
+def test_an_incomplete_copy_cannot_hide_a_complete_reply():
+    def member(which):
+        return next(c for c in GROUPS["members"]["cases"] if c["id"] == "writer-" + which)
+
+    good = member("tries-history-with-revoked-seen")
+    bad = member("rejects-wrong-entry-for-start")
+    for replies in (good["replies"] + bad["replies"], bad["replies"] + good["replies"]):
+        assert writer(dict(good, replies=replies)) == good["expect"]
