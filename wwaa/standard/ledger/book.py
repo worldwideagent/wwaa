@@ -4,6 +4,7 @@ A copy has no power to authorize a payment. Its caller checks signatures,
 the applicable term, records behind each entry and coverage separately.
 """
 from collections import Counter
+from collections.abc import Iterable
 from copy import deepcopy
 
 from ..encoding import digest
@@ -153,11 +154,17 @@ class Book:
         return {"size": str(self._history.count), "root": self._history.root,
                 "state": states.build(self._rows.values()).summary()}
 
-    def enter(self, entry: Record) -> None:
-        """Append one entry in order. A refused entry leaves the entire copy unchanged."""
+    def enter(self, entry: Record, *, next_term: str | None = None) -> None:
+        """Append one entry. A refusal leaves the entire copy unchanged.
+
+        On the first entry after a membership change, supply the digest of
+        the next term that you verified. Otherwise leave it out.
+        """
         check(entry, "wwap.entry")
         bound(entry["book"] == self.name and entry["position"] == str(self._history.count))
-        require(self._next is None, "EPOCH_ENDED", "The last entry ended this term")
+        if self._next is not None:
+            require(next_term is not None, "EPOCH_ENDED", "The last entry ended this term")
+        bound(next_term == self._next)
         at = entry["recorded_at"]
         bound(self._last <= at)
         _shape(entry, self._carried is not None)
@@ -175,5 +182,24 @@ class Book:
         self._used.update(n["name"] for n in entry["names"])
         if completed:
             self._carried = None
-        if entry["kind"] == "members":
-            self._next = entry["records"][0]
+        self._next = entry["records"][0] if entry["kind"] == "members" else None
+
+
+def replay(checkpoint: Record, entries: Iterable[Record], *, first_term: Record | None = None) -> Book:
+    """Check a complete copy against an independently covered checkpoint.
+
+    Verify the term chain and causes separately. Supply entries in order.
+    A missing suffix, even from a valid shorter history, cannot pass.
+    """
+    check(checkpoint, "wwap.checkpoint")
+    local = Book.from_term(first_term) if first_term is not None else Book(checkpoint["book"])
+    bound(local.name == checkpoint["book"])
+    next_term, changes = None, 0
+    for entry in entries:
+        if next_term is not None:
+            changes += 1
+            bound(changes <= int(checkpoint["term"]))
+        local.enter(entry, next_term=next_term)
+        next_term = entry["records"][0] if entry["kind"] == "members" else None
+    bound(all(value == checkpoint[key] for key, value in local.summary().items()))
+    return local

@@ -19,8 +19,10 @@ from wwaa.standard.ledger import (
     pauses,
     purchases,
     reads,
+    rebuild,
     replacements,
     results,
+    retention,
     routes,
     states,
 )
@@ -232,17 +234,41 @@ def entries(case):
     return answers
 
 
+def rebuilds(case):
+    heads = case["checkpoints"]
+    return rebuild.report(heads[0]["book"], heads, case["names"], case["entries"])
+
+
+def covered(case, entries):
+    # LDG-043 supplies only the issue time and the complete admitted history.
+    template = GROUPS["rebuilds"]["cases"][0]["checkpoints"][0]
+    local = book.Book(entries[0]["book"])
+    for e in entries:
+        local.enter(e)
+    return dict(template, book=local.name, issued_at=case["covered"], **local.summary())
+
+
+def reviewed(case, entries):
+    return retention.review(covered(case, entries), entries, keep_seconds=case["keep_seconds"])
+
+
+def starts(case):
+    decision = reviewed(case, case["entries"])
+    return {"may_delete": list(decision.positions)}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
-       "pauses": pause, "books": entries, "older-ledgers": entries}
+       "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
-CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
+CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]
+         if key != "starts" or "keep_seconds" in case]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 736
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 766
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -641,3 +667,80 @@ def test_payment_number_must_fit_before_enumerating_gaps():
     assert len(numbers) == 257
     assert after_decision(numbers, "0") == numbers[1:]
     assert after_decision(numbers, "257")[-1] == "258"
+
+
+def test_longer_history_needs_the_path_in_that_history():
+    cases = GROUPS["rebuilds"]["cases"]
+    example = next(c for c in cases if c["id"] == "an-earlier-epoch-has-more-entries")
+    current, older = example["checkpoints"]
+    result = rebuilds(example)
+    assert result["longer"] == [1] and result["conflicts"] == []
+    complete = next(c for c in cases if c["id"] == "everything-found")
+    proof = [b64(tree.Tree(complete["names"][:3]).path(1))]
+    assert not histories.extends(current, older, proof)
+    assert histories.extends(complete["checkpoints"][0], older, proof)
+    with pytest.raises(Refused) as error:
+        histories.extends(current, older, [])
+    assert error.value.code == "BINDING_MISMATCH"
+
+
+def test_end_of_term_needs_a_verified_successor():
+    case = next(c for c in GROUPS["rebuilds"]["cases"] if c["id"] == "everything-found")
+    line = sorted(case["entries"], key=lambda e: int(e["position"]))
+    local = book.Book(line[0]["book"])
+    for entry in line[:-1]:
+        local.enter(entry)
+    before = local.summary()
+    with pytest.raises(Refused) as error:
+        local.enter(line[-1], next_term=digest(line[0]))
+    assert error.value.code == "BINDING_MISMATCH"
+    assert local.summary() == before
+    local.enter(line[-1], next_term=line[-2]["records"][0])
+    assert local.summary()["root"] == case["checkpoints"][1]["root"]
+
+
+def test_no_covered_head_is_not_an_empty_history():
+    with pytest.raises(Refused) as error:
+        rebuild.report(GROUPS["books"]["records"]["deposit"]["book"], [], [], [])
+    assert error.value.code == "EVIDENCE_MISSING"
+
+
+def test_one_finished_transfer_releases_only_its_signed_record():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "later-payment-in-transit")
+    rows = case["entries"]
+    transfer = json.loads((ROOT / "transfers.json").read_bytes())["records"]["t1"]
+    shared = GROUPS["books"]["records"]["later-deposit"]
+    assert set(rows[1]["records"]).intersection(rows[2]["records"]) == {digest(shared)}
+    decision = reviewed(case, rows)
+    assert decision.positions == ("0", "1")
+    assert decision.allows(transfer)
+    assert not decision.allows(shared)
+    # Even after the only payment in this copy closes, the entry must stay.
+    without_second = rows[:2] + [dict(rows[-1], position="2")]
+    decided = reviewed(case, without_second)
+    assert not decided.allows(shared)
+
+
+def test_a_signed_record_can_still_be_needed_by_another_entry():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "matter-open-since-an-earlier-entry")
+    first, second = case["entries"]
+    paper = json.loads((ROOT / "rules.json").read_bytes())["records"]["from-bank"]
+    assert digest(paper) in first["records"]
+    assert reviewed(case, [first, second]).allows(paper)
+    both = dict(second, records=sorted([*second["records"], digest(paper)]))
+    decision = reviewed(case, [first, both])
+    assert decision.positions == ("0",)
+    assert not decision.allows(paper)
+
+
+def test_review_requires_the_whole_history_and_a_sufficient_period():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "exactly-400-days")
+    entries, keep = case["entries"], case["keep_seconds"]
+    head = covered(case, entries)
+    for incomplete in (entries[1:], entries[:-1], [*entries[:-1], dict(entries[-1], nonce="another")]):
+        with pytest.raises(Refused) as refusal:
+            retention.review(head, incomplete, keep_seconds=keep)
+        assert refusal.value.code == "BINDING_MISMATCH"
+    with pytest.raises(Refused) as refusal:
+        retention.review(head, entries, keep_seconds=keep - 1)
+    assert refusal.value.code == "MALFORMED"
