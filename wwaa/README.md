@@ -32,13 +32,13 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 8bdd045](https://github.com/worldwideagent/wwaa-spec/tree/8bdd045397303136ced587c34be3fd75ce7e8e74/standard).
+This checkout uses [WWAP draft 0e846d5](https://github.com/worldwideagent/wwaa-spec/tree/0e846d5c788677bdff97bd97d6e29aa35f321744/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
-| Core | 848 | Records, authority, money, signed decisions, recovery after reply loss |
+| Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,281 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 347 of 1,209 | Forms, quorums, certificates, key limits, routes and quotes |
@@ -144,9 +144,9 @@ with its issuer as MSH-033 requires.
 
 ## Check a live purchase with a Go peer
 
-[The peer](https://github.com/worldwideagent/wwaa-node/blob/d8a78092c187cfe5e27c01b60d87f29919c3271f/internal/wwap/core_peer_test.go)
+[The peer](https://github.com/worldwideagent/wwaa-node/blob/822822f0e259bd256bd425c258a3d4bb928ad6a6/internal/wwap/core_peer_test.go)
 is a test program from the separate Go implementation. Use a local checkout
-of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/d8a78092c187cfe5e27c01b60d87f29919c3271f)
+of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/822822f0e259bd256bd425c258a3d4bb928ad6a6)
 at `../wwaa-node`, Go 1.27, and the Python test dependencies. Run from the
 root of this SDK checkout. The test uses the draft package here.
 
@@ -156,13 +156,13 @@ peer_dir=$(mktemp -d)
 WWAA_CORE_PEER="$peer_dir/core.test" python -m pytest -q tests/test_live_core.py
 ```
 
-Each of the three scenarios runs twice over HTTPS on IPv4 loopback with
+Each of the five scenarios runs twice over HTTPS on IPv4 loopback with
 fresh identities and real signatures. One exchange costs 40 units of
 `test:credit` at exponent 2. The other uses rail `none`, no payees and
 no receipt. These units have no value. Even the zero amount needs an asset
-and exponent in the provider's manifest (WIR-007 and WIR-050). Each peer
-computes the digests of the quote, acceptance, answer, raw content and any
-receipt. The driver compares them.
+and exponent in the provider's manifest (WIR-007 and WIR-050). For a sale the driver
+compares both sets of digests of the quote, acceptance, answer, raw content
+and any receipt.
 
 - Go buys an echo from Python. Reusing a lookup nonce fails. Repeating
   the acceptance returns the same decision. Another key cannot spend the
@@ -173,13 +173,20 @@ receipt. The driver compares them.
 - The Go provider drops the reply and reopens its journal. The Python
   agent recovers by lookup. Reopening the agent and asking the same
   question works with the server gone.
+- Python keeps the acceptance in transit. A missing lookup and a lost close
+  reply leave the amount held. After both sides reopen, Python repeats its
+  signed close. A verified refusal releases the hold. The late acceptance
+  gets that same refusal.
+- Go holds back its acceptance. The Python provider exits after saving the
+  refusal. Go repeats the close after restart, sends the delayed acceptance
+  and checks the refusal by lookup. The service never runs.
 
 The tests skip when `WWAA_CORE_PEER` is unset. They exercise one Core
 service on one machine, without mesh discovery or an external record keeper.
 
 ## Repeat the interrupted purchase on two hosts
 
-Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/d8a78092c187cfe5e27c01b60d87f29919c3271f/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
+Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/822822f0e259bd256bd425c258a3d4bb928ad6a6/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
 on 192.0.2.2 and the Python provider on 192.0.2.1. Keep the machines on a
 private segment with no outside routes. Give them separate writable stores and
 a trusted console on each. Only this explicit test command opens ports 8443
@@ -204,16 +211,21 @@ For the free example, add `--free` to the provider command and set
 
 1. Pass the first JSON line from the provider to the caller on standard input.
    It gives the test address, identity and TLS trust anchor.
-2. On accepting the request the provider commits the sale. The worker exits
-   with status 73 before sending the reply. After it reopens, forward its
-   second line the same way. The identity stays the same. The port and
-   certificate change.
-3. Pass the caller's single JSON result line back to the provider. This line
-   contains five digests for a paid purchase. For a free one it contains four
-   digests and an empty receipt string. Keep all application data on HTTPS.
+2. After committing the sale the provider worker exits with status 73
+   before sending the reply. After it reopens, forward its second line the
+   same way. The identity stays the same. The port and certificate change.
+3. Pass the caller's single JSON result line back to the provider. For a sale
+   it contains the five digests above, with an empty receipt string for a
+   free exchange. Keep all application data on HTTPS.
 4. Require both programs to report `PASS` and exit successfully. The provider
    checks the digests, one logged effect, the expected charge and no amount
    still chargeable.
+
+To close first, add `--close` to the provider command and set
+`WWAA_CORE_ROLE=close-on-segment` on the caller. The same free option works
+here. Follow the same steps, with the worker exiting after it commits the
+refusal. Only `acceptance` and `refusal` carry digests. The provider checks
+that there was no receipt, price or service effect.
 
 A local controller can relay those three lines between the consoles. This
 trial uses direct addresses. It does not test mesh discovery, a second record
