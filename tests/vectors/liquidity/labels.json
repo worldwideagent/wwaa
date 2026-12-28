@@ -1,0 +1,11 @@
+{
+ "document": "WWAP-LIQUIDITY",
+ "document_version": 1,
+ "group": "labels",
+ "about": "For the identities of one group return {label} (LQO-010).",
+ "cases": [
+  {"id": "one-identity", "requirements": ["LQO-010"], "identities": ["shake256-512:1c464caf5365976d40954761cf499a5749b765c9cb06a573afbb26aa88000f3cbad06c2d8fcb17854e13aa6565bcf75fe663c65e6d86d3aff59a0ceb3724f35e"], "expect": {"label": "g2c8a6b966d4ad9d8e9b9005d2bc3007d"}},
+  {"id": "two-identities", "requirements": ["LQO-010"], "identities": ["shake256-512:1c464caf5365976d40954761cf499a5749b765c9cb06a573afbb26aa88000f3cbad06c2d8fcb17854e13aa6565bcf75fe663c65e6d86d3aff59a0ceb3724f35e", "shake256-512:4fb928a932adcbc1bfb55900f1279039f376de2a6200f5889852ffd87c3d074032657532d7ecdf40a85757667bc284c48f23ba005225dec70b8cff84ab49f476"], "expect": {"label": "g2c8a6b966d4ad9d8e9b9005d2bc3007d"}},
+  {"id": "the-same-two-in-another-order", "requirements": ["LQO-010"], "identities": ["shake256-512:4fb928a932adcbc1bfb55900f1279039f376de2a6200f5889852ffd87c3d074032657532d7ecdf40a85757667bc284c48f23ba005225dec70b8cff84ab49f476", "shake256-512:1c464caf5365976d40954761cf499a5749b765c9cb06a573afbb26aa88000f3cbad06c2d8fcb17854e13aa6565bcf75fe663c65e6d86d3aff59a0ceb3724f35e"], "expect": {"label": "g2c8a6b966d4ad9d8e9b9005d2bc3007d"}}
+ ]
+}
