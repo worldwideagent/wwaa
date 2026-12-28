@@ -9,7 +9,7 @@ from typing import Any
 from ..standard.encoding import digest, format_time, parse_time
 from ..standard.mesh import publishing, rules, upkeep
 from ..standard.mesh.choices import Subject, scope
-from ..standard.mesh.contacts import Contact
+from ..standard.mesh.contacts import Contact, list_of
 from ..standard.mesh.lookup import Named
 from ..standard.mesh.names import Region, key_of
 from ..standard.mesh.upkeep import CANDIDATE, CHECK, COPY, EXPLORE, HAND_OVER, PUBLISH
@@ -83,6 +83,7 @@ class Working:
         self.base, self.meeting, self.looking = base, meeting, looking
         self.keeping, self.owning, self.coverage = keeping, owning, keeping.coverage
         self.capacity_bits = capacity_bits
+        self._start = base.now(), base.forward()
         self.timer = upkeep.Timer(base.now(), map(parse_time, base.state("hurried", [])))
         self.moved = 0
         """Bytes of all actions since the start."""
@@ -100,8 +101,9 @@ class Working:
         self._copied: dict[str, Record] = dict(base.memory.read(COPIED))
         self._refused: OrderedDict[str, datetime] = OrderedDict()
         self._knows_me: OrderedDict[str, frozenset[str]] = OrderedDict()
-        self._check_next = 0
-        self._low: dict[Region, int] = {}
+        self._checks = {Region.parse(name): row for name, row in base.state("neighbour_checks", {}).items()}
+        self._visited = {Region.parse(name) for name in base.state("neighbours_visited", [])}
+        meeting.lost.append(self._lost)
         self._tidied = base.now()
         self._had_contact = len(meeting.contacts) > 0
         self._tasks = {PUBLISH: _Task(self._publish), COPY: _Task(self._copy), CHECK: _Task(self._check),
@@ -111,6 +113,11 @@ class Working:
         owning.changed.append(self._go_on)
 
     # The timer, MSH-036
+
+    def _timer_time(self) -> datetime:
+        """Use elapsed time while running, anchored once for waits across restarts (MSH-031)."""
+        start, forward = self._start
+        return start + timedelta(seconds=self.base.forward() - forward)
 
     async def run(self, first_wait: float) -> None:
         """Work until the task is cancelled. `first_wait` are the seconds before the first action."""
@@ -188,10 +195,12 @@ class Working:
                 there.add(PUBLISH)
             if self._tasks[COPY].unfinished or self._ready_copies():
                 there.add(COPY)
-            if self.coverage.own is not None and self.coverage.own.bits:
+            if self._next_check() is not None:
                 there.add(CHECK)
             if self.parcels_wait():
                 there.add(HAND_OVER)
+        if self._tasks[CHECK].unfinished:
+            there.add(CHECK)
         if not meeting.alone:
             there.add(EXPLORE)
         return there
@@ -458,7 +467,7 @@ class Working:
         progress["covered"] = covered
         progress["at"] = format_time(self.base.now())
         learned = self.keeping.holder.following != before
-        progress["wait"] = 3600 if learned or not progress["wait"] else min(progress["wait"] * 2, 8 * 3600)
+        progress["wait"] = publishing.next_wait(progress["wait"], reset=learned)
         self.base.keep(COPIED, contact.node, state)
         if all(state.get(k, {}).get("covered") for k in ("ordinary", "notices")):
             self.coverage.copied(region, contact.node, covers=True, more=False, at=self.base.now())
@@ -524,31 +533,70 @@ class Working:
 
     # Healing, MSH-038
 
-    async def _check(self) -> None:
-        """Check one neighbour region. The nearer ones come first, and then all others."""
-        own, base, meeting = self.coverage.own, self.base, self.meeting
-        if own is None or own.bits == 0:
+    def _next_check(self) -> Region | None:
+        own = self.coverage.own
+        if not own or not own.bits:
+            return None
+        now = self._timer_time()
+        passed = {region: (now - datetime.fromisoformat(row["at"])).total_seconds() for region, row in self._checks.items()}
+        waits = {region: row["wait"] for region, row in self._checks.items()}
+        return (upkeep.next_neighbour(own, self._visited, passed, waits)
+                or upkeep.next_neighbour(own, (), passed, waits))
+
+    def _save_checks(self) -> None:
+        self.base.set_state("neighbour_checks", {str(region): row for region, row in self._checks.items()})
+
+    def _lost(self, contact: Contact) -> None:
+        own = self.coverage.own
+        if own is None:
             return
-        i = own.bits - 1 - self._check_next % own.bits
-        self._check_next += 1
-        there = own.neighbour(i)
+        i = list_of(own, contact.region)
+        if i is not None and i >= 0:
+            there = own.neighbour(i)
+            if there in self._checks:
+                # End the longer wait, but retain the one-hour minimum.
+                self._checks[there] = {**self._checks[there], "wait": 0}
+                self._save_checks()
+
+    async def _check(self) -> None:
+        """Give every due neighbour a turn, nearest first, even across region changes."""
+        own, base, meeting = self.coverage.own, self.base, self.meeting
+        there = self._next_check()
+        if there is None:
+            return
+        i = there.bits - 1
+        now = self._timer_time()
+        neighbours = {own.neighbour(bit) for bit in range(own.bits)}
+        self._visited.intersection_update(neighbours)
+        if there in self._visited:
+            self._visited.clear()
+        self._visited.add(there)
+        base.set_state("neighbours_visited", sorted(map(str, self._visited)))
+        # Keep the timestamps of recent checks if we change back to an earlier region.
+        self._checks = {r: row for r, row in self._checks.items()
+                        if r in neighbours or (now - datetime.fromisoformat(row["at"])).total_seconds() < rules.REGION_GAP}
+        prior = self._checks.get(there, {"low": 0, "wait": 0})
+        self._checks[there] = {**prior, "at": now.isoformat()}
+        self._save_checks()
+        base.flush()  # Record the attempt even if the node stops while asking.
         asked = question(base, there, ("wwap.node",), limit=1)
-        for contact in upkeep.whom_to_ask(own, i, list(meeting.contacts)):
+        for contact in upkeep.whom_to_ask(own, i, meeting.contacts, at=base.now()):
             await self.looking.ask(meeting.named(contact), asked)
         for candidate in meeting.candidates.inside(there)[:rules.CHECK_ASKS]:
             if meeting.may_try(candidate.node, candidate.at):
                 await meeting.meet(Choice(candidate.node, candidate.at, candidate.sources))
         left = sum(meeting.may_try(item.node, item.at) for item in meeting.candidates.inside(there))
         stored, room = self.keeping.holder.region_bytes(own), self.keeping.room
-        result = upkeep.check_neighbour(own, i, meeting.contacts, left, self._low.get(there, 0), stored, room)
-        self._low = {region: low for region, low in self._low.items() if region != there} | {there: result.low}
+        result = upkeep.check_neighbour(own, i, meeting.contacts, left, prior["low"], stored, room)
+        wait = upkeep.after_check(self._checks[there]["wait"], 0, result.count)
+        self._checks[there] = {"at": self._timer_time().isoformat(), "low": result.low, "wait": wait}
+        self._save_checks()
         if self.set_region is None or self.coverage.own != own:
             return
         narrower = upkeep.narrow(own, meeting.contacts, stored, room)
         if narrower != own:
             await self.set_region(narrower)
         elif result.region != own:
-            self._low.clear()
             await self.set_region(result.region)
 
     # New contacts, MSH-025, MSH-028

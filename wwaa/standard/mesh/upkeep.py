@@ -150,8 +150,15 @@ def copies_after(brought: Iterable[str]) -> int:
 
 def checks_after(checks: Iterable[tuple[int, int]]) -> int:
     """The wait after neighbour checks with `(gone, count)` results."""
-    checks = list(checks)
-    return publishing.backoff(gone > 0 or count < rules.THIN for gone, count in checks) if checks else 0
+    wait = 0
+    for gone, count in checks:
+        wait = after_check(wait, gone, count)
+    return wait
+
+
+def after_check(previous: int, gone: int, count: int) -> int:
+    """The next wait for this particular neighbour."""
+    return publishing.next_wait(previous, reset=gone > 0 or count < rules.THIN)
 
 
 def ask_contact(own: Region | None, contacts: Iterable[Mapping[str, Any]], alone: bool = False
@@ -480,12 +487,17 @@ class NeighbourCheck:
     region: Region
 
 
-def whom_to_ask(own: Region, i: int, contacts: Iterable[Contact]) -> list[Contact]:
+def whom_to_ask(own: Region, i: int, contacts: Iterable[Contact], *, at: datetime | None = None) -> list[Contact]:
     """Up to 8 contacts for a check of `N(i)`: those there not heard from for longest first, then others."""
     there = own.neighbour(i)
     ordered = sorted(contacts, key=lambda item: item.answered)
     ordered.sort(key=lambda item: item.region is None or not there.contains(item.region))
-    return ordered[:rules.CHECK_ASKS]
+    chosen = ordered[:rules.CHECK_ASKS]
+    if at is None:
+        return chosen
+    # A recent answer from inside N(i) uses a place without another question.
+    return [item for item in chosen if item.region is None or not there.contains(item.region)
+            or at - item.answered >= timedelta(hours=8)]
 
 
 def check_neighbour(own: Region, i: int, contacts: Iterable[Contact], candidates: int, low: int,

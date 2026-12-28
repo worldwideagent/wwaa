@@ -393,10 +393,8 @@ class OwnRecords:
                 copies.checked, copies.contacts = at, set(contacts)
                 if copies.changed:
                     copies.delay = 900
-                elif returned < rules.COPIES or copies.delay < 3600:
-                    copies.delay = 3600
                 else:
-                    copies.delay = min(copies.delay * 2, 8 * 3600)
+                    copies.delay = next_wait(copies.delay, reset=returned < rules.COPIES)
             copies.changed = False
 
 
@@ -414,11 +412,17 @@ def signs_next(life: int, withdrawn: bool, delegation: int | None = None) -> lis
     return None if withdrawn else [life // 4, life // 2]
 
 
+def next_wait(previous: int, *, reset: bool) -> int:
+    """Start at one hour and double up to eight hours (MSH-035, MSH-036)."""
+    return 3600 if reset or previous < 3600 else min(2 * previous, 8 * 3600)
+
+
 def backoff(again: Iterable[bool]) -> int:
-    """One, two, four, then eight hours; true restarts that progression."""
-    again = list(again)
-    since = again[::-1].index(True) if True in again else len(again) - 1
-    return 3_600 * min(2 ** since, 8)
+    """The wait after several turns. True restarts the progression."""
+    wait = 0
+    for reset in again:
+        wait = next_wait(wait, reset=reset)
+    return wait
 
 
 def reads_back_after(returned: Iterable[int]) -> int:
