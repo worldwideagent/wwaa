@@ -645,6 +645,7 @@ def test_every_change_of_an_amount_is_a_receipt():
     ready = shop.finish("ready", seconds=40)
     assert (ready.receipt_revision, ready.booked_at) == (2, after(40))
     back = shop.rules.give_back(CALLER, "operation-1", 30, after(50))
+    assert back.revision == ready.revision + 1
     assert (back.receipt_revision, back.booked_at, back.recorded_at) == (3, after(50), after(40))
     free = Shop(quote(0))
     free.accept()
