@@ -25,22 +25,23 @@ can take a little time. No native liboqs or payment account is required.
 
 | Folder or file | Content |
 | --- | --- |
-| `standard/` | Records, digests, signatures, identities, one exchange, orders, and the rules of the mesh. `standard/data` is a copy of schemas and registries |
+| `standard/` | Records, digests, signatures, identities, one exchange, orders, the rules of the mesh and a book reader. `standard/data` is a copy of schemas and registries |
 | `mesh/`, `net/` | A node of the mesh and its connections |
 | `agent.py`, `wallet.py`, `service.py`, `policy.py`, `rails.py` | An agent that offers and buys work, with limits that its owner sets |
 | `keys.py`, `signing.py`, `store.py` | Keys and storage |
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 35eafeb](https://github.com/worldwideagent/wwaa-spec/tree/35eafeb65f9a738b91cd5d45cb1e519433da31ea/standard).
+This checkout uses [WWAP draft 8bdd045](https://github.com/worldwideagent/wwaa-spec/tree/8bdd045397303136ced587c34be3fd75ce7e8e74/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
-| Document | Published cases | What the tests exercise |
+| Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
 | Core | 848 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,281 | Publication, copying, discovery, withdrawals, reports and local choices |
+| Ledger | 347 of 1,209 | Forms, quorums, certificates, key limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -48,7 +49,7 @@ command compares to its source. The first works offline with this copy alone.
 
 ```sh
 python scripts/sync_standard.py --check
-python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh --check
+python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh ledger --check
 python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
@@ -57,6 +58,39 @@ also run after serialization. The table counts published inputs once each.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
+
+## Reading a book
+
+The functions in `wwaa.standard.ledger` are for callers. They do not run a
+book, submit a payment or update a balance. Decide which book name to accept
+independently. Start with the first record or a term you already confirmed.
+Get the signers' identity records, delegations and revocations as Core requires.
+
+```python
+from wwaa.standard.encoding import digest
+from wwaa.standard.ledger import certificates, groups, purchases, results
+
+verify = groups.current_keys(known_identities, now)
+head = certificates.coverage(certificate, book_name, verify=verify)
+if digest(current_term) != head.term_record:
+    raise ValueError("This term does not match the certificate")
+purchases.check_purchase(request, quote, acceptance, current_term, now, assets)
+positions = results.prove_reply(quote, reply, book_name, verify=verify)
+```
+
+These are separate checks. Verify the manifest, signatures and current term
+before accepting a quote. Match the digest of `current_term` to
+`head.term_record` and check freshness. After a transfer, repeat the purchase
+checks. For a reply, check the message and the meaning of every result as
+well as its position in the book. An additional signature does not replace
+the certificate. Use `routes.routes` to list possible paths between books,
+then apply the owner's policy.
+
+`groups.current_keys` checks current authority. An archive can supply a
+verifier that also authenticates earlier signatures under LDG-014. Do not
+infer that authority from a date supplied by the signer. Many published
+cases use symbolic signature outcomes. The signed promotion cases use
+actual identity and working keys.
 
 ## What is not ready
 
