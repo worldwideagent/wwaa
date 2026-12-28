@@ -109,6 +109,36 @@ Serialize reconciliation and cutover at the local writer. Stop transfer on
 conflicting decisions (`review`) and retain both originals for reconciliation.
 An exported snapshot cannot establish current authority at a remote service.
 
+### Resume a local worker
+
+`WorkerLease` keeps the checkpoint in memory. For restart or multiple local
+processes, use `StoredLease` from the same module. Create each job once in
+a private local directory. Give all writers the same SQLite file.
+
+```python
+from wwaa_core.active_state import StoredLease
+
+path = "workers.sqlite"
+lease = StoredLease.create(path, "delivery", "worker-a", {"version": 1},
+                           budget=10, grants=["deliver"], recovery_ref="local-record")
+work = {"parcel-1": {"provider": "carrier", "intent_cid": "intent-1",
+                     "status": "unknown", "amount": 7}}
+lease.record("worker-a", 0, work, {"parcel-1": 7}, ["sent"])
+
+# After restarting, continue with the same operation ID.
+resumed = StoredLease.open(path, "delivery")
+checkpoint = resumed.snapshot()
+assert checkpoint["operations"] == work
+assert checkpoint["holds"] == {"parcel-1": 7}
+```
+
+Each call reads the current lease under a SQLite transaction. After a signed
+handoff, calls from the previous owner or fence fail. A worker must use the
+owner and fence it was assigned. Reading a snapshot does not grant authority.
+Keep the original database. Two copies can each accept changes, and restoring
+an earlier copy can restore an obsolete fence. This example covers a restart
+on one machine. It offers no cross-host consensus or remote execution.
+
 ## Compatibility at the compute boundary
 
 The receiver of a scoped request must supply both a verified genesis and an independently established receiving origin to `verify_request`. The previous four-argument form for scoped verification now refuses the request. Recheck the actual scheme and port. A proxy that cannot carry trusted external listener metadata must withhold funded and worker actions. Public lookup and original-job recovery remain separate. A bare Host or forwarding header cannot establish the destination. The legacy unscoped fixture is restricted to the path without a supplied genesis or origin. It provides no scoped admission.
