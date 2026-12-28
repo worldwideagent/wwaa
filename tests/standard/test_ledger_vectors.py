@@ -10,6 +10,7 @@ from wwaa.standard.errors import Refused
 from wwaa.standard.ledger import (
     authority,
     book,
+    causes,
     certificates,
     conflicts,
     forms,
@@ -257,30 +258,59 @@ def reviewed(case, entries):
 
 def continued(case):
     return book.Book.from_checkpoint(case["checkpoint"], case["rows"], case["last_entry"], case["tiles"],
-                                     carried=case.get("carried"), recent=case.get("recent", ()))
+                                     carried=case.get("carried"), recent=case.get("recent", ()),
+                                     matters=case.get("matters", ()))
 
 
 def starts(case):
     if "checkpoint" in case:
         local = continued(case)
-        local.enter(case["next"], rules=case.get("rules"))
+        evidence = causes.Evidence(case["papers"]) if "papers" in case else None
+        local.enter(case["next"], rules=case.get("rules"), evidence=evidence)
         return local.summary()
     decision = reviewed(case, case["entries"])
     return {"may_delete": list(decision.positions)}
 
 
+def proposed(case, group="rules"):
+    known = GROUPS[group].get("records", {})
+
+    def resolve(value):
+        return known[value] if isinstance(value, str) else value
+
+    copies = {name: book.Book(name) for name in case["books"]}
+    answers = []
+    for step in case["steps"]:
+        local = copies[step["book"]]
+        rules = resolve(step.get("rules", case["rules"]))
+        evidence = causes.Evidence(map(resolve, step["shown"]), writers=case.get("writers", ()),
+                                   unproven=(digest(resolve(x)) for x in step.get("unproven", [])),
+                                   doubt=step.get("doubt", False))
+        try:
+            local.enter(resolve(step["entry"]), rules=rules, evidence=evidence)
+            rows = sorted((row for row in local.rows() if row["row"] != "name"), key=canonical)
+            item = {"rows": rows}
+            if "outside" in step["expect"]:
+                item["outside"] = local.outside()
+            answers.append(item)
+        except Refused as refusal:
+            answers.append({"error": refusal.code})
+    return answers
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
+       "rules": proposed, "outside": lambda case: proposed(case, "outside"),
+       "transfers": lambda case: proposed(case, "transfers"), "clearing": lambda case: proposed(case, "clearing"),
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
-CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]
-         if key != "starts" or "papers" not in case]
+CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 780
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 975
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -919,3 +949,129 @@ def test_debt_that_fell_then_rose_and_the_period_another_term_can_check():
             assert refusal.value.code == "EVIDENCE_MISSING"
         else:
             assert not partial.overdue(rows, "other", now, 7200)
+
+
+def _posted(local, case, step):
+    evidence = causes.Evidence(step["shown"], writers=case["writers"])
+    local.enter(step["entry"], rules=step.get("rules", case["rules"]), evidence=evidence)
+
+
+@pytest.mark.parametrize("example", ["a-part-is-more-than-what-is-left", "money-left-although-the-order-was-refused",
+                                     "owner-pays-after-the-record-keeper-did"])
+def test_recheck_every_post_after_starting_from_covered_rows(example):
+    case = next(c for c in GROUPS["outside"]["cases"] if c["id"] == example)
+    local = book.Book(case["books"][0])
+    entries = []
+    for step in case["steps"]:
+        if "error" in step["expect"]:
+            continue
+        if entries:
+            head = dict(GROUPS["starts"]["cases"][0]["checkpoint"], book=local.name,
+                        issued_at=entries[-1]["recorded_at"], **local.summary())
+            if local.outside():
+                head["extensions"] = {"outside/1": local.outside()}
+            tiles = [b64(level[-1]) for level in tree.Tree(map(digest, entries)).levels]
+            saved = book.Book.from_checkpoint(head, reversed(local.rows()), entries[-1], tiles, carried=None,
+                                               recent=entries, matters=reversed(entries))
+            _posted(saved, case, step)
+        _posted(local, case, step)
+        if entries:
+            assert local.summary() == saved.summary()
+            assert local.outside() == saved.outside()
+        entries.append(step["entry"])
+
+
+def test_outside_post_uses_the_copies_that_were_verified():
+    import copy
+
+    case = next(c for c in GROUPS["outside"]["cases"] if c["id"] == "money-leaves")
+    first = case["steps"][0]
+    local = book.Book(first["book"])
+    shown = copy.deepcopy(first["shown"])
+    evidence = causes.Evidence(shown)
+    shown[0]["amount"]["amount"] = "1"
+    before = local.summary()
+    with pytest.raises(Refused) as refusal:
+        local.enter(first["entry"], rules=case["rules"], evidence=causes.Evidence(shown))
+    assert refusal.value.code == "EVIDENCE_MISSING"
+    assert local.summary() == before
+    local.enter(first["entry"], rules=case["rules"], evidence=evidence)
+    assert local.outside() == first["expect"]["outside"]
+
+
+def test_partial_return_requires_the_link_back_to_the_first_deposit():
+    case = next(c for c in GROUPS["outside"]["cases"] if c["id"] == "taken-back-in-two-parts")
+    first, second, last = [s for s in case["steps"] if "error" not in s["expect"]]
+    line = [first["entry"], second["entry"]]
+    local = book.Book(first["book"])
+    for step in (first, second):
+        _posted(local, case, step)
+    head = dict(GROUPS["starts"]["cases"][0]["checkpoint"], book=local.name, **local.summary(),
+                issued_at=line[-1]["recorded_at"], extensions={"outside/1": local.outside()})
+    tiles = [b64(tree.Tree(map(digest, line)).path(1))]
+    short = book.Book.from_checkpoint(head, local.rows(), line[-1], tiles, carried=None)
+    with pytest.raises(Refused) as refusal:
+        _posted(short, case, last)
+    assert refusal.value.code == "EVIDENCE_MISSING"
+    assert short.summary() == local.summary()
+    complete = book.Book.from_checkpoint(head, local.rows(), line[-1], tiles, carried=None, matters=[line[0]])
+    _posted(complete, case, last)
+    _posted(local, case, last)
+    assert complete.summary() == local.summary()
+
+
+@pytest.mark.parametrize("change", ["asset", "exponent", "held", "sender", "owner", "order"])
+def test_check_a_sending_entry_even_after_a_restart(change):
+    import copy
+
+    group = GROUPS["transfers"]["records"]
+    order, sent, accepted = (group[name] for name in ("t1", "o1", "i1"))
+    rules = group["rules"]
+    receiver = book.Book(accepted["book"])
+    prefix = [group["n0"], group["n1"]]
+    for item in prefix:
+        receiver.enter(item, rules=rules, evidence=causes.Evidence([group["wn"]]))
+    head = dict(GROUPS["starts"]["cases"][0]["checkpoint"], book=receiver.name,
+                issued_at=prefix[-1]["recorded_at"], **receiver.summary())
+    path = [b64(level[-1]) for level in tree.Tree(map(digest, prefix)).levels]
+    resumed = book.Book.from_checkpoint(head, receiver.rows(), prefix[-1], path, carried=None, recent=prefix)
+    other = copy.deepcopy(sent)
+    if change == "asset":
+        for p in other["postings"]:
+            p["asset_id"] = "fiat:USD"
+    if change == "exponent":
+        for p in other["postings"]:
+            p["exponent"] = 2
+    if change == "held":
+        for p in other["postings"]:
+            p["part"] = "free"
+    if change == "sender":
+        other["book"] = order["issuer"]
+    if change == "owner":
+        other["to"]["account"] = order["to_account"]
+    if change == "order":
+        other["records"] = [digest(group["t2"])]
+    wrong = copy.deepcopy(accepted)
+    wrong["from"]["entry"] = digest(other)
+    for local in (receiver, resumed):
+        before = local.summary()
+        for papers, reason in (([order, sent], "EVIDENCE_MISSING"), ([other, order], "BINDING_MISMATCH")):
+            with pytest.raises(Refused) as refusal:
+                local.enter(wrong, rules=rules, evidence=causes.Evidence(papers, unproven=[digest(order)]))
+            assert refusal.value.code == reason
+            assert local.summary() == before
+        local.enter(accepted, rules=rules, evidence=causes.Evidence([sent, order], unproven=[digest(order)]))
+    assert resumed.summary() == receiver.summary()
+
+
+def test_only_the_order_can_rely_on_the_sending_books_certificate():
+    group = GROUPS["transfers"]["records"]
+    order, sent, accepted = (group[name] for name in ("t1", "o1", "i1"))
+    receiver = book.Book(accepted["book"])
+    for item in ("n0", "n1"):
+        receiver.enter(group[item], rules=group["rules"], evidence=causes.Evidence([group["wn"]]))
+    evidence = causes.Evidence([order, sent], unproven=[digest(sent)])
+    with pytest.raises(Refused) as refusal:
+        receiver.enter(accepted, rules=group["rules"], evidence=evidence)
+    assert refusal.value.code == "EVIDENCE_MISSING"
+    receiver.enter(accepted, rules=group["rules"], evidence=causes.Evidence([order, sent]))
