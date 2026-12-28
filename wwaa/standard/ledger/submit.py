@@ -79,6 +79,11 @@ class Submissions:
             bound(extends(line, start))
         return line
 
+    def for_change(self, name: str, consents: list[Record], ready: list[Record]) -> None:
+        """Set the rechecked evidence for the membership entry in a rescue proposal."""
+        self._consents[name] = deepcopy(consents)
+        self._ready[name] = deepcopy(ready)
+
     def change(self, term: Record, entry: Record, before: Record, verify: CheckSignature) -> None:
         bound(len(entry["records"]) == 1)
         name, = entry["records"]

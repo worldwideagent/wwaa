@@ -111,6 +111,13 @@ def participants(term: Record) -> set[str]:
     return {*term["writers"], *term["members"], *(term["standby"] or ())}
 
 
+class MissingConsent(Refused):
+    """During recovery a missing consent may still arrive (LDG-061)."""
+
+    def __init__(self):
+        super().__init__("NOT_AUTHORIZED", "A required consent for this book is missing")
+
+
 def consent(term: Record, signatures: list[Record], previous: Record | None, verify: CheckSignature,
             *, proposal: bool = False) -> str | None:
     """Check consent of everyone named, or the narrower LDG-059 promotion rule."""
@@ -127,43 +134,53 @@ def consent(term: Record, signatures: list[Record], previous: Record | None, ver
             authorized(status.current)
         agreed.add(record["issuer"])
     if proposal or new_member is not None:
-        authorized(previous is not None and len(agreed.intersection(previous["members"])) >= previous["quorum"])
+        authorized(previous is not None)
+        if len(agreed.intersection(previous["members"])) < previous["quorum"]:
+            raise MissingConsent()
     if new_member is not None:
-        authorized(new_member in agreed)
+        required = {new_member}
     else:
         required = participants(term)
         if term["carried"]:
             required.add(term["carried"]["keeper"])
-        authorized(required <= agreed)
+    if not required <= agreed:
+        raise MissingConsent()
     return new_member
 
 
-def _statement(item: Record, kind: str, subject: Record, history: Record, term: Record, name: str) -> None:
-    eligible = term["standby"] if kind == "rescue" else term["members"]
+def check_statement(item: Record, kind: str, subject: Record, history: Record, term: Record, name: str) -> None:
+    eligible = term["standby"] if kind in ("rescue", "rescue-seen") else term["members"]
     check(item, "wwap.cosign")
     bound(item["statement"] == kind and item["subject"] == name and item["book"] == subject["book"]
           and item["term"] == term["term"] and item["size"] == history["size"] and item["root"] == history["root"])
-    authorized(item["issuer"] in eligible)
+    authorized(eligible is not None and item["issuer"] in eligible)
     if kind in ("checkpoint", "turn"):
         bound(item["epoch"] == subject["epoch"])
     if kind == "ready":
         bound(item["epoch"] == "0")
 
 
-def votes(kind: str, subject: Record, history: Record, term: Record, statements: list[Record],
-          verify: CheckSignature) -> dict[str, set[str]]:
-    """Count distinct members in each epoch or rescue round under LDG-014."""
-    groups: dict[str, set[str]] = defaultdict(set)
+def checked_votes(kind: str, subject: Record, history: Record, term: Record, statements: Iterable[Record],
+                  verify: CheckSignature) -> Iterable[Record]:
+    """Yield the statements that count now, after checking their subject and signers."""
     name = digest(subject)
     for item in statements:
-        _statement(item, kind, subject, history, term, name)
+        check_statement(item, kind, subject, history, term, name)
         status = verify(item)
         if status is None:
             continue
         if kind in ("stop", "rescue"):
             authorized(status.identity_key)
         if status.current or kind == "turn":
-            groups[item["epoch"]].add(item["issuer"])
+            yield item
+
+
+def votes(kind: str, subject: Record, history: Record, term: Record, statements: list[Record],
+          verify: CheckSignature) -> dict[str, set[str]]:
+    """Count distinct members in each epoch or rescue round under LDG-014."""
+    groups: dict[str, set[str]] = defaultdict(set)
+    for item in checked_votes(kind, subject, history, term, statements, verify):
+        groups[item["epoch"]].add(item["issuer"])
     return groups
 
 
@@ -195,10 +212,16 @@ def check_change(previous: Record, term: Record, entry: Record, history: Record,
     bound(term["rescue"] is None and term["book"] == entry["book"] and entry["position"] == history["size"])
     check_entry(term, entry)
     promoted = consent(term, consents, previous, verify, proposal=True)
+    check_ready(term, history, ready, verify, promoted)
+
+
+def check_ready(term: Record, history: Record, ready: list[Record], verify: CheckSignature,
+                promoted: str | None = None) -> None:
+    """Each new member holds the history and a quorum checked it from the start."""
     prepared, complete = set(), set()
     name = digest(term)
     for item in ready:
-        _statement(item, "ready", term, history, term, name)
+        check_statement(item, "ready", term, history, term, name)
         status = verify(item)
         authorized(status is not None and status.current)
         prepared.add(item["issuer"])

@@ -68,7 +68,7 @@ def _members(book: str, term: Record, proof: Record, tip: Record) -> None:
     groups.check_entry(term, entry)
 
 
-def _rescue(book: str, previous: Record, term: Record, proof: Record, verify: CheckSignature) -> tuple[int, int]:
+def check_rescue(book: str, previous: Record, term: Record, proof: Record, verify: CheckSignature) -> tuple[int, int]:
     """A rescue either finishes an existing change or names the halted history itself."""
     authorized(previous["standby"] is not None)
     rescue = term["rescue"]
@@ -76,23 +76,37 @@ def _rescue(book: str, previous: Record, term: Record, proof: Record, verify: Ch
     stops = proof["old_cosigns"]
     authorized(bool(stops))
     if rescue:
-        authorized(groups.participants(term) <= groups.participants(previous) and term["rules"] == previous["rules"])
         start = rescue["from"]
     else:
         start = stops[0]
         _members(book, term, proof, start)
-    # A stop reports the highest valid epoch each old member knows.
-    # The same member still counts only once, across all those epochs.
-    stopped = groups.votes("stop", term, start, previous, stops, verify)
-    members = set().union(*stopped.values())
-    authorized(len(members) > len(previous["members"]) - previous["quorum"])
-    if rescue:
-        named = set(rescue["old_members"])
-        bound(all(item["issuer"] in named for item in stops))
-        authorized(members == named)
+    members = check_stops(previous, term, start, stops, verify)
     rounds = groups.votes("rescue", term, start, previous, proof["standby_cosigns"], verify)
     authorized(any(len(people) >= previous["standby_quorum"] for people in rounds.values()))
-    return int(start["size"]), len(members)
+    return int(start["size"]), members
+
+
+def old_members(previous: Record, term: Record) -> set[str]:
+    """A rescue without a planned change can neither add outsiders nor change rules."""
+    authorized(groups.participants(term) <= groups.participants(previous) and term["rules"] == previous["rules"])
+    named = set(term["rescue"]["old_members"])
+    authorized(named <= set(previous["members"]) and len(named) > len(previous["members"]) - previous["quorum"])
+    return named
+
+
+def check_stops(previous: Record, term: Record, start: Record, stops: list[Record], verify: CheckSignature,
+                *, pending: bool = False) -> int:
+    """Count each old member once across all its reported epochs."""
+    stopped = groups.votes("stop", term, start, previous, stops, verify)
+    members = set().union(*stopped.values())
+    if term["rescue"]:
+        named = old_members(previous, term)
+        bound(term["rescue"]["from"] == start and all(item["issuer"] in named for item in stops))
+        require(members == named, "EVIDENCE_MISSING" if pending else "NOT_AUTHORIZED",
+                "An old member's stop statement is missing")
+    else:
+        authorized(len(members) > len(previous["members"]) - previous["quorum"])
+    return len(members)
 
 
 def coverage(certificate: Record, book: str, *, verify: CheckSignature, known: Record | None = None,
@@ -130,7 +144,7 @@ def coverage(certificate: Record, book: str, *, verify: CheckSignature, known: R
                 _members(book, new, proof, tip)
                 start = int(tip["size"])
             else:
-                start, participants = _rescue(book, term, new, proof, verify)
+                start, participants = check_rescue(book, term, new, proof, verify)
                 rescues.append((new["term"], len(term["members"]), term["quorum"], participants))
         term = new
     require(term is not None, "EVIDENCE_MISSING", "No accepted term for this certificate")

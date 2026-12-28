@@ -46,12 +46,14 @@ def _fresh(condition: bool) -> None:
 class Member:
     """Check one proposal at a time. Supply a verifier using the member's current knowledge."""
 
+    _role = "members"
+
     def __init__(self, identity: str, term: Record, *, verify: CheckSignature,
                  held: Sequence[Record] = (), covered: str | None = None,
                  made: Iterable[Record] = (), forked: Iterable[str] = (), halted: Record | None = None):
         self.identity = identity
         self.term = deepcopy(check(term, "wwap.book"))
-        authorized(identity in term["members"])
+        authorized(identity in (term[self._role] or ()))
         self.verify = verify
         self.book = term["book"] or digest(term)
         self.received = Submissions(self.book)
@@ -77,6 +79,14 @@ class Member:
         self._granted: dict[tuple, list[datetime]] = {}
         self._proofs: dict[str, dict[str, Record]] = {}
         self.forked = set(forked)
+        self._stopped: Record | None = None
+        self._stop_epoch = 0
+        self._rescued: str | None = None
+
+    def _open(self) -> None:
+        # Also applies to repeated requests for an earlier statement.
+        _ended(self._stopped is not None)
+        authorized(self._role == "members")
 
     def _term(self, record: Record) -> None:
         bound(record["book"] == self.book)
@@ -103,7 +113,7 @@ class Member:
         """Snapshot for LDG-011. Save the decision locally before publishing this note."""
         return {"term": self.term["term"], "epoch": str(self.epoch), "promised": str(self.promised),
                 "confirmed": history(self.entries[:self.confirmed]), "seen": history(self.entries),
-                "subject": self._subject, "stopped": None, "rescue_round": None, "rescue_seen": None,
+                "subject": self._subject, "stopped": deepcopy(self._stopped), "rescue_round": None, "rescue_seen": None,
                 "rescue_locked": None}
 
     def _times(self, paused: str) -> list[datetime | None]:
@@ -156,6 +166,7 @@ class Member:
 
     def see(self, head: Record, at: datetime, *, entries: Iterable[Record] = (), papers: Record | None = None) -> str:
         """Check the proposed state against every new entry before giving seen."""
+        self._open()
         check(head, "wwap.checkpoint")
         if ("seen", digest(head)) in self._voted and not self._past_end(head):
             return self._say("seen", head)
@@ -181,6 +192,7 @@ class Member:
 
     def confirm(self, head: Record, seen: Iterable[Record], *, issued_at: str | None = None) -> str:
         """Check this member's own vote and a quorum on this exact checkpoint."""
+        self._open()
         check(head, "wwap.checkpoint")
         name = digest(head)
         if ("checkpoint", name) in self._voted and not self._past_end(head):
@@ -205,6 +217,7 @@ class Member:
 
     def resign(self, statement: Record) -> str:
         """Digest eligible for a repeat with identity keys alone (LDG-021)."""
+        authorized(self._role == "members")
         check(statement, "wwap.cosign")
         bound(statement["issuer"] == self.identity and statement["statement"] == "checkpoint"
               and statement["book"] == self.book and digest(statement) in self._made)
@@ -233,6 +246,9 @@ class Member:
         writers = term["writers"] if head["epoch"] != "0" else term["writers"][:1]
         authorized(head["writer"] in writers and self.verify(head) is not None)
         votes = self._quorum("checkpoint", head, confirmations, term)
+        if self._rescued:
+            require(extends(self.entries, head), "BOOK_CONFLICT", "A rescue left out a covered history")
+            raise Refused("EPOCH_ENDED", "A rescue ended this term")
         if previous:
             self._ending.add(head["issued_at"])
         if head["issued_at"] > (self.covered or ""):
@@ -319,6 +335,7 @@ class Member:
         pending dates the still-unentered record passed to the writer. fault
         dates the contradiction. ended dates a writer's own EPOCH_ENDED.
         """
+        self._open()
         check(turn, "wwap.turn")
         start = turn["start"]
         if ("turn", digest(turn)) in self._voted and not self._past_end(start):
@@ -364,6 +381,7 @@ class Member:
     def follow(self, turn: Record, votes: Iterable[Record], *, entries: Iterable[Record] = (),
                papers: Record | None = None) -> None:
         """Adopt a proven turn. Preserve a promise made to a still higher epoch."""
+        _ended(self._rescued is not None)
         check(turn, "wwap.turn")
         self._term(turn)
         authorized(turn["writer"] in self.term["writers"] and self.verify(turn) is not None)

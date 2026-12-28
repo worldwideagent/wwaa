@@ -9,6 +9,7 @@ from typing import Protocol
 
 from ..encoding import canonical
 from ..records import Record
+from .submit import history
 
 _NORMAL = ("checkpoint", "seen", "turn")
 
@@ -21,6 +22,16 @@ class Place(Protocol):
 
     def replace(self, expected: str | None, text: str) -> bool:
         """Write durably if the text still equals expected, in one step."""
+
+
+def initial(term: Record) -> Record:
+    """The first note of a new member or standby, before consent (LDG-011).
+
+    Never use this to replace a missing note after a restart.
+    """
+    return {"term": term["term"], "epoch": "0", "promised": "0",
+            "confirmed": history(()), "seen": history(()), "subject": None,
+            "stopped": None, "rescue_round": None, "rescue_seen": None, "rescue_locked": None}
 
 
 def publish(place: Place, accepted: Record | None, wanted: Record) -> bool:
