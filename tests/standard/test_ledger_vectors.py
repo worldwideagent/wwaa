@@ -17,6 +17,7 @@ from wwaa.standard.ledger import (
     replacements,
     results,
     routes,
+    states,
 )
 from wwaa.standard.mesh import tree
 
@@ -155,16 +156,27 @@ def comparison(case):
     return {"do": conflicts.compare_holders(case["relied"], replies, large_credit=case.get("waits", False))}
 
 
+def name_rows(count):
+    for i in range(count):
+        yield {"row": "name", "name": raw_digest(str(i).encode()), "position": str(i), "until": None}
+
+
+def state(case):
+    if "count" in case:
+        return {"state": states.build(name_rows(case["count"])).summary()}
+    return {"row": states.row_at(case["state"], case["key"], case["nodes"])}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
-       "conflicts": conflict, "comparisons": comparison}
+       "conflicts": conflict, "comparisons": comparison, "states": state}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 529
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 543
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -366,3 +378,61 @@ def test_entry_faults_in_a_later_term_are_not_confined_to_an_earlier_term():
     one, two = case["first"], case["second"]
     later = conflicts.compare(one, two, confirmed_term="1", covered_in=("1", "1"))
     assert later == conflicts.Finding(True, True)
+
+
+@pytest.mark.parametrize("case", [pytest.param(c, id=c["id"]) for c in GROUPS["states"]["cases"]
+                                  if "row" in c["expect"]])
+def test_make_a_row_proof(case):
+    rows = list(name_rows(int(case["state"]["count"])))
+    book = states.build(reversed(rows))
+    assert book.summary() == case["state"]
+    assert book.proof(case["key"]) == case["nodes"]
+
+
+def test_all_six_row_keys():
+    from wwaa.standard.encoding import canonical
+
+    account = raw_digest(b"account")
+    book = raw_digest(b"book")
+    asset = {"asset_id": "fiat:EUR", "exponent": 6}
+    each = [
+        (dict(row="balance", account=account, part="free", **asset), dict(delta="-3")),
+        (dict(row="name", name=raw_digest(b"payment")), dict(position="0", until=None)),
+        (dict(row="spent", identity=account, key_id="k" + "1" * 32, **asset),
+         dict(delta="3", until="2027-03-20T00:00:00Z")),
+        (dict(row="limit", book=book, **asset), dict(amount="0")),
+        (dict(row="book", book=book), dict(sent="1", returned="0", refused="0", open=["0"])),
+        (dict(row="transit", book=book, sequence="1"), dict(account=account, amount="3", **asset)),
+    ]
+    tree = states.build(key | value for key, value in each)
+    for key, value in each:
+        name = raw_digest(canonical(key))
+        assert states.row_key(key) == states.row_key(key | value) == name
+        assert states.row_at(tree.summary(), name, tree.proof(name)) == raw_digest(canonical(key | value))
+    with pytest.raises(Refused, match="Duplicate"):
+        key, value = each[0]
+        states.build([key | value, key | {"delta": "1"}])
+
+
+def test_row_proof_binds_the_key_and_the_state():
+    rows = list(name_rows(400))
+    book = states.build(rows)
+    key = states.row_key(rows[0])
+    nodes = book.proof(key)
+    assert len(nodes) > 1
+    newer = states.build([rows[0] | {"position": "400"}, *rows[1:]])
+    for summary, wrong in [(newer.summary(), nodes), (book.summary(), nodes + [""]),
+                           (book.summary(), nodes[1:]), (book.summary(), nodes[:-1])]:
+        with pytest.raises(Refused) as refusal:
+            states.row_at(summary, key, wrong)
+        assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_row_leaf_has_exactly_one_pair_per_key_in_order():
+    rows = list(name_rows(2))
+    key = states.row_key(rows[0])
+    node = unb64(states.build(rows).proof(key)[0])
+    for wrong in (node + b"x", node[:129] + node[1:129], node[:1] + node[129:] + node[1:129], node[:-128]):
+        with pytest.raises(Refused) as refusal:
+            states.row_at({"count": "2", "root": raw_digest(wrong)}, key, [b64(wrong)])
+        assert refusal.value.code == "BINDING_MISMATCH"
