@@ -582,6 +582,28 @@ def test_a_free_service_has_no_receipt(seller, buyer):
     assert buyer.lookup(place.desk, acceptance)["content"] == reply["content"]
 
 
+@pytest.mark.parametrize("by_input", [False, True])
+def test_zero_price_matches_the_free_providers_manifest(seller, buyer, by_input):
+    def set_up(desk):
+        price = (lambda text: credit("0.00")) if by_input else None
+        desk.service("check", price=price)(lambda text: text)
+    place = seller(set_up, rails=[])
+    manifest = place.desk.manifest()
+    request = buyer.request(place.desk)
+    quote = buyer.send(place.desk, "quote", request)["record"]
+    assert quote["rail"] == "none" and quote["price"]["amount"] == "0"
+    exchange.check_quote(request["record"], quote, buyer.net.clock.now(), manifest["assets"])
+
+
+def test_price_function_cannot_quote_an_unlisted_asset_even_at_zero(seller, buyer):
+    def set_up(desk):
+        desk.service("check", price=lambda text: Money.units(0, "test:other", exponent=0))(lambda q: q)
+    place = seller(set_up, rails=[TestCredit()])
+    with pytest.raises(ValueError, match="test:other"):
+        place.desk.handle("quote", buyer.request(place.desk))
+    assert place.store.rows("SELECT * FROM sales_quotes") == []
+
+
 def test_a_price_can_depend_on_the_input(seller, buyer):
     def set_up(desk):
         @desk.service("count", price=lambda text: Money.units(len(text.split()), "test:credit"))
@@ -1597,8 +1619,9 @@ def test_the_manifest_says_what_a_service_is(seller, buyer):
     elsewhere = [{"rail": "prepaid", "record_keeper": place.party.id}]  # It does not matter for a free service
     assert buyer.quote(place.desk, "b", media_type="text/markdown", payment=elsewhere)["terms"]["retain_seconds"] == 60
     free = seller(lambda desk: desk.service("b")(lambda q: q), "free", rails=[prepaid()]).desk.manifest()
-    # Whoever sells nothing says nothing about money.
-    assert ([item["service_id"] for item in free["services"]], free["assets"]) == (["b"], [])
+    # A zero amount still needs the advertised asset and exponent (WIR-007, WIR-050).
+    assert [item["service_id"] for item in free["services"]] == ["b"]
+    assert free["assets"] == [{"asset_id": "test:credit", "exponent": 2}]
     assert free["payment"] == [{"rail": "none", "record_keeper": free["issuer"]}]
 
 

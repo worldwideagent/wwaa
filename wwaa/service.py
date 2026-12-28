@@ -1170,8 +1170,12 @@ class Service(_Party):
         if not prices or not payment:
             payment = [{"rail": "none", "record_keeper": self.identity}]
         seconds = max([offer.terms["deliver_within_seconds"] for offer in self._offers.values()], default=300)
+        # A free quote still carries money with an asset and exponent (WIR-007, WIR-050).
+        # Do not advertise an unused payment rail's assets on a free-only provider.
+        if not prices or not exponents:
+            exponents = {"test:credit": 2} if services else {}
         assets = [{"asset_id": name, "exponent": exponent} for name, exponent in sorted(exponents.items())]
-        return services, seconds, assets if prices else [], payment
+        return services, seconds, assets, payment
 
     # Quotes
 
@@ -1199,15 +1203,15 @@ class Service(_Party):
         return self._quoted(self._decide(lambda tx: self._keep_quote(tx, quote, given, offer, at)))
 
     def _new_quote(self, request: Record, manifest: Record, offer: _Offer, price: Money | None, at: datetime) -> Record:
-        if price is None or not price:
-            asset = price.asset if price is not None else ("test:credit", 2)
-            if manifest["assets"] and price is None:
-                asset = asset_of(manifest["assets"][0])
-            price, rail, keeper = Money.units(0, asset[0], exponent=asset[1]), "none", self.identity
+        if price is None:
+            asset, exponent = asset_of(manifest["assets"][0])
+            price = Money.units(0, asset, exponent=exponent)
+        if price.asset not in map(asset_of, manifest["assets"]):
+            raise ValueError(f"The price of {offer.service_id} is in {price.asset_id} with the exponent "
+                             f"{price.exponent}. The manifest does not list that, so no caller could accept it")
+        if not price:
+            rail, keeper = "none", self.identity
         else:
-            if price.asset not in map(asset_of, manifest["assets"]):
-                raise ValueError(f"The price of {offer.service_id} is in {price.asset_id} with the exponent "
-                                 f"{price.exponent}. The manifest does not list that, so no caller could accept it")
             way = self._choose_rail(price, request["payment"], offer.sources)
             rail, keeper = way.name, way.record_keeper(self.identity)
             if keeper == self.identity and self.store.restart.pending(SELLING):

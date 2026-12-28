@@ -68,9 +68,9 @@ can be selected separately with `-m slow` or excluded with `-m "not slow"`.
 
 ## Check a live purchase with a Go peer
 
-[The peer](https://github.com/worldwideagent/wwaa-node/blob/455fd4ce7b301bb0d1a77b8d8501519effcb3976/internal/wwap/core_peer_test.go)
+[The peer](https://github.com/worldwideagent/wwaa-node/blob/d8a78092c187cfe5e27c01b60d87f29919c3271f/internal/wwap/core_peer_test.go)
 is a test program from the separate Go implementation. Use a local checkout
-of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/455fd4ce7b301bb0d1a77b8d8501519effcb3976)
+of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/d8a78092c187cfe5e27c01b60d87f29919c3271f)
 at `../wwaa-node`, Go 1.27, and the Python test dependencies. Run from the
 root of this SDK checkout. The test uses the draft package here.
 
@@ -80,11 +80,13 @@ peer_dir=$(mktemp -d)
 WWAA_CORE_PEER="$peer_dir/core.test" python -m pytest -q tests/test_live_core.py
 ```
 
-All three tests use real signatures, fresh identities, temporary stores
-and HTTPS on IPv4 loopback. Each peer computes the digests of the quote,
-acceptance, answer, receipt and raw content. The driver compares them.
-Each purchase must cost 40 units of `test:credit` at exponent 2. These
-units have no value.
+Each of the three scenarios runs twice over HTTPS on IPv4 loopback with
+fresh identities and real signatures. One exchange costs 40 units of
+`test:credit` at exponent 2. The other uses rail `none`, no payees and
+no receipt. These units have no value. Even the zero amount needs an asset
+and exponent in the provider's manifest (WIR-007 and WIR-050). Each peer
+computes the digests of the quote, acceptance, answer, raw content and any
+receipt. The driver compares them.
 
 - Go buys an echo from Python. Reusing a lookup nonce fails. Repeating
   the acceptance returns the same decision. Another key cannot spend the
@@ -101,7 +103,7 @@ service on one machine, without mesh discovery or an external record keeper.
 
 ## Repeat the interrupted purchase on two hosts
 
-Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/1c1b7b75838c344540260c47901baf1aa60ed4c4/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
+Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/d8a78092c187cfe5e27c01b60d87f29919c3271f/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
 on 192.0.2.2 and the Python provider on 192.0.2.1. Keep the machines on a
 private segment with no outside routes. Give them separate writable stores and
 a trusted console on each. Only this explicit test command opens ports 8443
@@ -121,6 +123,9 @@ go test -c -o core.test ./internal/wwap
 WWAA_CORE_ROLE=recover-on-segment ./core.test -test.run '^TestCoreHTTPS$' -test.timeout=180s
 ```
 
+For the free example, add `--free` to the provider command and set
+`WWAA_CORE_RAIL=none` alongside `WWAA_CORE_ROLE` on the caller.
+
 1. Pass the first JSON line from the provider to the caller on standard input.
    It gives the test address, identity and TLS trust anchor.
 2. On accepting the request the provider commits the sale. The worker exits
@@ -128,10 +133,11 @@ WWAA_CORE_ROLE=recover-on-segment ./core.test -test.run '^TestCoreHTTPS$' -test.
    second line the same way. The identity stays the same. The port and
    certificate change.
 3. Pass the caller's single JSON result line back to the provider. This line
-   contains five digests. Keep all application data on the HTTPS connection.
+   contains five digests for a paid purchase. For a free one it contains four
+   digests and an empty receipt string. Keep all application data on HTTPS.
 4. Require both programs to report `PASS` and exit successfully. The provider
-   checks all five digests, one logged effect, one completed sale at 0.40 test
-   credits and no amount still chargeable.
+   checks the digests, one logged effect, the expected charge and no amount
+   still chargeable.
 
 A local controller can relay those three lines between the consoles. This
 trial uses direct addresses. It does not test mesh discovery, a second record
