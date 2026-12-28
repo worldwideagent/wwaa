@@ -983,7 +983,9 @@ class Hold:
         if record in dispute.previous_answers or dispute.answers.get(issuer) == record:
             return self._done(new)
         require(bool(new._undecided(dispute_id)), "NOT_CURRENT", "This dispute has ended")
-        if issuer == dispute.issuer and not dispute.renewed:
+        # A new hearing adds the issuer to the people a decision waits for.
+        # The deadline for that person's evidence stays at the new midpoint.
+        if issuer == dispute.issuer:
             require(new._clock < dispute.heard_until, "NOT_CURRENT", "The time for later evidence has passed")
             dispute.again = list(dispute.answers)
         else:

@@ -13,14 +13,14 @@ This package follows the [draft of the WWAP documents](https://github.com/worldw
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 0f0bb09](https://github.com/worldwideagent/wwaa-spec/tree/0f0bb090cfaa0950d162589c4e02818c1132741b/standard).
+This checkout uses [WWAP draft 35eafeb](https://github.com/worldwideagent/wwaa-spec/tree/35eafeb65f9a738b91cd5d45cb1e519433da31ea/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Published cases | What the tests exercise |
 | --- | ---: | --- |
 | Core | 848 | Records, authority, money, signed decisions, recovery after reply loss |
-| Trade | 893 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
+| Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,281 | Publication, copying, discovery, withdrawals, reports and local choices |
 
 Run from the root of this checkout with the Python test dependencies installed.
