@@ -34,21 +34,34 @@ new = withdraw(offer, 2, lambda msg: sign2(offer["issuer"], msg))
 manifest = json.dumps({"service_catalog": [json.loads(old), json.loads(new)]}).encode()
 origins = ["https://offers.example"]
 trusted = [check1]
-directory = Directory(lambda issuer, msg, sig: any(
-    check(issuer, msg, sig) for check in trusted
-))
+
+def verify(issuer, msg, sig):
+    return any(check(issuer, msg, sig) for check in trusted)
+
+def restart(previous):
+    return Directory.restore(previous.snapshot(), verify,
+                             incomplete=previous.incomplete,
+                             dropped=previous.dropped,
+                             unreadable=previous.unreadable)
 
 def show():
     page = directory.search("refund.examine", audience="demo", observer="reader",
                             scope="demo:refund", now=10, trials=True)
     print(len(page.matches), page.complete, page.reasons)
 
+directory = Directory(verify)
 directory.refresh(origins, lambda url: manifest, all_sources=True)
 show()
 trusted.append(check2)
 directory.key_accepted()
 show()
+directory = restart(directory)
+show()
 directory.refresh(origins, lambda url: manifest, all_sources=True)
+show()
+directory = restart(directory)
+replay = directory.ingest(old)
+assert replay == "STALE"
 show()
 PY
 ```
@@ -58,16 +71,25 @@ The columns show the match count, whether the answer is complete, and the reason
 ```text
 1 True ()
 1 False ('new_key',)
+1 False ('handover',)
+0 True ()
 0 True ()
 ```
 
-The middle answer still lists the offer. Check `page.complete` before relying
+Both incomplete answers still list the offer. Check `page.complete` before relying
 on a match or an empty result. Call `key_accepted()` whenever the reader starts
 accepting previously refused signatures. Use `all_sources=True` only when
 the list includes every source, including those of a predecessor. A later
 refresh must finish reading all of them to clear this gap. Here that refresh
-finds the withdrawal. See [the regression test](tests/test_services.py) for
-interrupted reads and restarts.
+finds the withdrawal. The second restart retains it, so replaying the old
+offer cannot bring it back.
+
+`restart` simulates a handover in memory. For a real restart, save the four
+[directory values](#state-hand-over-and-local-limits) together in private,
+authenticated storage protected against rollback. The records alone cannot
+tell the next reader that it still needs to check for a withdrawal. Keep the
+source list and authentication policy separately. The directory snapshot
+omits source failures. Retry any failed reads before relying on the result.
 
 ### Generate a starter kit
 
