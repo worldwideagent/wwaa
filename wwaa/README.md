@@ -265,6 +265,23 @@ reader checks the exact revision. The same steps repeat for its withdrawal.
 An unrelated topic returns neither record. The two readers use only the
 holder's initial card.
 
+You can repeat this with the independent Go node as the holder. Use Go 1.27
+and a checkout of [wwaa-node at 5c74cac](https://github.com/worldwideagent/wwaa-node/tree/5c74cac12c0b0b75c3908562e9d10ba79a6b5c1a)
+at `../wwaa-node`. The extra test starts the executable on loopback with a
+temporary data directory and a fresh private mesh.
+
+```sh
+holder_dir=$(mktemp -d)
+(cd ../wwaa-node && go build -o "$holder_dir/wwaa-node" ./cmd/wwaa-node)
+WWAA_MESH_NODE="$holder_dir/wwaa-node" python -m pytest -q tests/test_mesh_segment.py
+```
+
+Both holders answer alone. The Python directory completes its region
+lookup and covers listing queries. The new ordinary Go holder has yet to
+establish coverage under MSH-037. Expect one answer with one covering
+group for the directory and one answer with zero covering groups for the
+ordinary holder. Neither case proves that an offer exists everywhere.
+
 To separate the roles, install this draft on each host. Use an isolated
 test network with synchronized clocks. Let the holder talk to both peers,
 and keep the reader and publisher apart. Replace the example addresses with
@@ -278,6 +295,12 @@ python tests/test_mesh_segment.py --role holder --address 192.0.2.1
 python tests/test_mesh_segment.py --role publisher --address 192.0.2.2
 python tests/test_mesh_segment.py --role reader
 ```
+
+For the Go run, append `--go-holder "$holder_dir/wwaa-node"` to the
+holder command on that host. It runs the node with a fresh private mesh
+and confirms participation on the specified isolated address. The handoffs
+stay the same. Only the holder reads its local pack. The reader still
+verifies the signed records over HTTPS.
 
 Pass one line of JSON at a time using a separate console. Keep the first
 line from the holder, its invitation. Give it to the publisher. Then follow
