@@ -245,14 +245,26 @@ def covered(case, entries):
     local = book.Book(entries[0]["book"])
     for e in entries:
         local.enter(e)
-    return dict(template, book=local.name, issued_at=case["covered"], **local.summary())
+    head = dict(template, book=local.name, issued_at=case["covered"], **local.summary())
+    if local.outside():
+        head["extensions"] = {"outside/1": local.outside()}
+    return head
 
 
 def reviewed(case, entries):
     return retention.review(covered(case, entries), entries, keep_seconds=case["keep_seconds"])
 
 
+def continued(case):
+    return book.Book.from_checkpoint(case["checkpoint"], case["rows"], case["last_entry"], case["tiles"],
+                                     carried=case.get("carried"), recent=case.get("recent", ()))
+
+
 def starts(case):
+    if "checkpoint" in case:
+        local = continued(case)
+        local.enter(case["next"], rules=case.get("rules"))
+        return local.summary()
     decision = reviewed(case, case["entries"])
     return {"may_delete": list(decision.positions)}
 
@@ -264,11 +276,11 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]
-         if key != "starts" or "keep_seconds" in case]
+         if key != "starts" or "papers" not in case]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 766
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 780
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -744,3 +756,166 @@ def test_review_requires_the_whole_history_and_a_sufficient_period():
     with pytest.raises(Refused) as refusal:
         retention.review(head, entries, keep_seconds=keep - 1)
     assert refusal.value.code == "MALFORMED"
+
+
+@pytest.mark.parametrize("size", [1, 15, 16, 17, 31, 32, 255, 256, 257, 272, 4095, 4096, 4097])
+def test_resume_from_the_final_path_across_tile_boundaries(size):
+    names = [raw_digest(str(i).encode()) for i in range(size + 19)]
+    prefix = tree.Tree(names[:size])
+    path = prefix.path(size - 1)
+    local = tree.RunningRoot.resume(names[size - 1], size, path, prefix.root)
+    assert (local.count, local.root) == (size, prefix.root)
+    for name in names[size:]:
+        local.add(name)
+    assert (local.count, local.root) == (len(names), tree.Tree(names).root)
+    for changed in [path[:-1], path + b"0", bytes([path[0] ^ 1]) + path[1:]]:
+        with pytest.raises(Refused) as refusal:
+            tree.RunningRoot.resume(names[size - 1], size, changed, prefix.root)
+        assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_show_where_the_copy_started_after_a_refusal_and_an_append():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "continue-from-a-state")
+    rows = list(reversed(json.loads(json.dumps(case["rows"]))))
+    local = continued(dict(case, rows=rows))
+    for row in rows:
+        row.clear()
+    assert local.checked_from == int(case["checkpoint"]["size"])
+    before = local.summary()
+    with pytest.raises(Refused):
+        local.enter(case["last_entry"])
+    assert local.summary() == before
+    local.enter(case["next"])
+    assert local.summary() == case["expect"]
+    assert local.checked_from == int(case["checkpoint"]["size"])
+    assert book.Book(local.name).checked_from == 0
+
+
+def test_short_reader_verifies_which_history_it_has():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "refusal-with-all-older-entries")
+    first, *rest = case["recent"]
+    for recent in [[first, *rest[1:]], [dict(first, nonce="another"), *rest], [*rest, first]]:
+        with pytest.raises(Refused) as refusal:
+            continued(dict(case, recent=recent))
+        assert refusal.value.code == "BINDING_MISMATCH"
+    complete = continued(case)
+    complete.enter(case["next"])
+    assert complete.summary() == case["expect"]
+    for suffix in ([], rest):
+        short = continued(dict(case, recent=suffix))
+        before = short.summary()
+        with pytest.raises(Refused) as refusal:
+            short.enter(case["next"])
+        assert refusal.value.code == "EVIDENCE_MISSING"
+        assert short.summary() == before
+
+
+def test_start_requires_a_matching_outside_summary():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "return-with-the-earlier-entry")
+    local = continued(case)
+    checkpoint = case["checkpoint"]
+    assert local.outside() == checkpoint["extensions"]["outside/1"]
+    hidden = {k: v for k, v in checkpoint.items() if k != "extensions"}
+    with pytest.raises(Refused) as refusal:
+        continued(dict(case, checkpoint=hidden))
+    assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_short_reader_at_the_last_position_of_a_term():
+    case = next(c for c in GROUPS["rebuilds"]["cases"] if c["id"] == "everything-found")
+    line = sorted(case["entries"], key=lambda e: int(e["position"]))
+    current, after = line[-2:]
+    head = case["checkpoints"][1]
+    start = book.Book(current["book"])
+    for entry in line[:-1]:
+        start.enter(entry)
+    prefix = dict(head, term="0", **start.summary())
+    tiles = [b64(tree.Tree(map(digest, line[:-1])).path(len(line) - 2))]
+    local = book.Book.from_checkpoint(prefix, start.rows(), current, tiles, carried=None)
+    with pytest.raises(Refused) as refusal:
+        local.enter(after)
+    assert refusal.value.code == "EPOCH_ENDED"
+    local.enter(after, next_term=current["records"][0])
+    assert local.summary()["root"] == head["root"]
+
+
+def test_restore_the_opening_before_the_checkpoint_and_retry_at_the_exact_boundary():
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "first-account-of-the-day-was-opened-before")
+    first, second = case["recent"]
+    full = book.Book(first["book"])
+    for entry in (first, second):
+        full.enter(entry)
+    restarted = continued(case)
+    short = continued(dict(case, recent=[second]))
+    assert short.summary() == restarted.summary() == full.summary()
+    end = parse_time(second["recorded_at"]) + timedelta(days=1)
+    for copy in (full, restarted, short):
+        before = copy.summary()
+        for gap in (86280, 1, 1, 0):
+            at = format_time(end - timedelta(seconds=gap))
+            next_entry = dict(case["next"], recorded_at=at,
+                              names=[dict(n, until=at) for n in case["next"]["names"]])
+            if gap:
+                with pytest.raises(Refused) as refusal:
+                    copy.enter(next_entry, rules=case["rules"])
+                if copy is short:
+                    assert refusal.value.code == "EVIDENCE_MISSING"
+                else:
+                    assert refusal.value.code == "BUSY"
+                    assert refusal.value.problem()["retry_after_seconds"] == gap
+                assert copy.summary() == before
+            else:
+                copy.enter(next_entry, rules=case["rules"])
+    assert short.summary() == restarted.summary() == full.summary()
+
+
+def test_group_without_a_balance_counts_the_entry_that_opens_an_account():
+    from wwaa.standard.ledger import usage
+
+    case = next(c for c in GROUPS["starts"]["cases"] if c["id"] == "strangers-of-the-day-count-from-a-state-too")
+    entry = case["next"]
+    sender = entry["by"]
+    credit = dict(case["recent"][0]["postings"][-1], account=sender)
+    opening = dict(entry, postings=[credit])
+    before = usage.activity({}, opening)
+    assert before.who == "" and before.opens == {sender}
+    after = usage.activity({("balance", sender, "free", *records.asset_of(credit)): credit}, opening)
+    assert after.who == sender and not after.opens
+    refund = dict(opening, results=[{"type": "wwap.receipt", "caller": sender}])
+    assert not usage.activity({}, refund).opens
+    assert usage.activity({}, dict(refund, results=[{"type": "wwap.receipt"}])).opens == {sender}
+
+
+def test_debt_that_fell_then_rose_and_the_period_another_term_can_check():
+    from wwaa.standard.ledger import usage
+
+    # At 10:00 the book owed 40. An hour later it returned 30, then borrowed 25.
+    # Only 10 of today's 35 is two hours old. Returning 10 clears the old debt.
+    unit = dict(account="book:other", part="free", asset_id="unit", exponent=2)
+    rows, events = {}, []
+    start = parse_time("2027-03-01T10:00:00Z")
+    history = usage.Usage()
+    for i, (minutes, change, balance) in enumerate([(0, -40, -40), (60, 30, -10), (90, -25, -35), (110, 10, -25)]):
+        posting = dict(unit, delta=str(change))
+        entry = dict(recorded_at=format_time(start + timedelta(minutes=minutes)), by=None, results=[],
+                     position=str(i), postings=[posting])
+        history.remember(usage.activity(rows, entry), entry)
+        events.append(entry)
+        rows[("balance", "book:other", "free", "unit", 2)] = dict(unit, delta=str(balance), row="balance")
+        if i < 2:
+            continue
+        resumed = usage.Usage()
+        resumed.resume(rows, events)
+        partial = usage.Usage()
+        partial.resume(rows, events[1:])
+        now = int(start.timestamp()) + 7200
+        for copy in (history, resumed):
+            assert not copy.overdue(rows, "other", now - 1, 7200)
+            assert copy.overdue(rows, "other", now, 7200) == (i == 2)
+            assert not copy.overdue(rows, "elsewhere", now, 7200)
+        if i == 2:
+            with pytest.raises(Refused) as refusal:
+                partial.overdue(rows, "other", now, 7200)
+            assert refusal.value.code == "EVIDENCE_MISSING"
+        else:
+            assert not partial.overdue(rows, "other", now, 7200)

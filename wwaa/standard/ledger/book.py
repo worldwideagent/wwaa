@@ -1,16 +1,16 @@
-"""Replay the local arithmetic of a covered book, starting at position zero.
+"""Replay the local arithmetic of a covered book, from zero or a covered state.
 
 A copy has no power to authorize a payment. Its caller checks signatures,
 the applicable term, records behind each entry and coverage separately.
 """
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from copy import deepcopy
 
 from ..encoding import digest
 from ..mesh.tree import RunningRoot
 from ..records import Record, asset_of, require
-from . import movements, states
+from . import histories, movements, states, usage
 from .forms import check
 from .groups import authorized, bound
 from .movements import Rows
@@ -131,6 +131,9 @@ class Book:
         self._rows: Rows = {}
         self._used: set[str] = set()
         self._history = RunningRoot()
+        self._checked_from = 0
+        self._missing_prefix = False
+        self._usage = usage.Usage()
         self._last = ""
         self._carried: Record | None = None
         self._next: str | None = None
@@ -145,6 +148,74 @@ class Book:
             book._carried = dict(first["carried"]["state"])
         return book
 
+    @classmethod
+    def from_checkpoint(cls, checkpoint: Record, rows: Iterable[Record], last: Record, tiles: Sequence[str],
+                        *, carried: Record | None, recent: Sequence[Record] = ()) -> "Book":
+        """Start from a covered, nonempty checkpoint (LDG-042).
+
+        Supply carried from the authenticated first term. Verify coverage and
+        any recent entries separately. These form a contiguous suffix through
+        last. For an empty history start at position zero with from_term.
+        """
+        check(checkpoint, "wwap.checkpoint")
+        history = histories.resume(checkpoint, last, tiles)
+        require(carried is None or last["kind"] not in ("carry", "turn"),
+                "EVIDENCE_MISSING", "A ledger import might still be in progress")
+        _shape(last, carried is not None and last["kind"] == "carry")
+        bound(last["recorded_at"] <= checkpoint["issued_at"])
+        local = cls(checkpoint["book"])
+        for row in rows:
+            key = states.row_index(row)
+            require(key not in local._rows, "MALFORMED", "Duplicate state row key")
+            local._rows[key] = deepcopy(row)
+        bound(states.build(local._rows.values()).summary() == checkpoint["state"])
+        local._check_outside(checkpoint)
+        local._history = history
+        local._checked_from = history.count
+        local._last = last["recorded_at"]
+        local._next = last["records"][0] if last["kind"] == "members" else None
+        local._used = {key[1] for key in local._rows if key[0] == "name"}
+        local._restore(recent or [last], last)
+        return local
+
+    def _restore(self, entries: Sequence[Record], last: Record) -> None:
+        start = self._checked_from - len(entries)
+        bound(start >= 0 and entries[-1] == last)
+        self._missing_prefix = start > 0
+        history = RunningRoot()
+        when = ""
+        for position, entry in enumerate(entries, start):
+            check(entry, "wwap.entry")
+            bound(entry["book"] == self.name and entry["position"] == str(position))
+            bound(when <= entry["recorded_at"])
+            when = entry["recorded_at"]
+            self._used.update(n["name"] for n in entry["names"])
+            if not start:
+                history.add(digest(entry))
+        if not start:
+            bound(history.root == self._history.root)
+        self._usage.resume(self._rows, entries)
+
+    @property
+    def checked_from(self) -> int:
+        """First position whose arithmetic this copy checks itself (LDG-042)."""
+        return self._checked_from
+
+    def outside(self) -> list[Record]:
+        """The public totals of LDG-056, without individual account details."""
+        amounts = {}
+        for key, row in self._rows.items():
+            if key[0] == "balance" and key[1] in ("reversible", "missing") and key[2] == "free":
+                pair = amounts.setdefault(asset_of(row), {"reversible": "0", "missing": "0"})
+                pair[key[1]] = str(-int(row["delta"]))
+        return [dict(values, asset_id=asset, exponent=exponent)
+                for (asset, exponent), values in sorted(amounts.items())]
+
+    def _check_outside(self, checkpoint: Record) -> None:
+        amounts = self.outside()
+        extensions = checkpoint.get("extensions", {})
+        bound(("outside/1" in extensions) == bool(amounts) and extensions.get("outside/1", []) == amounts)
+
     def rows(self) -> list[Record]:
         """A snapshot. Its order has no meaning."""
         return deepcopy(list(self._rows.values()))
@@ -154,11 +225,13 @@ class Book:
         return {"size": str(self._history.count), "root": self._history.root,
                 "state": states.build(self._rows.values()).summary()}
 
-    def enter(self, entry: Record, *, next_term: str | None = None) -> None:
+    def enter(self, entry: Record, *, next_term: str | None = None, rules: Record | None = None) -> None:
         """Append one entry. A refusal leaves the entire copy unchanged.
 
         On the first entry after a membership change, supply the digest of
-        the next term that you verified. Otherwise leave it out.
+        the next term that you verified. Otherwise leave it out. Supply
+        the applicable term's rules to enforce prices, limits and debt age.
+        Verify the owner's authorization and fee ceiling separately.
         """
         check(entry, "wwap.entry")
         bound(entry["book"] == self.name and entry["position"] == str(self._history.count))
@@ -168,6 +241,12 @@ class Book:
         at = entry["recorded_at"]
         bound(self._last <= at)
         _shape(entry, self._carried is not None)
+        if self._missing_prefix and not entry["postings"]:
+            require(not any(n["last"] is None and n["until"] is not None for n in entry["names"]),
+                    "EVIDENCE_MISSING", "An earlier entry might already have used this name")
+        facts = usage.activity(self._rows, entry)
+        if rules is not None:
+            self._usage.check(self._rows, facts, entry, rules)
 
         # Build replacements only. Even the expiration of a row takes effect
         # only if every check of the new entry succeeds.
@@ -178,6 +257,7 @@ class Book:
         _spending(rows, entry)
         completed = self._carried is not None and _carried(rows) == self._carried
         self._history.add(digest(entry))
+        self._usage.remember(facts, entry)
         self._rows, self._last = rows, at
         self._used.update(n["name"] for n in entry["names"])
         if completed:
@@ -202,4 +282,5 @@ def replay(checkpoint: Record, entries: Iterable[Record], *, first_term: Record 
         local.enter(entry, next_term=next_term)
         next_term = entry["records"][0] if entry["kind"] == "members" else None
     bound(all(value == checkpoint[key] for key, value in local.summary().items()))
+    local._check_outside(checkpoint)
     return local

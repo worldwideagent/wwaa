@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 766 of 1,249 | Rebuilding, retention, carry-over, membership, certificates, reads, public lists, row proofs, histories, pauses, conflicts, limits, routes and quotes |
+| Ledger | 780 of 1,249 | Daily counts and debt, checkpoint starts, rebuilding, retention, carry-over, membership, certificates, reads, lists, proofs, histories, pauses, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -141,6 +141,47 @@ payments in transit and other rows. The copy checks the local arithmetic.
 You must still verify the checkpoint, term changes and the authority behind
 each entry, including outside payments, transfer certificates and pauses.
 A copy gives no right to write to the book.
+
+### Start at a covered checkpoint
+
+First verify the book, its terms and the checkpoint quorum. For a nonempty
+history, get all the rows and the final entry with its path. Use the
+`carried` value from the first term, even when it is null.
+
+```python
+from wwaa.standard.ledger.book import Book
+
+local = Book.from_checkpoint(checkpoint, rows, last_entry, tiles,
+                             carried=first_term["carried"], recent=recent)
+print("Checking entries from position", local.checked_from)
+local.enter(next_entry, rules=term["rules"])
+```
+
+The copy checks the rows, public outside totals and final entry against
+the covered checkpoint. Show `checked_from` with the result. Before that
+position the reader trusts the quorum for the arithmetic. A checkpoint
+ending in a carry or turn cannot establish that an import has finished.
+
+Supply separately verified recent entries in order through the last one.
+Fetch enough for the daily counts and any outstanding debt, and keep the
+earlier entries needed for open matters and outside payments (LDG-042).
+The last path alone cannot prove those entries. If an old name may have
+expired, a short reader cannot certify a new refusal using that name.
+
+### Apply the book's limits
+
+Pass `rules` from the verified term for each entry to check the price,
+opening credits, daily counts, limits on other books, reversible amounts
+and overdue debt. Verify the owner's fee ceiling and the supporting
+records separately. Omitting `rules` checks local arithmetic alone.
+
+A day is a moving window. An entry exactly 86,400 seconds old has left
+it. Supply recent entries back to the start of the book or through the
+boundary, including the last entry at or before it. For an outstanding
+debt use the longer of a day and `owed_for_seconds`. A short copy can
+return `EVIDENCE_MISSING` when it cannot establish the count or age.
+A `BUSY` refusal gives `retry_after_seconds`. The next attempt still
+has to pass every check.
 
 ### Rebuild from several holders
 
