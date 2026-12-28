@@ -3,13 +3,14 @@
 `WAYS` is THE list of the sources of candidates, and `next_candidate` THE place that decides
 whom to try. A changed rule for either is a change here or in `wwaa.standard.mesh`.
 """
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from random import Random
 from typing import Any
 
-from ..standard.mesh import joining as rule, rules
+from ..standard.mesh import joining as rule
+from ..standard.mesh import rules
 from ..standard.mesh.contacts import Contact, FormerContact
 
 __all__ = ["OFFERED", "INTRODUCED", "NAMED", "WAYS", "Choice", "Introduction", "Patience", "learn_of",
@@ -51,6 +52,7 @@ def learn_of(way: str, known: rule.Candidates, **what: Any) -> list[str]:
 class _Pause:
     times: int
     until: datetime
+    busy: bool
 
 
 class Patience:
@@ -62,14 +64,15 @@ class Patience:
         self._draw = draw
         self._pauses: dict[str, _Pause] = {}
 
-    def waits(self, node: str, at: datetime) -> bool:
+    def waits(self, node: str, at: datetime, *, busy_only: bool = False) -> bool:
         pause = self._pauses.get(node)
-        return pause is not None and at < pause.until
+        return pause is not None and at < pause.until and (not busy_only or pause.busy)
 
-    def _pause(self, node: str, at: datetime, wait: Callable[[int, float], float]) -> None:
+    def _pause(self, node: str, at: datetime, wait: Callable[[int, float], float], *,
+               busy: bool = False) -> None:
         earlier = self._pauses.pop(node, None)
         times = earlier.times + 1 if earlier else 1
-        self._pauses[node] = _Pause(times, at + timedelta(seconds=wait(times, self._draw.random())))
+        self._pauses[node] = _Pause(times, at + timedelta(seconds=wait(times, self._draw.random())), busy)
         while len(self._pauses) > self.MOST:
             del self._pauses[next(iter(self._pauses))]
 
@@ -78,7 +81,7 @@ class Patience:
 
     def busy(self, node: str, at: datetime, retry_after: int | None) -> None:
         """The node answered `BUSY`. That is an answer and no failure."""
-        self._pause(node, at, lambda times, draw: rule.busy_wait(times, draw, retry_after))
+        self._pause(node, at, lambda times, draw: rule.busy_wait(times, draw, retry_after), busy=True)
 
     def answered(self, node: str) -> None:
         self._pauses.pop(node, None)
@@ -113,11 +116,13 @@ class Choice:
     at: tuple[Mapping[str, Any], ...]
     sources: frozenset[str]
     former: bool = False
+    candidate: rule.Candidate | None = None
 
 
 def next_candidate(known: rule.Candidates, former: Sequence[FormerContact], draw: Random,
                    may_try: Callable[[str, Sequence[Mapping[str, Any]]], bool], *,
-                   silent: Iterable[Contact] = (), former_first: bool = False) -> Choice | None:
+                   silent: Iterable[Contact] = (), former_first: bool = False,
+                   waits: Collection[str] = ()) -> Choice | None:
     """The next candidate that MSH-028 allows, or a former contact when there is none (MSH-036).
 
     `may_try` says whether a node with these addresses may be tried now. `silent` has contacts
@@ -137,7 +142,7 @@ def next_candidate(known: rule.Candidates, former: Sequence[FormerContact], draw
         return Choice(contact.node, contact.at, contact.sources)
     drawn = [item.node for item in known]
     draw.shuffle(drawn)
-    chosen = known.choose(lambda item: may_try(item.node, item.at), drawn=drawn)
+    chosen = known.choose(lambda item: may_try(item.node, item.at), drawn=drawn, waits=waits)
     if chosen is not None:
-        return Choice(chosen.node, chosen.at, chosen.sources)
+        return Choice(chosen.node, chosen.at, chosen.sources, candidate=chosen)
     return None if former_first else again()

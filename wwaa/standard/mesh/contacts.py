@@ -55,6 +55,8 @@ class Contact:
     """Its locators as in a card, with the one to which the proven connection went first."""
     failures: tuple[datetime, ...] = ()
     """The instants of the first and the last two failed questions in a row."""
+    unanswered: int = 0
+    """Their total number, also after the third question (MSH-036)."""
 
     def live(self, at: datetime) -> bool:
         return at - self.answered < timedelta(seconds=rules.CONTACT_LIVE)
@@ -70,6 +72,12 @@ class FormerContact:
     sources: frozenset[str] = frozenset()
 
 
+def _lost(failures: Sequence[datetime], others: Iterable[datetime]) -> bool:
+    return (len(failures) >= rules.FAILURES_TO_LEAVE
+            and failures[-1] - failures[0] >= timedelta(seconds=rules.FAILURES_OVER)
+            and any(failures[-2] < other < failures[-1] for other in others))
+
+
 def loses_place(failed: Sequence, another_answers) -> bool:
     """Whether failed questions in a row make a contact go (MSH-032).
 
@@ -81,9 +89,7 @@ def loses_place(failed: Sequence, another_answers) -> bool:
         others = another_answers
         for at, reply in failed:
             failures = [*failures, at] if reply is None else []
-            if (len(failures) >= rules.FAILURES_TO_LEAVE
-                    and at - failures[0] >= timedelta(seconds=rules.FAILURES_OVER)
-                    and any(failures[-2] < other < at for other in others)):
+            if _lost(failures, others):
                 return True
         return False
     return (another_answers and len(failed) >= rules.FAILURES_TO_LEAVE
@@ -217,7 +223,7 @@ class Contacts:
         """A question to this contact got a well-formed answer."""
         contact = self.get(node)
         if contact is not None:
-            self._change(replace(contact, answered=at, failures=()))
+            self._change(replace(contact, answered=at, failures=(), unanswered=0))
 
     def failed(self, node: str, at: datetime) -> bool:
         """No well-formed answer came. Returns whether the contact lost its place now."""
@@ -226,9 +232,9 @@ class Contacts:
             return False
         failures = (*contact.failures, at)
         failures = failures[:1] + failures[1:][-2:]
-        another = any(item.answered >= failures[0] for item in self if item.node != node)
-        self._change(replace(contact, failures=failures))
-        if not loses_place(failures, another):
+        others = (item.answered for item in self if item.node != node)
+        self._change(replace(contact, failures=failures, unanswered=contact.unanswered + 1))
+        if not _lost(failures, others):
             return False
         self._leave(contact)
         return True

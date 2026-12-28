@@ -109,7 +109,9 @@ WAIT_FEW_CONTACTS = (5, 15)
 FEW_CONTACTS = 4
 ACTION_BYTES = 262_144
 ACTION_BYTES_FEW_CONTACTS = 65_536
-FORMER_CONTACT_TURN = 12                    # one turn in 12 of the last task tries a former contact
+FORMER_CONTACT_GAP = 3_600
+ASK_AFTER = 240
+ASK_BELOW = 5
 # A new node. MSH-036
 NEW_NODE_ACTIONS = 12
 NEW_NODE_WAIT = (1, 3)

@@ -201,7 +201,7 @@ class Working:
                 there.add(HAND_OVER)
         if self._tasks[CHECK].unfinished:
             there.add(CHECK)
-        if not meeting.alone:
+        if self._tasks[EXPLORE].unfinished or self._background() or self._contact() is not None:
             there.add(EXPLORE)
         return there
 
@@ -599,27 +599,74 @@ class Working:
         elif result.region != own:
             await self.set_region(result.region)
 
-    # New contacts, MSH-025, MSH-028
+    # New contacts, MSH-025, MSH-028, MSH-036
+
+    def _contact(self) -> tuple[Contact, Region | None] | None:
+        """Apply task 6 to the actual contact lists, including outstanding waits."""
+        meeting, now = self.meeting, self.base.now()
+        rows = []
+        for contact in meeting.contacts:
+            row: Record = {"id": contact.node, "region": contact.region, "unanswered": contact.unanswered,
+                           "heard": (now - contact.answered).total_seconds()}
+            if meeting.patience.waits(contact.node, now):
+                row["retry"] = 1
+            elif contact.failures:
+                row["retry"] = 0
+            rows.append(row)
+        node, region = upkeep.ask_contact(self.coverage.own, rows, alone=not meeting.live())
+        contact = meeting.contacts.get(node) if node else None
+        return (contact, region) if contact is not None else None
+
+    async def _ask_contact(self) -> bool:
+        """Ask the question for this contact's list. Return whether there was somebody to ask."""
+        chosen = self._contact()
+        if chosen is None:
+            return False
+        contact, region = chosen
+        if region is None:
+            asked = question(self.base, None)
+        elif list_of(self.coverage.own, contact.region) == -1:
+            state = self._copied.get(contact.node, {})
+            prior = state.get("ordinary") if state.get("region") == str(region) else None
+            asked = question(self.base, region, _FIRST, after=prior["after"][0] if prior else None)
+        else:
+            asked = question(self.base, region, ("wwap.node",), limit=1)
+        await self.looking.ask(self.meeting.named(contact), asked)
+        return True
+
+    def _background(self) -> str | None:
+        last = self.base.state("tried_former")
+        passed = (self._timer_time() - datetime.fromisoformat(last)).total_seconds() if last else rules.FORMER_CONTACT_GAP
+        return upkeep.tries_background(len(self.meeting.candidates), len(self.meeting.contacts.former), passed)
+
+    async def _try_next(self, *, short: bool) -> bool:
+        choice = self.meeting.next_candidate(contacts_first=short,
+                                             former_first=not short and self._background() == "former contact")
+        if choice is None:
+            return False
+        if choice.former:
+            self.base.set_state("tried_former", self._timer_time().isoformat())
+            self.base.flush()
+        await self.meeting.meet(choice)
+        return True
 
     async def _explore(self) -> None:
-        """Ask one contact at random for `near`, and try one candidate."""
-        base, meeting = self.base, self.meeting
-        there = [contact for contact in meeting.contacts if not meeting.patience.waits(contact.node, base.now())]
-        if there:
-            await self.looking.ask(meeting.named(base.draw.choice(there)), question(base, None))
-        choice = meeting.next_candidate(former_first=self.timer.tries_former_contact())
-        if choice is not None:
-            await meeting.meet(choice)
+        """With no live contact this is a contact turn. Use the other kind only as a fallback."""
+        alone = not self.meeting.live()
+        if await self._ask_contact() and alone:
+            return
+        await self._try_next(short=alone)
 
     async def _candidate(self) -> None:
         """Try somebody new. A new node that has nobody to try publishes in this turn."""
-        choice = self.meeting.next_candidate(contacts_first=True)
-        if choice is not None:
-            await self.meeting.meet(choice)
-        elif self.timer.new and len(self.meeting.contacts):
+        if await self._try_next(short=True):
+            return
+        if self.timer.new and len(self.meeting.contacts):
             key = self._key_of_the_choice() or self.owning.keys.next(True)
             if key is not None:
                 await self.publish_key(key, True)
+        else:
+            await self._ask_contact()
 
     async def _hand_over(self) -> None:
         if self.hand_over is not None:

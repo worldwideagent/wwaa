@@ -3,10 +3,9 @@
 Everybody here is a contact already, so there is no candidate that could help.
 """
 import pytest
-
 from mesh_network import HOUR, Network, _quick  # noqa: F401
 from test_mesh_growth import grow, numbers, of_others
-from wwaa.mesh.meeting import Meeting
+from wwaa.mesh.working import Working
 from wwaa.standard.mesh.upkeep import CANDIDATE, Timer
 
 
@@ -46,8 +45,12 @@ def test_one_node_that_slept_finds_the_others_again(hours):
 @pytest.mark.parametrize("count", [2, 6])
 def test_when_every_action_tries_a_candidate_nobody_comes_back(monkeypatch, count):
     """MSH-036 before the repair: without a live contact every action tries a candidate, and there is none."""
-    ask, turn = Meeting.next_candidate, Timer.next
-    monkeypatch.setattr(Meeting, "next_candidate", lambda self, *, contacts_first=False, **more: ask(self, **more))
+    ask, turn = Working._ask_contact, Timer.next
+
+    async def no_fallback(work):
+        return await ask(work) if work.meeting.live() else False
+
+    monkeypatch.setattr(Working, "_ask_contact", no_fallback)
     monkeypatch.setattr(Timer, "next", lambda self, work, live, *others, **more:
                         turn(self, work, live, *others, **more) if live else CANDIDATE)
     with Network(seed=136) as net:

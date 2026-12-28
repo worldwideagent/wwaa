@@ -15,7 +15,7 @@ from ..standard.mesh.bundled import require
 from ..standard.mesh.contacts import Contact, Contacts, FormerContact, prove
 from ..standard.mesh.finding import check_found
 from ..standard.mesh.forms import check_get_reply, check_put_reply, check_report_reply
-from ..standard.mesh.joining import Candidates
+from ..standard.mesh.joining import Candidate, Candidates
 from ..standard.mesh.lookup import Named, reference_bits
 from ..standard.mesh.names import Region, key_of, region_or_none
 from ..standard.records import Record, check_period
@@ -57,6 +57,10 @@ class _Proven:
     since: datetime
 
 
+class _Reply(Refused):
+    """A well-formed error from the peer, distinct from a failed check of its answer."""
+
+
 class Meeting:
     """The other nodes, as this one knows them."""
 
@@ -79,6 +83,7 @@ class Meeting:
         self._proven: OrderedDict[str, _Proven] = OrderedDict()
         self._stored: dict[str, Contact] = {}
         self.contacts = self._remembered(own_region)
+        self._first = {item.node for item in self.contacts if not item.live(base.now())}
 
     # Memory, MSH-029
 
@@ -114,7 +119,8 @@ class Meeting:
         for node, contact in there.items():
             before = self._stored.get(node)
             if before is not None and contact.answered - before.answered < _STORED_AGAIN \
-                    and replace(before, answered=contact.answered, failures=()) == replace(contact, failures=()):
+                    and replace(before, answered=contact.answered, failures=contact.failures,
+                                unanswered=contact.unanswered) == contact:
                 continue
             proven, known = self._proven[node], base.evidence.of([node])
             self._stored[node] = contact
@@ -275,10 +281,14 @@ class Meeting:
 
     async def _send(self, node: str, places: Iterable[Mapping[str, Any]], operation: str, body: Mapping[str, Any],
                     seconds: float = 0, after: str | None = None) -> tuple[Mapping[str, Any], Carried]:
-        return await first_of(places, lambda place: self.attempts.send(
-            node, {"binding": place["binding"], "address": place["address"]}, operation, body,
-            pins=place.get("pins", ()), proven=node in self._proven, given=self._given(node, place), after=after,
-            seconds=seconds))
+        self._first.discard(node)
+        try:
+            return await first_of(places, lambda place: self.attempts.send(
+                node, {"binding": place["binding"], "address": place["address"]}, operation, body,
+                pins=place.get("pins", ()), proven=node in self._proven, given=self._given(node, place), after=after,
+                seconds=seconds))
+        except Refused as error:
+            raise _Reply(error.code, error.detail, **error.members) from error
 
     async def _stands(self, node: str, place: Mapping[str, Any], carried: Carried, signed: bool) -> None:
         """This node has answered at this address. Make sure that it was itself (MSH-026), and free it there (MSH-028).
@@ -326,21 +336,22 @@ class Meeting:
         return result[0] if result else None
 
     @contextmanager
-    def _noting(self, node: str) -> Iterator[list[Any]]:
+    def _noting(self, node: str, candidate: Candidate | None = None) -> Iterator[list[Any]]:
         """Notes how a question to this node ended. Only what the block appends came back well."""
         result: list[Any] = []
         try:
             yield result
         except NotNow:
             pass
-        except Refused as error:
+        except _Reply as error:
+            self.contacts.answered(node, self.base.now())
             if error.code == "BUSY":
-                # That is an answer of a node and no failure.
                 self.patience.busy(node, self.base.now(), error.members.get("retry_after_seconds"))
-                self.candidates.stay(node)
+                if candidate is not None:
+                    self.candidates.stay(candidate)
             else:
-                self._failed(node)
-        except (NoReply, Unreachable):
+                self.patience.answered(node)
+        except (Refused, NoReply, Unreachable):
             self._failed(node)
 
     async def get(self, node: str, name: str) -> bytes | None:
@@ -349,14 +360,11 @@ class Meeting:
         if record is None or node not in self._proven or self.patience.waits(node, self.base.now()):
             return None
         with self._noting(node) as result:
-            try:
-                place, carried = await self._send(node, self._usable(record["at"]), "get", {"name": name})
-            except Refused as error:
-                if error.code != "NOT_HELD":
-                    raise
-                return None
+            place, carried = await self._send(node, self._usable(record["at"]), "get", {"name": name})
             found = check_get_reply(name, carried.body)
             await self._stands(node, place, carried, False)
+            self.patience.answered(node)
+            self.contacts.answered(node, self.base.now())
             result.append(found)
         return result[0] if result else None
 
@@ -446,10 +454,10 @@ class Meeting:
     async def meet(self, who: Choice) -> bool:
         """Try to prove a node at one of its addresses. The first question is anonymous and says nothing private."""
         node, base = who.node, self.base
-        if self.patience.waits(node, base.now()) or node == base.me:
+        if self.patience.waits(node, base.now(), busy_only=who.former) or node == base.me:
             return False
         asked = question(base, Region.of(key_of("id", node)), ("wwap.node",), room=rules.ACTION_BYTES)
-        with self._noting(node) as result:
+        with self._noting(node, who.candidate) as result:
             place, carried = await self._send(node, self._usable({**place, "pins": ()} for place in who.at), "find",
                                               {"record": asked, "evidence": NO_EVIDENCE})
             answer = self._check(node, asked, carried.body)
@@ -518,12 +526,19 @@ class Meeting:
         return False
 
     def next_candidate(self, *, contacts_first: bool = False, former_first: bool = False) -> Choice | None:
-        """Whom to try now, or None. With `contacts_first`, contacts that were silent lately come before others."""
+        """Try a remembered silent contact first after a restart, at most once each.
+
+        In a candidate turn a former contact is the fallback. In ordinary task 6
+        it takes the candidate's place only when due.
+        """
         now = self.base.now()
-        silent = [contact for contact in self.contacts
-                  if not contact.live(now) and not self.patience.waits(contact.node, now)] if contacts_first else []
-        return next_candidate(self.candidates, self.contacts.former, self.base.draw, self.may_try, silent=silent,
-                              former_first=former_first)
+        silent = [contact for contact in self.contacts if contact.node in self._first
+                  and not self.patience.waits(contact.node, now)] if contacts_first and self._first else []
+        former = [item for item in self.contacts.former
+                  if not self.patience.waits(item.node, now, busy_only=True)] if former_first or contacts_first else []
+        waiting = {item.node for item in self.candidates if self.patience.waits(item.node, now, busy_only=True)}
+        return next_candidate(self.candidates, former, self.base.draw, self.may_try, silent=silent,
+                              former_first=former_first, waits=waiting)
 
 
 def _same(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
