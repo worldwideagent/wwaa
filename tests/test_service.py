@@ -2660,6 +2660,80 @@ def test_a_record_keeper_cannot_invent_a_sale(trio, buyer, net, tmp_path):
     assert three.desk.recover().complete and len(three.desk.sales()) == 1
 
 
+def test_a_sale_after_a_loss_can_use_a_quote_checked_before_the_key_change(trio, buyer, net, tmp_path):
+    three = trio(checks(), recover=True)
+    three.seller.store.copy_to(tmp_path / "copy")
+    party = three.seller.party
+    quote, acceptance = three.order()
+    three.set_aside(quote, acceptance)
+    with Store.create(tmp_path / "prior", clock=net.clock, flush_disk=False) as prior:
+        prior.evidence.remember(prior.evidence.verify(quote, "wwap.quote", evidence=party.evidence()))
+
+    net.advance(2)
+    party.records.append(party.replace_keys(issued_at=soon(net)))
+    party.worker, party.delegations = "desk-next", []
+    restored(three.seller, tmp_path / "copy")
+    assert not three.desk.recover().complete and not three.desk.sales()
+    with Store.create(tmp_path / "empty", clock=net.clock, flush_disk=False) as empty:
+        assert not three.desk.recover(prior_quotes=empty.evidence).complete
+        assert not three.desk.sales()
+    with Store.look(tmp_path / "prior", clock=net.clock) as prior:
+        restore = wrong(three, "lookup", lambda reply: {
+            **reply, "with": [{**quote, "signatures": acceptance["signatures"]}, acceptance]})
+        assert not three.desk.recover(prior_quotes=prior.evidence).complete
+        assert not three.desk.sales()
+        restore()
+        report = three.desk.recover(prior_quotes=prior.evidence)
+        assert report.complete and report.found == 1
+    sale, = three.desk.sales()
+    assert sale.operation_key == acceptance["operation_key"] and sale.state == "unknown"
+    assert three.kept(buyer) == credit("18.00")
+    assert three.desk.recover().found == 0
+
+
+@pytest.mark.parametrize("incomplete", ["missing", "different"])
+def test_keeper_receipt_is_required_before_a_recovered_sale_is_visible(trio, buyer, tmp_path, incomplete):
+    three = trio(checks(), recover=True)
+    other_quote, other_acceptance = three.order()
+    other = three.set_aside(other_quote, other_acceptance)
+    buyer.hand_in(three.desk, other_acceptance, other, evidence=three.evidence())
+    three.seller.store.copy_to(tmp_path / "copy")
+    quote, acceptance = three.order()
+    receipt = three.set_aside(quote, acceptance)
+    restored(three.seller, tmp_path / "copy")
+    three.seller.keys.worker_of = {"recover": "desk-recovery"}
+    restore = wrong(three, "lookup", lambda reply: {**reply, "receipt": other if incomplete == "different" else None})
+    failed = three.desk.recover()
+    assert not failed.complete
+    assert [s.operation_key for s in three.desk.sales()] == [other_acceptance["operation_key"]]
+    restore()
+    report = three.desk.recover()
+    assert report.complete and report.found == 1
+    recovered, = three.desk.sales("unknown")
+    assert recovered.operation_key == acceptance["operation_key"]
+    assert digest(recovered.receipt) == digest(receipt)
+
+
+def test_an_interrupted_recovery_keeps_the_sale_and_receipt_together(trio, buyer, tmp_path):
+    three = trio(checks(), recover=True)
+    three.seller.store.copy_to(tmp_path / "copy")
+    quote, acceptance = three.order()
+    receipt = three.set_aside(quote, acceptance)
+    restored(three.seller, tmp_path / "copy")
+    three.seller.keys.worker_of = {"recover": "desk-recovery"}
+
+    def check(point):
+        before = three.desk.sales()
+        assert not before or before[0].receipt is not None, point
+        report = three.desk.recover()
+        assert report.complete and report.found + len(before) == 1, point
+        sale, = three.desk.sales()
+        assert sale.state == "unknown" and digest(sale.receipt) == digest(receipt), point
+        assert three.kept(buyer) == credit("18.00") and three.kept(three.seller.party) == credit("0.00")
+
+    assert three.seller.crash_everywhere(lambda: three.desk.recover(), check, three.keeper) > 2
+
+
 def test_what_a_provider_bought_itself_is_no_sale(trio, buyer, seller, net, tmp_path):
     three = trio(checks(), recover=True)
     three.seller.store.copy_to(tmp_path / "copy")

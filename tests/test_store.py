@@ -1232,6 +1232,30 @@ def test_what_was_verified_is_remembered(store, anna):
         assert evidence == anna.evidence()
 
 
+def test_earlier_verification_is_only_for_the_record_seen_then(store, anna, clock):
+    first = acceptance_of(anna)
+    other = acceptance_of(anna, operation_key="operation-2")
+    kind = "wwap.acceptance"
+    seen = store.evidence.verify(first, kind, evidence=anna.evidence())
+    refused("EVIDENCE_MISSING", store.evidence.verify_remembered, first, kind)
+    store.evidence.remember(seen)
+    clock.tick(10)
+    anna.records.append(anna.replace_keys(issued_at=at(5)))
+    store.evidence.learn(anna.evidence())
+
+    with reopened(store) as again:
+        history = again.evidence
+        assert history.verify_remembered(first, kind) == seen.verified_at
+        refused("EVIDENCE_MISSING", history.verify_remembered, other, kind)
+        # Same digest, but this signature is for the other statement.
+        changed = {**first, "signatures": other["signatures"]}
+        assert digest(changed) == seen.digest
+        refused("SIGNATURE_INVALID", history.verify_remembered, changed, kind)
+        assert history.state(anna.id).sequence == 1
+        with pytest.raises(Refused):
+            history.verify(first, kind)
+
+
 def test_a_verified_record_cannot_be_made_or_changed(store, anna):
     found = store.evidence.verify(acceptance_of(anna), "wwap.acceptance", evidence=anna.evidence())
     found.record["max_total"]["amount"] = "999"

@@ -47,7 +47,7 @@ from .standard.errors import Contradiction, Refused
 from .standard.exchange import Entry
 from .standard.identity import Evidence, check_signer
 from .standard.records import DAY, MAX_CONTENT_BYTES, Record, asset_of, counter
-from .store import (SELLING, KeeperClock, Message, NoteNotWritten, Pause, Store, StoreError, Transaction,
+from .store import (SELLING, EvidenceStore, KeeperClock, Message, NoteNotWritten, Pause, Store, StoreError, Transaction,
                     Verified)
 from .wallet import Money
 
@@ -253,6 +253,7 @@ class _Papers(NamedTuple):
     quote: Record
     acceptance: Record
     service_id: str | None
+    keeper_receipt: Record | None = None
 
 
 # Storage
@@ -418,10 +419,11 @@ class _Book:
     def _keep_papers(self, tx: Transaction, number: int, entry: Entry) -> None:
         if self.papers is None:
             raise StoreError("An operation was stored without its quote.", "Report this: it is a mistake here.")
-        quote, acceptance, service_id = self.papers
+        quote, acceptance, service_id, receipt = self.papers
         tx.execute("UPDATE sales_operations SET quote_digest = ?, order_digest = ?, service_id = ?, quote = ?, "
-                   "acceptance = ? WHERE id = ?", (entry.quote_digest, entry.order_digest, service_id,
-                                                   canonical(quote), canonical(acceptance), number))
+                   "acceptance = ?, receipt = COALESCE(receipt, ?) WHERE id = ?",
+                   (entry.quote_digest, entry.order_digest, service_id, canonical(quote), canonical(acceptance),
+                    canonical(receipt) if receipt is not None else None, number))
         for identity in entry.parties:
             tx.execute("INSERT INTO sales_parties VALUES (?, ?) ON CONFLICT DO NOTHING", (identity, number))
 
@@ -2022,8 +2024,12 @@ class Service(_Party):
 
     # After a loss of records (WIR-053, WIR-055)
 
-    def recover(self) -> Rebuilt:
+    def recover(self, *, prior_quotes: EvidenceStore | None = None) -> Rebuilt:
         """Ask every separate record keeper what this provider has sold, after records were lost.
+
+        After a key change, prior_quotes may be a trusted independent store that
+        verified and remembered outgoing quotes when their keys were current.
+        Only a sale listed by the configured keeper can use that history (WIR-021).
 
         The working key needs the purpose `recover`. An operation that comes back goes on. When
         this provider kept balances itself, nobody else can give those records back in one step:
@@ -2036,7 +2042,8 @@ class Service(_Party):
         for rail in keepers:
             try:
                 self._learn_keeper(rail.keeper)
-                found += sum(self._take_from_list(rail.keeper, row) for row in self._list_of(rail.keeper))
+                for row in self._list_of(rail.keeper):
+                    found += self._take_from_list(rail.keeper, row, prior_quotes)
             except (Unreachable, NoReply, Refused) as error:
                 _log.warning("The record keeper %s gave no complete list: %s", rail.keeper[:24], error)
                 silent.append(rail.keeper)
@@ -2062,7 +2069,7 @@ class Service(_Party):
             after = checked.ask_after
         raise Refused("TOO_LARGE", "The list of this record keeper does not end")
 
-    def _take_from_list(self, keeper: str, listed: Record) -> int:
+    def _take_from_list(self, keeper: str, listed: Record, prior_quotes: EvidenceStore | None) -> int:
         """Store an operation that only the record keeper still knows. Its quote and acceptance come with a lookup."""
         scope = self.identity, listed["caller"], listed["operation_key"]
         if listed["provider"] != self.identity or _Book(self).find(*scope) is not None:
@@ -2072,11 +2079,20 @@ class Service(_Party):
             acceptance_digest=listed["acceptance_digest"], nonce=new_identifier(), issued_at=format_time(self._at())),
             "ask")
         reply = self._call(keeper, "lookup", {"record": question, "evidence": self._evidence()})
-        quote = _beside(reply, "wwap.quote")
-        acceptance = _beside(reply, "wwap.acceptance", listed["acceptance_digest"])
+        acceptance = records.check(_beside(reply, "wwap.acceptance", listed["acceptance_digest"]), "wwap.acceptance")
+        quote = records.check(_beside(reply, "wwap.quote", acceptance["quote_digest"]),
+                              "wwap.quote", self._quote_extensions())
+        if ((quote["issuer"], acceptance["caller"], acceptance["operation_key"]) != scope
+                or quote["record_keeper"] != keeper or listed["record_keeper"] != keeper):
+            raise Refused("BINDING_MISMATCH", "The listed sale and its papers must agree")
         self.store.evidence.learn(self.signer.evidence())
-        self._verify(quote, "wwap.quote", extensions=self._quote_extensions())
         self.store.evidence.learn(reply["evidence"])
+        try:
+            self._verify(quote, "wwap.quote", extensions=self._quote_extensions())
+        except Refused:
+            if prior_quotes is None:
+                raise
+            prior_quotes.verify_remembered(quote, "wwap.quote", known_extensions=self._quote_extensions())
         sequence, delegation = self._signer_then(acceptance)
         # The rules of an acceptance make the entry, as they did the first time. The revision is a later one than the
         # record that was lost, and the caller is still missing among those who have shown what they hold.
@@ -2084,9 +2100,15 @@ class Service(_Party):
             acceptance, parse_time(acceptance["issued_at"]), delegation, identity_sequence=sequence)
         entry = replace(again, state="unknown", revision=again.revision + 1, code="WAITING_FOR_RECORD_KEEPER",
                         recorded_at=self._at(), shown_by=(keeper,))
+        # A retry will skip a sale already on disk. Check the keeper's answer
+        # before saving and commit the papers and receipt together.
+        receipt = self._verify(reply["receipt"], "wwap.receipt").record
+        exchange.check_reply(quote, acceptance, receipt, at=self._at())
+        book = _Book(self, _Papers(quote, acceptance, quote["service_id"], receipt))
         with self.store.transaction():
-            _Book(self, _Papers(quote, acceptance, quote["service_id"])).save(entry)
-        self._read_keeper(entry, [reply["receipt"]], reply["evidence"])
+            if book.find(*scope) is not None:
+                return 0
+            book.save(entry)
         return 1
 
     # Time
