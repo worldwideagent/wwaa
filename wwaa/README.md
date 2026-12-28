@@ -434,9 +434,12 @@ Eight holders in eight address groups keep the offer. Cut off three or
 seven of them before the withdrawal. A reader confined to these holders
 still sees the old offer. A reader that hears from even one updated holder
 sees the newer revision for this listing, whichever group it contacts first.
-After the cut heals, every holder keeps the withdrawal through a restart.
-This test encodes and parses the messages. It simulates time, network links
-and signatures.
+Run each split with the publisher back and with only the holders able to
+talk to each other. In the second run, four directories and four ordinary
+holders take part. With seven stale copies the one fresh copy is at an
+ordinary holder that cannot claim full coverage. Every holder must learn
+the withdrawal and keep it through another restart. The test encodes and
+parses messages. It simulates time, network links and signatures.
 
 ## What is not ready
 

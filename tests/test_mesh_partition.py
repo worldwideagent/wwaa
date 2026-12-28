@@ -4,15 +4,17 @@ from mesh_network import Network, Settings, _quick, digest, listing  # noqa: F40
 
 
 @pytest.mark.parametrize("old", [3, 7])
-def test_one_newer_withdrawal_wins_over_older_copies(old):
+@pytest.mark.parametrize("offline", [False, True], ids=["republish", "holders-only"])
+def test_one_newer_withdrawal_wins_over_older_copies(old, offline):
     """The transport and time are simulated. Each message is serialized and parsed."""
     with Network(seed=106, exact=True) as net:
         owner = net.node("publisher")
         holders = [net.node(f"holder-{i}") for i in range(8)]
         left, right = holders[:old], holders[old:]
         topic = "/demo/sample"
+        directories = holders[::2] if offline else holders
         for host in [owner, *holders]:
-            host.settings = Settings(at=(host.place,), directory=True)
+            host.settings = Settings(at=(host.place,), directory=host is owner or host in directories)
             net.start(host)
         net.run(1)
         for host in holders:
@@ -36,7 +38,9 @@ def test_one_newer_withdrawal_wins_over_older_copies(old):
             for holder in nodes:
                 assert net.do(reader.core.join(net.card(holder))).reached
             result = net.do(reader.core.find(topic, wanted=1))
-            assert result.report.answers == result.report.groups == len(nodes)
+            assert result.report.answers == len(nodes)
+            # During the first day only the directories claim full coverage.
+            assert result.report.groups == result.report.covering == sum(h in directories for h in nodes)
             assert not result.contradictions
             if item["withdrawn"]:
                 assert not result.records
@@ -75,11 +79,17 @@ def test_one_newer_withdrawal_wins_over_older_copies(old):
 
         # Reading a mixed view did not repair the isolated stores.
         assert all(h.holds(offer) and not h.holds(withdrawn) for h in left)
-        net.heal()
-        net.start(owner)
-        net.run(1)
-        net.do(owner.core.network_returned())
+        if offline:
+            # No reader or publisher can relay the withdrawal. In the 7:1
+            # split only an ordinary holder has the new revision.
+            net.split(holders)
+        else:
+            net.heal()
+            net.start(owner)
+            net.run(1)
+            net.do(owner.core.network_returned())
         wait_for(withdrawn, holders)
+        assert owner.up != offline
         reopen_holders()
         assert all(h.holds(withdrawn) and not h.holds(offer) for h in holders)
         read("recovered", holders, withdrawn)
