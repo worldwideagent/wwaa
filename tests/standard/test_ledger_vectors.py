@@ -9,6 +9,7 @@ from wwaa.standard.errors import Refused
 from wwaa.standard.ledger import (
     authority,
     certificates,
+    conflicts,
     forms,
     groups,
     histories,
@@ -133,15 +134,37 @@ def older_entry(case):
     return {"do": histories.older_entry(certified, case["present"], case["tiles"])}
 
 
+def conflict(case):
+    if "carried" in case:
+        return {"keeper_at_fault": conflicts.keeper_agreed_twice(*case["carried"], verify=assumed(case))}
+    first, second = case["first"], case["second"]
+    if "confirmed_term" not in case:
+        return {"fault": conflicts.witness_disagreed(first, second)}
+    if "term" in case:
+        if not all(conflicts.current_turn(p, case["term"], verify=assumed(case)) for p in (first, second)):
+            return {"fault": False, "stops": False}
+        first, second = first["record"], second["record"]
+    result = conflicts.compare(first, second, confirmed_term=case["confirmed_term"], tiles=case["tiles"],
+                               rescued_terms=case.get("rescued_terms", ()), stopped=case.get("from"),
+                               covered_in=case.get("covered_in"))
+    return {"fault": result.fault, "stops": result.stops}
+
+
+def comparison(case):
+    replies = ((row.get("holder", str(i)), row["checkpoint"], row["tiles"]) for i, row in enumerate(case["shown"]))
+    return {"do": conflicts.compare_holders(case["relied"], replies, large_credit=case.get("waits", False))}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
-       "histories": history, "older-entries": older_entry}
+       "histories": history, "older-entries": older_entry,
+       "conflicts": conflict, "comparisons": comparison}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 468
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 529
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -301,3 +324,45 @@ def test_tiles_must_have_the_boundaries_implied_by_the_signed_size():
     with pytest.raises(Refused) as error:
         histories.leaf(case, 299, [b64(tile) for tile in sizes])
     assert error.value.code == "BINDING_MISMATCH"
+
+
+def test_another_book_is_neither_a_confirmation_nor_a_contradiction():
+    case = by_name("comparisons", "two-holders-show-the-same")
+    a = case["shown"][0]
+    tip = dict(a["checkpoint"], book=raw_digest(b"different book"))
+    with pytest.raises(Refused) as error:
+        conflicts.compare_holders(case["relied"], [("one", tip, a["tiles"])])
+    assert error.value.code == "BINDING_MISMATCH"
+    with pytest.raises(Refused) as error:
+        conflicts.compare(case["relied"], tip, confirmed_term="0")
+    assert error.value.code == "BINDING_MISMATCH"
+
+
+def test_a_turn_needs_distinct_members_to_count_as_evidence_of_fault():
+    case = by_name("conflicts", "second-turn-only-with-ended-keys")
+    proof = case["first"]
+    assert conflicts.current_turn(proof, case["term"], verify=assumed(case))
+    repeats = dict(proof, cosigns=[proof["cosigns"][0]] * case["term"]["quorum"])
+    assert not conflicts.current_turn(repeats, case["term"], verify=assumed(case))
+    assert not conflicts.current_turn(case["second"], case["term"], verify=assumed(case))
+
+
+def test_a_completed_change_has_to_supply_its_stop_history():
+    case = by_name("conflicts", "rescue-that-completed-a-change-and-its-own-history")
+    with pytest.raises(Refused) as error:
+        conflicts.compare(case["first"], case["second"], confirmed_term="0")
+    assert error.value.code == "EVIDENCE_MISSING"
+
+
+def test_the_order_of_an_entry_and_a_rescue_does_not_matter():
+    case = by_name("conflicts", "rescue-and-a-covered-change-of-members")
+    left = conflicts.compare(case["first"], case["second"], confirmed_term="0")
+    right = conflicts.compare(case["second"], case["first"], confirmed_term="0")
+    assert left == right == conflicts.Finding(True, True)
+
+
+def test_entry_faults_in_a_later_term_are_not_confined_to_an_earlier_term():
+    case = by_name("conflicts", "two-entries-at-one-position")
+    one, two = case["first"], case["second"]
+    later = conflicts.compare(one, two, confirmed_term="1", covered_in=("1", "1"))
+    assert later == conflicts.Finding(True, True)
