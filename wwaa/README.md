@@ -2,6 +2,25 @@
 
 This package follows the [draft of the WWAP documents](https://github.com/worldwideagent/wwaa-spec/tree/draft/wwap-standard). It is a new start beside `wwaa_core` and `wwaa_client`, which implement the 5.6 profiles, and it shares no code with them. **Do not use it for real money or for anything that must keep working.**
 
+## Try it in a separate environment
+
+Use Python 3.11 or later and a checkout of the SDK draft. From the repository root run
+
+```sh
+python3 -m venv .venv-draft
+.venv-draft/bin/python -m pip install ./wwaa
+.venv-draft/bin/python -I scripts/check_installed_draft.py
+```
+
+This builds a local distribution named `wwaa-wwap-draft`. Import it as `wwaa`.
+The version labels a development build. Record the Git revision when sharing
+results. The root project still installs the 5.6 SDK separately.
+
+The last command runs offline. It checks every installed registry and schema,
+drops a reply on a local network and reopens the caller. The recovered
+answer costs 0.40 in test credits once. The Python signature implementation
+can take a little time. No native liboqs or payment account is required.
+
 ## What is here
 
 | Folder or file | Content |
@@ -41,7 +60,6 @@ can be selected separately with `-m slow` or excluded with `-m "not slow"`.
 
 ## What is not ready
 
-- The root project still installs the 5.6 SDK.
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
 - The mesh review of 24 December 2026 identified 109 findings, including 20 serious ones. Changes since then include checking an offered copy by reading it back, saving refusal decisions across restarts and scheduling renewals. The full review and coverage checks still need to be repeated. Do not infer a count of findings closed from the vector results.
 - The store has no setting for a retired digest algorithm. Some wallet and service lookups still read a whole table.
