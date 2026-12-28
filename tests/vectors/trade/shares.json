@@ -12,6 +12,8 @@
   {"id": "no-weights", "requirements": ["TRD-040"], "amount": "9", "weights": ["0", "0"], "expect": ["0", "0"]},
   {"id": "no-amount", "requirements": ["TRD-040"], "amount": "0", "weights": ["3", "4"], "expect": ["0", "0"]},
   {"id": "one-payee", "requirements": ["TRD-040"], "amount": "9", "weights": ["5"], "expect": ["9"]},
+  {"id": "one-unit-goes-to-the-first", "requirements": ["TRD-040"], "amount": "1", "weights": ["1", "1"], "expect": ["1", "0"]},
+  {"id": "the-larger-remainder-gets-the-unit-left-over", "requirements": ["TRD-040"], "amount": "3", "weights": ["70", "28", "2"], "expect": ["2", "1", "0"]},
   {"id": "needs-exact-integers", "requirements": ["TRD-040"], "amount": "99999999999999999999999999999999999999", "weights": ["99999999999999999999999999999999999999", "99999999999999999999999999999999999998"], "expect": ["50000000000000000000000000000000000000", "49999999999999999999999999999999999999"]}
  ]
 }

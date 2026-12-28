@@ -23,6 +23,13 @@
     {"code": 35, "name": "lookup", "max_body": 4194304, "status": "active"},
     {"code": 36, "name": "close", "max_body": 4194304, "status": "active"},
     {"code": 37, "name": "open-operations", "max_body": 4194304, "status": "active"},
-    {"code": 38, "name": "submit", "max_body": 4194304, "status": "active"}
+    {"code": 38, "name": "submit", "max_body": 4194304, "status": "active"},
+    {"code": 42, "name": "book-read", "max_body": 4194304, "status": "active"},
+    {"code": 39, "name": "find", "max_body": 2097152, "status": "active"},
+    {"code": 40, "name": "get", "max_body": 2097152, "status": "active"},
+    {"code": 41, "name": "put", "max_body": 2097152, "status": "active"},
+    {"code": 43, "name": "call-list", "max_body": 98304, "status": "active"},
+    {"code": 44, "name": "call-get", "max_body": 4194304, "status": "active"},
+    {"code": 45, "name": "report", "max_body": 16384, "status": "active"}
   ]
 }

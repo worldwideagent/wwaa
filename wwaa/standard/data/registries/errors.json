@@ -23,6 +23,11 @@
     {"code": "OPERATION_KEY_CONFLICT", "http": 409, "status": "active"},
     {"code": "OPERATION_NOT_FOUND", "http": 404, "status": "active"},
     {"code": "TOO_LARGE", "http": 413, "status": "active"},
-    {"code": "BUSY", "http": 429, "status": "active"}
+    {"code": "BUSY", "http": 429, "status": "active"},
+    {"code": "EVIDENCE_MISSING", "http": 422, "status": "active"},
+    {"code": "EPOCH_ENDED", "http": 409, "status": "active"},
+    {"code": "BOOK_CONFLICT", "http": 409, "status": "active"},
+    {"code": "NOT_HELD", "http": 404, "status": "active"},
+    {"code": "NOT_WANTED", "http": 403, "status": "active"}
   ]
 }

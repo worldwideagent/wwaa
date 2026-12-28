@@ -12,6 +12,9 @@
     {"name": "decide", "meaning": "Decisions of an arbiter, a clearing decider or a funding decider, entries, lists, draws and results of a call for work, and policies for choosing by evidence", "status": "active"},
     {"name": "observe", "meaning": "Observations, attestations, presentations and assisted actions", "status": "active"},
     {"name": "holder key", "meaning": "Not a delegation. The space keeps it out of every delegation. The key named in the allowance signs", "status": "active"},
-    {"name": "recover", "meaning": "Questions for everything that is open. The delegation lasts at most 30 days", "status": "active"}
+    {"name": "recover", "meaning": "Questions for everything that is open. The delegation lasts at most 30 days", "status": "active"},
+    {"name": "write-book", "meaning": "Checkpoints and turns of a book by its writer, and the book record of a light replacement", "status": "active"},
+    {"name": "cosign", "meaning": "Statements of a member or standby member of a book about checkpoints, turns and new terms, consents to a light replacement, and statements of a witness, or of a party without a book, about money that came from outside or left", "status": "active"},
+    {"name": "mesh", "meaning": "Node records, statements about copies, and signed answers of a node", "status": "active"}
   ]
 }
