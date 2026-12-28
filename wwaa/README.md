@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 628 of 1,240 | Membership, certificates, reads, public lists, row proofs, histories, conflicts, limits, routes and quotes |
+| Ledger | 736 of 1,240 | Replay, carry-over, membership, certificates, reads, public lists, row proofs, histories, pauses, conflicts, limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -118,6 +118,29 @@ checked entry. Omit `entry` to decide whether to share a row or a node.
 Use `asker=None` for anonymous requests. Only supply `signers` and `books`
 from evidence you verified for this caller and entry. For a proposed term,
 supply `proposed`, `consents` and `verify` together.
+
+### Replay a covered book
+
+Supply the first term you have verified, including any agreement to carry
+over an older ledger. For one term, start at position zero and use the
+entries in order.
+
+```python
+from wwaa.standard.ledger.book import Book
+
+local = Book.from_term(first_term)
+for entry in entries:
+    local.enter(entry)
+summary = local.summary()
+matches = all(summary[k] == checkpoint[k] for k in ("size", "root", "state"))
+```
+
+A refusal leaves the previous rows, names and history intact. A membership
+entry ends the term. Use `local.rows()` for a snapshot of the balances,
+payments in transit and other rows. The copy checks the local arithmetic.
+You must still verify the checkpoint, term changes and the authority behind
+each entry, including outside payments, transfer certificates and pauses.
+A copy gives no right to write to the book.
 
 ### Check one row of a book
 

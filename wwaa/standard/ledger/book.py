@@ -1,0 +1,179 @@
+"""Replay the local arithmetic of a covered book, starting at position zero.
+
+A copy has no power to authorize a payment. Its caller checks signatures,
+the applicable term, records behind each entry and coverage separately.
+"""
+from collections import Counter
+from copy import deepcopy
+
+from ..encoding import digest
+from ..mesh.tree import RunningRoot
+from ..records import Record, asset_of, require
+from . import movements, states
+from .forms import check
+from .groups import authorized, bound
+from .movements import Rows
+
+# LDG-003 and LDG-029. Required fields, then optional ones.
+_FIELDS = {
+    "post": ("", "records names spent by postings results"),
+    "carry": ("postings", "records names"),
+    "turn": ("records", ""),
+    "members": ("records", ""),
+    "limit": ("limits", "records"),
+    "out": ("records by to names postings", "spent"),
+    "in": ("records from postings", ""),
+    "refused": ("records from", ""),
+    "pass": ("records from to postings", ""),
+    "taken": ("to postings", ""),
+    "back": ("to postings", ""),
+}
+
+
+def _shape(entry: Record, carrying: bool) -> None:
+    kind = entry["kind"]
+    require(kind in _FIELDS, "UNSUPPORTED_CRITICAL", "Unknown entry kind")
+    required, optional = (set(fields.split()) for fields in _FIELDS[kind])
+    present = {key for key in ("records", "spent", "by", "from", "to", "limits", "postings", "results")
+               if entry[key]}
+    names = {item["name"]: item for item in entry["names"]}
+    pause = names.pop("pause", None)
+    bound((pause is not None) == (entry["since"] is not None))
+    if pause:
+        bound(pause["until"] is None)
+    if names:
+        present.add("names")
+    bound(required <= present <= required | optional)
+    if kind in ("members", "turn"):
+        bound(len(entry["records"]) == 1)
+    if kind != "turn":
+        bound((kind == "carry") == carrying)
+
+
+def _balances(rows: Rows, entry: Record) -> None:
+    names = [n["name"] for n in entry["names"] if n["name"] != "pause"]
+    outside = (entry["by"] is None and len(names) <= len(entry["records"])
+               and any(name.startswith("outside:") for name in names))
+    kind, totals = entry["kind"], Counter()
+    for posting in entry["postings"]:
+        account, part = posting["account"], posting["part"]
+        unit, change = asset_of(posting), int(posting["delta"])
+        totals[unit] += change
+        key = ("balance", account, part, *unit)
+        amount = int(rows.get(key, {}).get("delta", "0")) + change
+        special = account in ("reversible", "missing")
+        keeper = (account, part) == ("own", "free")
+        if kind == "post":
+            if change < 0:
+                authorized(bool(entry["records"]))
+                if part == "free" and movements.identity_account(account):
+                    authorized(entry["by"] is not None or outside)
+            if special or (keeper and change < 0):
+                authorized(outside)
+        if account.startswith("old:") and change > 0:
+            bound(kind == "carry")
+        floor = 0
+        if account.startswith("book:"):
+            if part == "held":
+                bound(kind in ("out", "pass", "back", "taken"))
+            else:
+                floor = -int(rows.get(("limit", account[5:], *unit), {}).get("amount", "0"))
+        if change < 0 and not (keeper or special):
+            require(amount >= floor, "FUNDS_NOT_AVAILABLE", "The entry exceeds the available balance")
+        bound(abs(amount) < 10**38 and (not special or amount <= 0))
+        if amount:
+            rows[key] = dict(posting, row="balance", delta=str(amount))
+        else:
+            rows.pop(key, None)
+    bound(not any(totals.values()))
+
+
+def _names(rows: Rows, entry: Record, used: set[str]) -> None:
+    if entry["kind"] in ("post", "out") and any(p["part"] == "free" and int(p["delta"]) < 0
+                                              for p in entry["postings"]):
+        bound(any(n["name"] != "pause" and (n["last"] is None or n["name"].startswith("outside:"))
+                  for n in entry["names"]))
+    for item in entry["names"]:
+        name, until = item["name"], item["until"]
+        key = ("name", name)
+        if item["last"] is None:
+            require(name not in used and key not in rows, "NOT_CURRENT", "A name cannot be opened twice")
+        else:
+            bound(key in rows and rows[key]["position"] == item["last"])
+        bound(until is None or entry["recorded_at"] <= until)
+        rows[key] = {"row": "name", "name": name, "position": entry["position"], "until": until}
+
+
+def _spending(rows: Rows, entry: Record) -> None:
+    for item in entry["spent"]:
+        key = ("spent", item["identity"], item["key_id"], *asset_of(item))
+        prior = rows.get(key, {})
+        total = int(prior.get("delta", "0")) + int(item["delta"])
+        bound(total >= 0 and item["until"] > entry["recorded_at"] and item["until"] >= prior.get("until", ""))
+        rows[key] = dict(item, row="spent", delta=str(total))
+    for limit in entry["limits"]:
+        bound(limit["book"] != entry["book"])
+        rows["limit", limit["book"], *asset_of(limit)] = dict(limit, row="limit")
+
+
+def _carried(rows: Rows) -> Record:
+    """An earlier keeper cannot know the positions added by later pauses (LDG-048)."""
+    return states.build(dict(r, position="0") if r["row"] == "name" else r
+                        for r in rows.values() if r.get("name") != "pause").summary()
+
+
+class Book:
+    """An in-memory copy. Use from_term for a book that takes over an older ledger."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._rows: Rows = {}
+        self._used: set[str] = set()
+        self._history = RunningRoot()
+        self._last = ""
+        self._carried: Record | None = None
+        self._next: str | None = None
+
+    @classmethod
+    def from_term(cls, first: Record) -> "Book":
+        """Supply the trusted first term of the book, including its carry-over commitment."""
+        check(first, "wwap.book")
+        bound(first["term"] == "0")
+        book = cls(digest(first))
+        if first["carried"] and first["carried"]["state"] != _carried({}):
+            book._carried = dict(first["carried"]["state"])
+        return book
+
+    def rows(self) -> list[Record]:
+        """A snapshot. Its order has no meaning."""
+        return deepcopy(list(self._rows.values()))
+
+    def summary(self) -> Record:
+        """Compare these three members with a separately covered checkpoint."""
+        return {"size": str(self._history.count), "root": self._history.root,
+                "state": states.build(self._rows.values()).summary()}
+
+    def enter(self, entry: Record) -> None:
+        """Append one entry in order. A refused entry leaves the entire copy unchanged."""
+        check(entry, "wwap.entry")
+        bound(entry["book"] == self.name and entry["position"] == str(self._history.count))
+        require(self._next is None, "EPOCH_ENDED", "The last entry ended this term")
+        at = entry["recorded_at"]
+        bound(self._last <= at)
+        _shape(entry, self._carried is not None)
+
+        # Build replacements only. Even the expiration of a row takes effect
+        # only if every check of the new entry succeeds.
+        rows = {key: row for key, row in self._rows.items() if row.get("until") is None or at < row["until"]}
+        movements.apply(rows, entry)
+        _balances(rows, entry)
+        _names(rows, entry, self._used)
+        _spending(rows, entry)
+        completed = self._carried is not None and _carried(rows) == self._carried
+        self._history.add(digest(entry))
+        self._rows, self._last = rows, at
+        self._used.update(n["name"] for n in entry["names"])
+        if completed:
+            self._carried = None
+        if entry["kind"] == "members":
+            self._next = entry["records"][0]
