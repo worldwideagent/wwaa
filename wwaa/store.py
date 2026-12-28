@@ -1863,6 +1863,29 @@ class EvidenceStore:
                        (verified.digest, verified.type, verified.signer, verified.sequence,
                         encoding.format_time(verified.verified_at)))
 
+    def verify_remembered(self, record: Mapping[str, Any], expected_type: str, *,
+                          known_extensions: Iterable[str] = ()) -> datetime:
+        """Recheck a previously recorded statement at our own verification time (WIR-021).
+
+        Only for recovering an existing decision. This neither verifies new
+        authority nor changes the newest keys held for the signer.
+        """
+        records.check(record, expected_type, known_extensions)
+        signer = self._signer(record, expected_type)
+        held = self._store.row("SELECT sequence, verified_at FROM statements WHERE digest = ? "
+                               "AND type = ? AND identity = ?", (encoding.digest(record), expected_type, signer))
+        if held is None:
+            raise Refused("EVIDENCE_MISSING", "No earlier verification of this statement")
+        known = self.known((signer,))
+        state = known.state(signer)
+        if state.sequence < held["sequence"]:
+            raise Refused("EVIDENCE_MISSING", "The earlier check needs more identity records")
+        at = encoding.parse_time(held["verified_at"])
+        # The digest excludes signatures. Recheck them with the keys that were current then.
+        identity.check_signer(record, state.at_sequence(held["sequence"]), at,
+                              known.delegations, known.revocations)
+        return at
+
     def verdict(self, record: Mapping[str, Any], expected_type: str, *, max_age: timedelta,
                 known_extensions: Iterable[str] = ()) -> identity.Verdict:
         """Check a stored record: `current`, `as-of` with a time, or `refused` with a code (WIR-023).
