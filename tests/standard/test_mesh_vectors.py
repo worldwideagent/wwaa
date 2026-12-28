@@ -21,7 +21,7 @@ from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1281                                # in 37 groups. Change it with the edition of the vectors
+CASES = 1283                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",

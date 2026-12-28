@@ -6,7 +6,16 @@ import pytest
 from wwaa.standard import identity, records
 from wwaa.standard.encoding import digest, parse_time, raw_digest
 from wwaa.standard.errors import Refused
-from wwaa.standard.ledger import authority, certificates, forms, groups, purchases, results, routes
+from wwaa.standard.ledger import (
+    authority,
+    certificates,
+    forms,
+    groups,
+    purchases,
+    replacements,
+    results,
+    routes,
+)
 
 ROOT = Path(__file__).parents[1] / "vectors" / "ledger"
 
@@ -83,13 +92,38 @@ def quotes(case):
     return {"accepted": True}
 
 
-RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways, "key-limits": limits}
+def member_change(case):
+    old = case["old"]
+    if isinstance(old, str):
+        old = GROUPS["member-changes"]["records"][old]
+    groups.check_change(old, case["new"], case["entry"], case["history"], case["consents"], case["ready"],
+                        verify=assumed(case))
+    return {"accepted": True}
+
+
+def replacement(case):
+    term = GROUPS["replacements"]["records"][case["term"]]
+    forms.check(term, "wwap.book")
+    if "due" in case:
+        return {"may_be_replaced": replacements.candidates(term, case["due"])}
+    flags = {"forked": case.get("forked", False), "promoted": case.get("promoted")}
+    if "new" in case:
+        leaving = set(term["members"]) - set(case["new"]["members"])
+        replacements.check_wait(term, case["new"], case["heard"], case["at"], asked=case["asked"],
+                                member=min(leaving), answered=case["answered"], **flags)
+        return {"agrees": True}
+    decision = replacements.assess(term, case["heard"], case["at"], ready=case["ready"], **flags)
+    return {"promotes": decision.promotes, "warns": decision.warns}
+
+
+RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
+       "key-limits": limits, "member-changes": member_change, "replacements": replacement}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 347
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 422
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -168,3 +202,66 @@ def test_amounts_are_nonnegative_integer_minor_units(value):
     with pytest.raises(Refused) as refusal:
         routes.transfer_amount(value, 15, 100)
     assert refusal.value.code == "MALFORMED"
+
+
+def by_name(group, name):
+    return next(c for c in GROUPS[group]["cases"] if c["id"] == name)
+
+
+def test_a_repeat_cannot_complete_a_quorum_of_either_term():
+    ordinary = by_name("member-changes", "nobody-stays-and-too-few-agree")
+    behind = by_name("member-changes", "too-few-checked-every-entry")
+    for case, part in [(ordinary, "consents"), (behind, "ready")]:
+        with pytest.raises(Refused) as refusal:
+            member_change({**case, part: case[part] * 2})
+        assert refusal.value.code == "NOT_AUTHORIZED"
+
+
+@pytest.mark.parametrize("part", ["new", "consents", "ready"])
+def test_an_unverified_part_of_a_membership_change(part):
+    case = by_name("member-changes", "one-member-replaced")
+    paper = case["new"] if part == "new" else case[part][0]
+    for missing in ("not_checked", "not_accepted"):
+        with pytest.raises(Refused) as refusal:
+            member_change({**case, missing: [digest(paper)]})
+        assert refusal.value.code == "NOT_AUTHORIZED"
+
+
+def test_a_change_is_at_the_next_position_in_this_book_only():
+    case = by_name("member-changes", "one-member-replaced")
+    for change in [{"position": "4"}, {"book": digest(case["new"])}, {"kind": "post"}]:
+        with pytest.raises(Refused) as refusal:
+            member_change({**case, "entry": {**case["entry"], **change}})
+        assert refusal.value.code == "BINDING_MISMATCH"
+
+
+def test_a_recent_answer_and_other_members_observations_cannot_authorize_a_change():
+    case = by_name("replacements", "present-member-agrees")
+    old = GROUPS["replacements"]["records"][case["term"]]
+    after = case["new"]
+    leaving, = set(old["members"]) - set(after["members"])
+    at = "2027-03-09T08:01:00Z"  # more than silent_seconds since the question
+    for who, answered, code in [(leaving, True, "NOT_AUTHORIZED"), (old["issuer"], False, "BINDING_MISMATCH")]:
+        with pytest.raises(Refused) as refusal:
+            replacements.check_wait(old, after, case["heard"], at, member=who, asked=case["asked"],
+                                    answered=answered, promoted=None)
+        assert refusal.value.code == code
+
+
+def test_warning_at_the_first_whole_second_and_silence_of_each_member_separately():
+    old = GROUPS["replacements"]["records"]["spare"]
+    term = {**old, "replace_seconds": 86401}
+    forms.check(term, "wwap.book")
+
+    def status(first, at):
+        return replacements.assess(term, [first], at, ready=term["standby"], promoted=None)
+
+    # One third of 86,401 seconds, plus a one-hour pulse.
+    assert not status(term["issued_at"], "2027-03-01T17:00:00Z").warns
+    assert status(term["issued_at"], "2027-03-01T17:00:01Z").warns
+    now = "2027-03-02T08:00:01Z"
+    assert status(term["issued_at"], now).promotes == term["standby"][0]
+    assert status("2027-03-01T08:00:01Z", now).promotes is None
+    with pytest.raises(Refused) as refusal:
+        replacements.assess(term, [], now, ready=term["standby"], promoted=None)
+    assert refusal.value.code == "EVIDENCE_MISSING"

@@ -38,7 +38,8 @@ def promoted_member(record: Mapping[str, Any], previous: Mapping[str, Any]) -> s
     if any(record[key] != previous[key] for key in same):
         return None
     q = int(previous["standby_quorum"])
-    writers = [new if who == left else who for who in previous["writers"]]
+    # A standby can already be a writer. Keep its first place after the substitution.
+    writers = list(dict.fromkeys(new if who == left else who for who in previous["writers"]))
     if not q <= len(rest) < 2 * q or record["writers"] != writers or record["issuer"] != writers[0]:
         return None
     return new
