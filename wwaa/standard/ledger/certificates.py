@@ -5,7 +5,7 @@ in a certificate is evidence only after its path reaches the covered head.
 """
 from dataclasses import dataclass
 
-from ..encoding import digest, parse_time, unb64
+from ..encoding import digest, unb64
 from ..mesh import tree
 from ..mesh.rules import TILE_NAMES
 from ..records import Record, require
@@ -74,10 +74,8 @@ def check_path(book: str, tip: Record, entry: Record, tiles: list[str]) -> int:
 
 def _members(book: str, term: Record, proof: Record, tip: Record) -> None:
     entry = proof["entry"]
-    bound(entry["kind"] == "members" and entry["records"] == [digest(term)])
     bound(check_path(book, tip, entry, proof["tiles"]) + 1 == int(tip["size"]))
-    require(parse_time(entry["recorded_at"]) < parse_time(term["enter_by"]), "NOT_CURRENT",
-            "Membership was entered after the deadline")
+    groups.check_entry(term, entry)
 
 
 def _rescue(book: str, previous: Record, term: Record, proof: Record, verify: CheckSignature) -> tuple[int, int]:
@@ -131,8 +129,8 @@ def coverage(certificate: Record, book: str, *, verify: CheckSignature, known: R
             authorized(number == 0)
         else:
             require(term is not None, "EVIDENCE_MISSING", "The preceding term is missing")
-            bound(new["book"] == book and new["previous"] == digest(term)
-                  and int(new["term"]) == int(term["term"]) + 1)
+            groups.successor(term, new)
+            bound(new["book"] == book)
             if "head" in proof:
                 bound(new["rescue"] is None)
                 tip = check_head(proof["head"], term, book, verify)

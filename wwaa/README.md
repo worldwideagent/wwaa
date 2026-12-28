@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 0e846d5](https://github.com/worldwideagent/wwaa-spec/tree/0e846d5c788677bdff97bd97d6e29aa35f321744/standard).
+This checkout uses [WWAP draft b65c918](https://github.com/worldwideagent/wwaa-spec/tree/b65c918b65cf921e069d460f56ddb38725509218/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -40,8 +40,8 @@ not imply that this SDK implements the corresponding service.
 | --- | ---: | --- |
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
-| Mesh | 1,281 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 347 of 1,209 | Forms, quorums, certificates, key limits, routes and quotes |
+| Mesh | 1,283 | Publication, copying, discovery, withdrawals, reports and local choices |
+| Ledger | 422 of 1,214 | Forms, quorums, membership, replacements, certificates, key limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -91,6 +91,27 @@ verifier that also authenticates earlier signatures under LDG-014. Do not
 infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
+
+### Check a proposed change of members
+
+For an ordinary change or a light replacement, start with the last term you
+certified. Use the size and root of your own history just before the entry.
+
+```python
+groups.check_change(current_term, proposal, entry, history, consents, ready, verify=verify)
+```
+
+This checks consent, the required `ready` statements and the quorum that
+has held and checked every entry. Passing these checks does not make the
+proposal final. A caller still needs a certificate.
+
+For a light replacement, check LDG-059 separately before giving consent.
+`replacements.assess` uses verified activity for one member, including its
+joining time, across terms. `replacements.candidates` gives the first writer
+priority if due. `replacements.check_wait` checks the departing member, the
+shape of the proposal and the time left for a reply. Supply the observations
+from your own records. None of these functions gathers evidence, signs
+anything or starts a rescue.
 
 ## Check a withdrawal on three hosts
 

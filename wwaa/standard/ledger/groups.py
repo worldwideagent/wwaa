@@ -6,7 +6,7 @@ from datetime import datetime
 from itertools import accumulate
 
 from .. import identity
-from ..encoding import digest
+from ..encoding import digest, parse_time
 from ..errors import Refused
 from ..mesh.books import promoted_member
 from ..records import Record, require
@@ -91,7 +91,8 @@ def participants(term: Record) -> set[str]:
     return {*term["writers"], *term["members"], *(term["standby"] or ())}
 
 
-def consent(term: Record, signatures: list[Record], previous: Record | None, verify: CheckSignature) -> None:
+def consent(term: Record, signatures: list[Record], previous: Record | None, verify: CheckSignature,
+            *, proposal: bool = False) -> str | None:
     """Check consent of everyone named, or the narrower LDG-059 promotion rule."""
     name = digest(term)
     new_member = promoted_member(term, previous) if previous and not term["rescue"] else None
@@ -102,31 +103,40 @@ def consent(term: Record, signatures: list[Record], previous: Record | None, ver
             bound(record["book_record"] == name)
         status = verify(record)
         authorized(status is not None and (status.identity_key or new_member is not None))
+        if proposal:
+            authorized(status.current)
         agreed.add(record["issuer"])
+    if proposal or new_member is not None:
+        authorized(previous is not None and len(agreed.intersection(previous["members"])) >= previous["quorum"])
     if new_member is not None:
-        authorized(new_member in agreed and len(agreed.intersection(previous["members"])) >= previous["quorum"])
+        authorized(new_member in agreed)
     else:
         required = participants(term)
         if term["carried"]:
             required.add(term["carried"]["keeper"])
         authorized(required <= agreed)
+    return new_member
+
+
+def _statement(item: Record, kind: str, subject: Record, history: Record, term: Record, name: str) -> None:
+    eligible = term["standby"] if kind == "rescue" else term["members"]
+    check(item, "wwap.cosign")
+    bound(item["statement"] == kind and item["subject"] == name and item["book"] == subject["book"]
+          and item["term"] == term["term"] and item["size"] == history["size"] and item["root"] == history["root"])
+    authorized(item["issuer"] in eligible)
+    if kind in ("checkpoint", "turn"):
+        bound(item["epoch"] == subject["epoch"])
+    if kind in ("stop", "ready"):
+        bound(item["epoch"] == "0")
 
 
 def votes(kind: str, subject: Record, history: Record, term: Record, statements: list[Record],
           verify: CheckSignature) -> dict[str, set[str]]:
     """Count distinct members in each epoch or rescue round under LDG-014."""
-    eligible = term["standby"] if kind == "rescue" else term["members"]
     groups: dict[str, set[str]] = defaultdict(set)
     name = digest(subject)
     for item in statements:
-        check(item, "wwap.cosign")
-        bound(item["statement"] == kind and item["subject"] == name and item["book"] == subject["book"]
-              and item["term"] == term["term"] and item["size"] == history["size"] and item["root"] == history["root"])
-        authorized(item["issuer"] in eligible)
-        if kind in ("checkpoint", "turn"):
-            bound(item["epoch"] == subject["epoch"])
-        if kind == "stop":
-            bound(item["epoch"] == "0")
+        _statement(item, kind, subject, history, term, name)
         status = verify(item)
         if status is None:
             continue
@@ -135,3 +145,46 @@ def votes(kind: str, subject: Record, history: Record, term: Record, statements:
         if status.current or kind == "turn":
             groups[item["epoch"]].add(item["issuer"])
     return groups
+
+
+def successor(previous: Record, term: Record) -> None:
+    """Membership entries, consent checks and term proofs have the same link."""
+    prior = digest(previous)
+    bound(term["previous"] == prior and term["book"] == (previous["book"] or prior)
+          and int(term["term"]) == int(previous["term"]) + 1)
+
+
+def check_entry(term: Record, entry: Record) -> None:
+    """Bind a membership entry to the unique record of the next term (LDG-020)."""
+    bound(entry["kind"] == "members" and entry["records"] == [digest(term)])
+    require(parse_time(entry["recorded_at"]) < parse_time(term["enter_by"]), "NOT_CURRENT",
+            "The term must be entered before its deadline")
+
+
+def check_change(previous: Record, term: Record, entry: Record, history: Record,
+                 consents: list[Record], ready: list[Record], *, verify: CheckSignature) -> None:
+    """Check LDG-020 evidence before accepting a proposed membership entry.
+
+    Supply the certified previous term and the size and root of the local
+    history just before entry. This does not certify the entry or vote for it.
+    """
+    check(previous, "wwap.book")
+    check(term, "wwap.book")
+    check(entry, "wwap.entry")
+    successor(previous, term)
+    bound(term["rescue"] is None and term["book"] == entry["book"] and entry["position"] == history["size"])
+    check_entry(term, entry)
+    promoted = consent(term, consents, previous, verify, proposal=True)
+    prepared, complete = set(), set()
+    name = digest(term)
+    for item in ready:
+        _statement(item, "ready", term, history, term, name)
+        status = verify(item)
+        authorized(status is not None and status.current)
+        prepared.add(item["issuer"])
+        if item["ready_from"] == {"held": "0", "checked": "0"}:
+            complete.add(item["issuer"])
+
+    required = {promoted} if promoted is not None else set(term["members"])
+    require(required <= prepared, "EVIDENCE_MISSING", "A required member has not confirmed this history")
+    authorized(len(complete) >= term["quorum"])
