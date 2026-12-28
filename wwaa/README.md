@@ -25,14 +25,14 @@ can take a little time. No native liboqs or payment account is required.
 
 | Folder or file | Content |
 | --- | --- |
-| `standard/` | Records, digests, signatures, identities, one exchange, orders, the rules of the mesh, a book reader and liquidity observations. `standard/data` is a copy of schemas and registries |
+| `standard/` | Records, digests, signatures, identities, one exchange, orders, the rules of the mesh, a book reader, liquidity observations and market decisions. `standard/data` is a copy of schemas and registries |
 | `mesh/`, `net/` | A node of the mesh and its connections |
 | `agent.py`, `wallet.py`, `service.py`, `policy.py`, `rails.py` | An agent that offers and buys work, with limits that its owner sets |
 | `keys.py`, `signing.py`, `store.py` | Keys and storage |
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 7d3aeda](https://github.com/worldwideagent/wwaa-spec/tree/7d3aeda88ea931f98f00757b9484925eaeae5f18/standard).
+This checkout uses [WWAP draft 06ef74d](https://github.com/worldwideagent/wwaa-spec/tree/06ef74d94d9be5a649af8130ec0318caed367900/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -43,6 +43,7 @@ not imply that this SDK implements the corresponding service.
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,297 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 | Liquidity | 230 | Groups, balance lots, coverage, work, prices, unmet demand, reporting periods and revisions |
+| Market | 675 | Calls, offers, results, draws, budgets, postings and evidence |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -50,12 +51,12 @@ command compares to its source. The first works offline with this copy alone.
 
 ```sh
 python scripts/sync_standard.py --check
-python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh ledger liquidity --check
+python scripts/sync_standard.py ../wwaa-spec/standard --documents core trade mesh ledger liquidity market --check
 python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts published inputs once each.
+also run after serialization. The table counts each of the 5,250 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
@@ -489,6 +490,58 @@ and repeat the calculation before relying on either.
 
 The reader needs no spending key. A finding must never trigger a change
 to a balance, fee, limit or order.
+
+## Check a Market choice
+
+Start with the signers you know and the time at which you received each
+record. For one firm offer to a restricted call with no order, draw or
+permission requirement, the decider can write
+
+```python
+from wwaa.standard import identity, market
+from wwaa.standard.encoding import digest, format_time
+
+identity.check_statement(call, "wwap.call", known, now)
+market.check_call(call)
+pending = market.OfferList(call)
+identity.check_statement(quote, "wwap.quote", known, now, known_extensions={"call/1"})
+row = pending.submit(quote, format_time(now))
+assert row.name == digest(quote)
+```
+
+Check any order and consents with `market.offers` before admitting the
+offer. Keep the list private when sealed. Save each entry and signed
+reply together before sending it. A retry gets the original number,
+even after a cheaper offer takes its place. A withdrawal also returns
+the original entry. It does not give the worker another turn.
+
+To check a result, verify the decider's signatures on the entry and
+result. For the single offer above, when it still counts, use
+
+```python
+identity.check_statement(entry, "wwap.offer-entry", known, now)
+identity.check_statement(result, "wwap.call-result", known, now)
+market.check_entry(call, quote, entry)
+local = {row.name: {"price": str(row.price), "code": None}}
+market.check_result(call, result, local, entry=entry)
+```
+
+Supply your own findings for every offer. For a draw also pass the
+verified `offer_list` and `draw`. For a choice by evidence pass the signed
+`policy` and include `known`, `score_ppm` and `evidence_digest` in the findings.
+Keep a worker's permissions private. With two different signed results
+retain both and refuse a new acceptance.
+
+At reservation, use `market.check_acceptance` with all the results you hold,
+the offers already accepted and those proven to have ended without a charge.
+Record the original offer and the reservation in one operation. A final quote
+uses the same place. A refund of a charge does not reopen it.
+
+`market.budgets.Budget` replays verified events in time order. Count each
+decision payment once and supply cumulative returns. Enforce one budget
+use per purchase across budgets. A return after the hold ends changes the
+account only. Keep member accounts private. These readers keep no durable
+state, reserve no funds and run no board.
 
 ## Check a withdrawal on three hosts
 

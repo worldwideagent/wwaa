@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "wwaa-wwap-draft"
 version = "0.1.0.dev20261228"
-description = "Experimental WWAP Core, Trade, Mesh, Ledger and Liquidity reader"
+description = "Experimental WWAP Core, Trade, Mesh, Ledger, Liquidity and Market reader"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0 AND CC-BY-4.0"
@@ -15,10 +15,10 @@ classifiers = ["Development Status :: 2 - Pre-Alpha"]
 
 [project.urls]
 Source = "https://github.com/worldwideagent/wwaa/tree/draft/wwap-package/wwaa"
-Specification = "https://github.com/worldwideagent/wwaa-spec/tree/7d3aeda88ea931f98f00757b9484925eaeae5f18/standard"
+Specification = "https://github.com/worldwideagent/wwaa-spec/tree/06ef74d94d9be5a649af8130ec0318caed367900/standard"
 
 [tool.setuptools]
-packages = ["wwaa", "wwaa.mesh", "wwaa.net", "wwaa.standard", "wwaa.standard.data", "wwaa.standard.mesh", "wwaa.standard.ledger", "wwaa.standard.liquidity"]
+packages = ["wwaa", "wwaa.mesh", "wwaa.net", "wwaa.standard", "wwaa.standard.data", "wwaa.standard.mesh", "wwaa.standard.ledger", "wwaa.standard.liquidity", "wwaa.standard.market"]
 package-dir = {"wwaa" = "."}
 include-package-data = false
 
