@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft de366ab](https://github.com/worldwideagent/wwaa-spec/tree/de366ab737f6c958fe9a119d0958e313eeacf0b3/standard).
+This checkout uses [WWAP draft cb6739b](https://github.com/worldwideagent/wwaa-spec/tree/cb6739ba0e77dbf84c1ca6ec2b9de2ef50bc121d/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 422 of 1,214 | Forms, quorums, membership, replacements, certificates, key limits, routes and quotes |
+| Ledger | 468 of 1,222 | Forms, quorums, membership, replacements, certificates, histories, older entries, key limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -91,6 +91,20 @@ verifier that also authenticates earlier signatures under LDG-014. Do not
 infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
+
+### Check an older certified entry
+
+Keep the certificate while you ask for a covered checkpoint of the current
+term and epoch. Verify the certificate, the current checkpoint and their
+authority first. `histories.older_entry(certified, present, tiles)` takes
+the two checkpoint records. Pass `None` for a missing current checkpoint.
+Keep waiting on `"wait"`. On `"act"`, check that the entry applies to this
+operation and has not already taken effect.
+
+For unequal sizes, supply the path of the last certified entry in the longer
+current history. Equal sizes need only the two roots. Keep both statements
+on `BOOK_CONFLICT` and apply LDG-024. A `BINDING_MISMATCH` alone gives no
+proof of a conflict.
 
 ### Check a proposed change of members
 

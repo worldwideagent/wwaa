@@ -134,6 +134,12 @@ def _proven(index: int, count: int, tiles: bytes, root: str) -> list[tuple[bytes
     return steps
 
 
+def leaf_at(index: int, count: int, tiles: bytes, root: str) -> str:
+    """Read one name only after verifying the path against the signed count and root."""
+    tile, place = _proven(index, count, tiles, root)[0]
+    return _PREFIX + _name_at(tile, place).hex()
+
+
 def check_path(name: str, index: int, count: int, tiles: bytes, root: str) -> None:
     """Refuse unless the list with this root and count has `name` at `index` (MSH-004).
 

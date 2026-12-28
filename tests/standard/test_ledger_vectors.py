@@ -4,18 +4,20 @@ from pathlib import Path
 
 import pytest
 from wwaa.standard import identity, records
-from wwaa.standard.encoding import digest, parse_time, raw_digest
+from wwaa.standard.encoding import b64, digest, parse_time, raw_digest, unb64
 from wwaa.standard.errors import Refused
 from wwaa.standard.ledger import (
     authority,
     certificates,
     forms,
     groups,
+    histories,
     purchases,
     replacements,
     results,
     routes,
 )
+from wwaa.standard.mesh import tree
 
 ROOT = Path(__file__).parents[1] / "vectors" / "ledger"
 
@@ -116,14 +118,30 @@ def replacement(case):
     return {"promotes": decision.promotes, "warns": decision.warns}
 
 
+def history(case):
+    if "count" in case:
+        return {"root": tree.Tree(raw_digest(str(i).encode()) for i in range(case["count"])).root}
+    if "position" in case:
+        return {"leaf": histories.leaf(case, int(case["position"]), case["tiles"])}
+    return {"extends": histories.extends(case["shorter"], case, case["tiles"])}
+
+
+def older_entry(case):
+    certified = case["certified"]
+    if "term" in case:
+        certified = certificates.check_head(certified, case["term"], case["present"]["book"], assumed(case))
+    return {"do": histories.older_entry(certified, case["present"], case["tiles"])}
+
+
 RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes": quotes, "ways": ways,
-       "key-limits": limits, "member-changes": member_change, "replacements": replacement}
+       "key-limits": limits, "member-changes": member_change, "replacements": replacement,
+       "histories": history, "older-entries": older_entry}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 422
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 468
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -265,3 +283,21 @@ def test_warning_at_the_first_whole_second_and_silence_of_each_member_separately
     with pytest.raises(Refused) as refusal:
         replacements.assess(term, [], now, ready=term["standby"], promoted=None)
     assert refusal.value.code == "EVIDENCE_MISSING"
+
+
+def test_a_service_can_wait_with_the_same_certificate_and_then_act():
+    case = by_name("older-entries", "payment-before-the-change")
+    old, current = case["certified"], case["present"]
+    before = digest(old)
+    assert histories.older_entry(old, None, []) == "wait"
+    assert histories.older_entry(old, current, case["tiles"]) == "act"
+    assert digest(old) == before
+
+
+def test_tiles_must_have_the_boundaries_implied_by_the_signed_size():
+    case = by_name("histories", "path-299-of-300")
+    sizes = [unb64(tile) for tile in case["tiles"]]
+    sizes[0], sizes[1] = sizes[0] + sizes[1][:64], sizes[1][64:]
+    with pytest.raises(Refused) as error:
+        histories.leaf(case, 299, [b64(tile) for tile in sizes])
+    assert error.value.code == "BINDING_MISMATCH"
