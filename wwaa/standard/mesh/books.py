@@ -17,14 +17,13 @@ from . import rules
 from .bundled import refusal, require
 from .tree import EMPTY_ROOT, earlier_root, path_from, tile_bytes
 
-
 # Which records can be listed under the name of a book
 
 def _people(record: Mapping[str, Any]) -> set[str]:
     return {*record["writers"], *record["members"], *(record.get("standby") or ())}
 
 
-def _promotion(record: Mapping[str, Any], previous: Mapping[str, Any]) -> str | None:
+def promoted_member(record: Mapping[str, Any], previous: Mapping[str, Any]) -> str | None:
     """The only replacement for which continuing members need not agree again (LDG-059)."""
     before, after = set(previous["members"]), set(record["members"])
     standby = set(previous.get("standby") or ())
@@ -90,7 +89,7 @@ def _check_term(record: Mapping[str, Any], book: str, listed: Mapping[str, Mappi
         return
     quorum = int(previous["quorum"])
     require(len(agreed & set(previous["members"])) >= quorum
-            and (_people(record) <= agreed or _promotion(record, previous) in agreed),
+            and (_people(record) <= agreed or promoted_member(record, previous) in agreed),
             "EVIDENCE_MISSING", "Consents to this record are missing")
 
 

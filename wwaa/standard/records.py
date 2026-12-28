@@ -11,14 +11,15 @@ from type name to a function that takes a record with a valid structure and rais
 `Refused`. A type without an entry has no rules beyond its schema.
 """
 import re
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from importlib import import_module
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any
 
 from . import data
 from .data import schema
 from .data.schema import strictly_sorted
-from .encoding import (MAX_DEPTH, MAX_MESSAGE_BYTES, MAX_RECORD_BYTES, canonical, parse_time, supports_digest)
+from .encoding import MAX_DEPTH, MAX_MESSAGE_BYTES, MAX_RECORD_BYTES, canonical, parse_time, supports_digest
 from .errors import Refused
 
 Record = dict[str, Any]
@@ -361,7 +362,8 @@ def label(record: Any) -> tuple[str, int]:
     return kind, version
 
 
-def _implemented(kind: str, version: int) -> Mapping[str, Any]:
+def signed_rule(kind: str, version: int) -> Mapping[str, Any]:
+    """Registry rule for a type normally sent with signatures (WIR-003)."""
     entry = data.registry("record-types").get(kind)
     # A type without a signer, such as the key set, has a digest and is never sent.
     if (entry is None or entry["version"] != version or entry["signer"] is None
@@ -396,7 +398,7 @@ def _check_size(record: Mapping[str, Any], kind: str) -> None:
 def _check(record: Record, expected_type: str, known: frozenset[str] | None,
            definitions: Mapping[str, Mapping[str, Any]] = {}) -> Record:
     kind, version = label(record)
-    entry = _implemented(kind, version)
+    entry = signed_rule(kind, version)
     require(kind == expected_type, "BINDING_MISMATCH", f"Expected {expected_type} and got {kind}")
     _check_size(record, kind)
     schema.record(kind)(record, "")
