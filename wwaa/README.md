@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,295 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 529 of 1,230 | Membership, certificates, histories, conflicts, comparisons, key limits, routes and quotes |
+| Ledger | 543 of 1,230 | Membership, certificates, row proofs, histories, conflicts, comparisons, key limits, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -91,6 +91,30 @@ verifier that also authenticates earlier signatures under LDG-014. Do not
 infer that authority from a date supplied by the signer. Many published
 cases use symbolic signature outcomes. The signed promotion cases use
 actual identity and working keys.
+
+### Check one row of a book
+
+Start with the state from a checkpoint you have verified. For example, ask
+for a balance by the account, part and asset. The amount can change without
+changing this key.
+
+```python
+from wwaa.standard.ledger import states
+
+key = states.row_key({"row": "balance", "account": "own", "part": "free",
+                      "asset_id": "fiat:EUR", "exponent": 6})
+name = states.row_at(checkpoint["state"], key, nodes)
+```
+
+Supply the base64url nodes from the root down. A digest names the canonical
+bytes of the row. Check those bytes before using the amount. `None` means
+the path proves absence. A missing node raises `Refused` and tells you
+nothing about the balance. Only share rows and nodes as LDG-038 allows.
+
+To make a proof, call `book = states.build(rows)` on the complete set of
+rows you have already checked. Compare `book.summary()` with the covered
+state, then use `book.proof(key)`. This builds the index. You still have
+to establish which entries are valid and compute the rows.
 
 ### Check an older certified entry
 
