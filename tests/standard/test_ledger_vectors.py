@@ -17,6 +17,7 @@ from wwaa.standard.ledger import (
     groups,
     histories,
     listing,
+    notes,
     pauses,
     purchases,
     reads,
@@ -272,6 +273,35 @@ def starts(case):
     return {"may_delete": list(decision.positions)}
 
 
+def restart(case):
+    if "wanted" in case:
+        class Place:
+            value = case["place"]
+            lost = case["answer"] == "lost"
+
+            def read(self):
+                if not case["reached"]:
+                    raise OSError("offline")
+                return canonical(self.value).decode() if self.value is not None else None
+
+            def replace(self, expected, text):
+                if self.lost:
+                    self.lost = False
+                    raise OSError("no reply")
+                if self.read() != expected:
+                    return False
+                self.value = json.loads(text)
+                return True
+
+        place = Place()
+        released = notes.publish(place, case["accepted"], case["wanted"])
+        return {"leaves": released, "place": place.value}
+    stored, found = case["stored"], case["note_elsewhere"]
+    previous = case.get("accepted", found if found and notes.older(found, stored) else stored)
+    allowed = notes.may_sign(stored, previous, found, held=case["held"], covered=case["covered"])
+    return {"may_sign": list(allowed)}
+
+
 def proposed(case, group="rules"):
     known = GROUPS[group].get("records", {})
 
@@ -304,13 +334,14 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "key-limits": limits, "member-changes": member_change, "replacements": replacement,
        "histories": history, "older-entries": older_entry,
        "conflicts": conflict, "comparisons": comparison, "states": state, "reads": read, "lists": listed,
-       "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts}
+       "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts,
+       "restarts": restart}
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
 
 def test_selection():
-    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 975
+    assert len(CASES) == len({(name, c["id"]) for name, c in CASES}) == 1024
 
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
@@ -1075,3 +1106,48 @@ def test_only_the_order_can_rely_on_the_sending_books_certificate():
         receiver.enter(accepted, rules=group["rules"], evidence=evidence)
     assert refusal.value.code == "EVIDENCE_MISSING"
     receiver.enter(accepted, rules=group["rules"], evidence=causes.Evidence([order, sent]))
+
+
+def test_member_remembers_the_stored_stop_until_its_note_is_written(tmp_path):
+    from wwaa.store import FileNote
+
+    case = next(c for c in GROUPS["restarts"]["cases"] if c["id"] == "stop-stored-before-note")
+    path = tmp_path / "independent" / "note"
+    earlier, stopped = case["accepted"], case["stored"]
+    assert notes.publish(FileNote(path), None, earlier)
+    assert notes.may_sign(stopped, earlier, earlier) == ("stop",)
+    assert notes.publish(FileNote(path), earlier, stopped)
+    recovered = json.loads(FileNote(path).read())
+    assert notes.may_sign(stopped, earlier, recovered) == ("stop",)
+    assert notes.may_sign(stopped, recovered, earlier) == ()
+
+
+def test_member_loses_an_answer_and_two_copies_want_different_notes(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from wwaa.store import FileNote
+
+    path = tmp_path / "outside" / "note"
+    common = next(c for c in GROUPS["restarts"]["cases"] if c["id"] == "lost-answer-sees-foreign-note")
+    prior, a, b = common["accepted"], common["wanted"], common["place"]
+    assert notes.publish(FileNote(path), None, prior)
+    ready = Barrier(2)
+
+    class Lost(FileNote):
+        def replace(self, expected, text):
+            if super().replace(expected, text):
+                raise OSError("reply lost after write")
+            return False
+
+    def issue(target):
+        ready.wait(timeout=30)
+        return notes.publish(Lost(path), prior, target)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(issue, (a, b)))
+    assert results.count(True) == 1
+    winner = (a, b)[results.index(True)]
+    assert json.loads(FileNote(path).read()) == winner
+    assert notes.publish(FileNote(path), prior, winner)
+    assert not notes.publish(FileNote(path), prior, (a, b)[results.index(False)])

@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft b77251e](https://github.com/worldwideagent/wwaa-spec/tree/b77251ead1675cd49d5872b659582fde4e4dfbd0/standard).
+This checkout uses [WWAP draft 448f4c0](https://github.com/worldwideagent/wwaa-spec/tree/448f4c0676851f5ef194e44fc84909a95c740369/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 975 of 1,257 | Transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Ledger | 1,024 of 1,260 | Restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -261,6 +261,36 @@ released_here = review.allows(signed_record)
 records. The same record can be needed elsewhere. Use `allows` for that
 specific record and check other books separately. Keep entries with their
 digests forever. Book and turn records always stay.
+
+### Recover a member's note
+
+Before a statement leaves, save it durably with the proposed note and
+the last note this member accepted. Keep a separate copy of the note
+outside that storage and every backup. The place must compare and
+replace atomically. FileNote takes a lock on the file system.
+
+```python
+from wwaa.standard.ledger import notes
+from wwaa.store import FileNote
+
+place = FileNote(external_path)
+can_release = notes.publish(place, accepted, proposed)
+```
+
+Pass `None` for `accepted` only at the first write. Withhold the statement
+if the write fails or the answer is uncertain. After a lost answer the
+helper reads back the note. It never replaces a different writer's note
+unless it matches the expected previous value.
+
+After a restart supply checked notes for this member and book to
+`notes.may_sign(stored, accepted, found, held=roots, covered=checkpoint)`.
+Supply only histories you have in full and a separately verified
+checkpoint or rescue start. A missing note permits no statement.
+When the place matches the last accepted or stored value, write the
+stored note again before signing. If the place is newer, discard any
+pending statement and recover under LDG-011. Save the recovered state.
+The result lists statement kinds to consider. Each still needs its own
+checks, including personal confirmation of a specific rescue.
 
 ### Check one row of a book
 
