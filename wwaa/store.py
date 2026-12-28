@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol, TypeVar
 from urllib.parse import quote as url_quote
 
+from . import _pending
 from .standard import data, encoding, exchange, identity, records, suites
 from .standard.errors import Contradiction, Refused
 
@@ -163,6 +164,8 @@ _TABLES: tuple[tuple[str, ...], ...] = ((
     "CREATE INDEX offline_payments_for ON offline_payments (operation)",
 ), (
     "ALTER TABLE identities ADD COLUMN full_at INTEGER",
+), (
+    _pending.TABLE,
 ),)
 
 
@@ -213,7 +216,8 @@ class RestartNote(Protocol):
     True only when the place still holds `expected`, and returns False otherwise. Without
     `replace`, the store reads, compares and writes in separate steps, so two copies that
     write at the same instant can both read the old note before either writes and miss
-    each other once.
+    each other once. This compatibility path is for ordinary stores. A keeper
+    must use a place with atomic compare and replace (WIR-053).
     """
 
     def read(self) -> str | None: ...
@@ -295,7 +299,7 @@ class FileNote:
     """A restart note in a file. Put it on another disk than the store.
 
     `replace` locks a side file, so two processes that share one note cannot overwrite
-    each other's note when the file system supports file locks.
+    each other's note. If the file system has no file locks, the change must wait.
     """
 
     def __init__(self, path: str | os.PathLike[str], *, flush_disk: bool = True):
@@ -332,8 +336,10 @@ class FileNote:
         with self._turn:
             handle = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
             try:
-                locked = False if self._locked else _lock_file(handle)
+                locked = not self._locked
                 if locked:
+                    if not _lock_file(handle):
+                        raise OSError("The restart note requires file locks")
                     self._locked = True
                 try:
                     if self.read() != expected:
@@ -482,7 +488,14 @@ class Transaction:
         self._require_running()
         for value in (sql, *parameters):
             self._hash.update(_packed(value))
-        return self._database.execute(sql, tuple(parameters))
+        try:
+            return self._database.execute(sql, tuple(parameters))
+        except sqlite3.OperationalError as error:
+            # With a trigger SQLite can roll back just the statement on a full disk.
+            # No caller can safely complete the rest of a partially stored decision.
+            if (getattr(error, "sqlite_errorcode", 0) & 255) == sqlite3.SQLITE_FULL:
+                self._undo("ROLLBACK")
+            raise
 
     def _require_running(self) -> None:
         """SQLite undoes a whole transaction by itself, for example when the disk is full.
@@ -526,6 +539,8 @@ class Store:
         self._flush = flush_disk
         self._own_note = note is None
         self._note: RestartNote = FileNote(folder / NOTE, flush_disk=flush_disk) if note is None else note
+        self._watching = False
+        self._conflict = False
         self._note_expected: str | None = None
         self._note_owed: str | None = None
         self._note_tried = False
@@ -737,7 +752,8 @@ class Store:
         `versions` has one list of SQL statements for each version, the oldest first. Add a
         list to change the tables, and never edit an old one. Every table, index and trigger
         has a name that begins with `name` and an underscore. Call this each time the part
-        starts. It does nothing when the tables are up to date.
+        starts. It does nothing when the tables are up to date. A component with its
+        own SQL triggers needs Python 3.12 or newer to undo a competing decision.
         """
         if not _COMPONENT.fullmatch(name):
             raise ValueError("A component name has 2 to 31 small letters and digits")
@@ -788,7 +804,9 @@ class Store:
         """All changes in the `with` block become durable together, or none does.
 
         When the block ends without an exception, the changes and the restart note are
-        durable and you may send what you put into the outbox. Do not wait for a network,
+        durable and you may send what you put into the outbox. A competing note undoes
+        the change. An I/O error can leave it pending until retry, so never send on an
+        exception. Make schema changes separately with component(). Do not wait for a network,
         a model or a person inside the block. Using it inside itself is an error.
         """
         return self._change()
@@ -807,6 +825,13 @@ class Store:
         with self._turn:
             db = self._db
             self._pay_note()
+            # Schema migrations run on their own, never as part of a payment.
+            if of_tables and self._watching:
+                _pending.unwatch(db)
+                self._watching = False
+            if not of_tables and not self._watching:
+                _pending.watch(db)
+                self._watching = True
             tx, before = Transaction(db), db.total_changes
             db.execute("BEGIN IMMEDIATE")
             self._running, self._thread = tx, threading.get_ident()
@@ -814,6 +839,8 @@ class Store:
                 yield tx
                 tx._require_running()
                 numbered = db.total_changes != before and not (of_tables and self._found.why is not None)
+                if numbered:
+                    self._check_conflict()
                 change = self._number_change(tx) if numbered else None
                 db.execute("COMMIT")
             except BaseException:
@@ -867,13 +894,19 @@ class Store:
         self._note_tried = False
         self._pay_note()
 
+    def _check_conflict(self) -> None:
+        if self._conflict:
+            raise NoteNotWritten("Another copy of this store has moved the restart note on.",
+                                 "Do not send anything. Stop this copy and compare it with the other one before "
+                                 "going on.")
+
     def _pay_note(self) -> None:
         if self._note_owed is None:
             return
         wanted, expected, retrying = self._note_owed, self._note_expected, self._note_tried
         self._note_tried = True
         try:
-            replaced, found = self._replace_note(expected, wanted)
+            replaced, found = self._replace_note(expected, wanted, retrying)
         except Exception as error:
             raise NoteNotWritten(f"The restart note was not written: {error}.",
                                  "Do not send anything. Make its place writable and try again. The change is "
@@ -881,21 +914,30 @@ class Store:
         if not replaced and not (retrying and found == wanted):
             self._note_owed = None
             self._note_tried = False
-            if self.restart.why != "different" or self.restart.parts != frozenset((BUYING, SELLING)):
-                self._lose("different", None, None)
-            raise NoteNotWritten("Another copy of this store has moved the restart note on.",
-                                 "Do not send anything. Stop this copy and compare it with the other one before "
-                                 "going on.")
+            self._conflict = True
+            try:
+                if self._watching:
+                    _pending.unwatch(self._db)
+                    self._watching = False
+                if _pending.exists(self._db):
+                    _pending.undo(self._db)
+            except BaseException:
+                self.close()  # Do not expose unconfirmed rows. Opening the file will retry the undo.
+                raise
+            self._lose("different", None, None)
+            self._check_conflict()
+        if self._watching or _pending.exists(self._db):
+            _pending.confirm(self._db)
         self._note_expected = wanted
         self._note_owed = None
         self._note_tried = False
 
-    def _replace_note(self, expected: str | None, text: str) -> tuple[bool, str | None]:
+    def _replace_note(self, expected: str | None, text: str, retrying: bool) -> tuple[bool, str | None]:
         replace = getattr(self._note, "replace", None)
         if replace is not None:
             if replace(expected, text):
                 return True, None
-            return False, self._note.read()
+            return False, self._note.read() if retrying else None
         current = self._note.read()
         if current != expected:
             return False, current
@@ -920,8 +962,13 @@ class Store:
         else:
             if note["number"] < state["number"]:
                 self._write_note(state["store_id"], state["number"], state["digest"])
+            elif _pending.exists(self._db):
+                _pending.confirm(self._db)  # The note was written, but the process might have died before cleanup.
             return
-        # Nothing is written yet, so the owner can still put a newer file in place. Two histories that
+        if _pending.exists(self._db):
+            _pending.undo(self._db)
+            state = self.row("SELECT * FROM state")
+        # No loss is recorded yet, so the owner can still put a newer file in place. Two histories that
         # went on apart can have parted at any time, so nobody knows since when records are missing.
         known = None if why == "different" or "changed_at" not in state.keys() else state["changed_at"]
         self._lose(why, _instant(known), note["digest"] if note else None)
@@ -998,6 +1045,10 @@ class Store:
         with self.within() as tx:
             left = sorted(self.restart.parts - {part})
             tx.execute("UPDATE state SET lost_parts = ?", (json.dumps(left),))
+
+    def note_is_atomic(self) -> bool:
+        """A keeper needs a note that can compare and replace in one step (WIR-053)."""
+        return callable(getattr(self._note, "replace", None))
 
     def note_is_separate(self) -> bool:
         """Whether the restart note is on other storage than the store.
@@ -1357,7 +1408,10 @@ class Outbox:
         store = self._store
         if store.in_transaction:
             raise StoreError("Nothing leaves the process inside a transaction.", "Send after the `with` block.")
-        row = self._sendable(number)
+        with store._turn:
+            store._check_conflict()
+            store._pay_note()  # No owner log entry for an unconfirmed decision.
+            row = self._sendable(number)
         logged_at = row["logged_at"]
         if row["log_entry"] is not None and logged_at is None and store.owner_log is not None:
             try:

@@ -76,6 +76,8 @@ def test_the_second_copy_of_a_record_keeper_sets_nothing_aside(trio, buyer, net,
             net.advance(seconds)
             busy(net, buyer.transport.send, name, "submit", submitted(three, second, quote_2))
         assert store.restart.pending(SELLING)
+        assert not store.rows("SELECT 1 FROM sales_operations WHERE acceptance_digest = ?", (digest(second),))
+        assert not store.rows("SELECT 1 FROM sales_receipts")
         assert not {"wwap.receipt", "wwap.operation", "wwap.hold", "wwap.payment-result"} & set(keys.signed[before:])
         # The first copy goes on and charges
         reply = buyer.hand_in(three.desk, first, receipt, evidence=three.evidence())
