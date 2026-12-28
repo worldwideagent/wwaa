@@ -1599,6 +1599,40 @@ def test_without_room_for_a_revocation_no_working_key_counts(store, anna, monkey
     store.close()
 
 
+def test_a_newer_delegation_does_not_inherit_an_earlier_lack_of_room(store, anna, monkeypatch):
+    monkeypatch.setattr(EvidenceStore, "MAX_REVOCATIONS", 1)
+    gone = [anna.revoke(anna.delegate(name)) for name in ("one", "two")]
+    store.evidence.learn(identity.Evidence((anna.first,), tuple(anna.delegations), tuple(gone)))
+    kept = anna.delegations[0]
+    new = by_second_keys(anna.delegate("new", limits=[limit()]))
+    store.evidence.learn(identity.Evidence((second_keys(anna, digest(kept)),), (new,)))
+    with reopened(store) as again:
+        refused("NOT_AUTHORIZED", again.evidence.verify, acceptance_of(anna), "wwap.acceptance")
+        verdict = again.evidence.verdict(acceptance_of(anna, by="new"), "wwap.acceptance", max_age=timedelta(days=1))
+        assert verdict.result == "current"
+
+
+def test_repeat_revocations_leave_room_for_another_key(store, anna, monkeypatch):
+    monkeypatch.setattr(EvidenceStore, "MAX_REVOCATIONS", 2)
+    one, two = anna.delegate("one"), anna.delegate("two")
+    first = anna.revoke(one)
+    duplicate = anna.revoke(one, effective_at=at(hours=-2))
+    last = anna.revoke(two)
+    store.evidence.learn(identity.Evidence((anna.first,), (*anna.delegations, one, two), (first, duplicate, last)))
+    with reopened(store) as again:
+        assert again.evidence.known([anna.id]).revocations == (first, last)
+        assert again.evidence.verify(acceptance_of(anna), "wwap.acceptance")
+
+
+def test_a_future_stop_cannot_replace_an_effective_one(store, anna, monkeypatch):
+    monkeypatch.setattr(EvidenceStore, "MAX_REVOCATIONS", 1)
+    later, now = anna.revoke(*anna.delegations, effective_at=at(120)), anna.revoke(*anna.delegations)
+    store.evidence.learn(identity.Evidence((anna.first,), tuple(anna.delegations), (later, now)))
+    with reopened(store) as again:
+        assert again.evidence.known([anna.id]).revocations == (now,)
+        refused("NOT_AUTHORIZED", again.evidence.verify, acceptance_of(anna), "wwap.acceptance")
+
+
 def test_a_revocation_goes_when_all_its_keys_are_over(store, anna, clock, monkeypatch):
     monkeypatch.setattr(EvidenceStore, "MAX_REVOCATIONS", 1)
     over = anna.delegate("over", expires_at=at(60))

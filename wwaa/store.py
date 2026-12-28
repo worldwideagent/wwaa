@@ -1603,8 +1603,8 @@ class EvidenceStore:
         """Keep a bounded number of revocations of one identity, and lose the effect of none (WIR-021).
 
         Those that can stop nothing any more go first. When there is still no room, the store
-        accepts none of the working keys that a dropped one could name, until the identity has
-        changed its keys. The oldest key set goes first, so that somebody with replaced keys
+        accepts none of the working keys that a dropped one could name, even if a later identity
+        record keeps them. The oldest key set goes first, so that somebody with replaced keys
         cannot stop the later ones (WIR-023).
         """
         rows = self._store.rows("SELECT digest, record FROM revocations WHERE identity = ? ORDER BY rowid", (name,))
@@ -1616,9 +1616,15 @@ class EvidenceStore:
                 held.setdefault(record["delegation_id"], {})[encoding.digest(record)] = record
         found = [(row["digest"], _read(row["record"])) for row in rows]
         over = _over_since(self._store.clock.now())
-        needed = [(int(record["identity_sequence"]), digest) for digest, record in found
-                  if _still_needed(record, known.states[name], held, over)]
-        # The sort keeps the order of arrival, and the latest one of a key set is dropped before the earlier ones.
+        # When making room, consider effective revocations before future ones.
+        # A later stop cannot stand in for one that applies right now (WIR-023).
+        now = self._store._now()
+        covered: dict[str, int] = {}
+        needed = []
+        for digest, record in sorted(found, key=lambda item: max(now, item[1]["effective_at"])):
+            if _still_needed(record, known.states[name], held, over) and identity.adds_stop(record, covered):
+                needed.append((int(record["identity_sequence"]), digest))
+        # Among effective stops on one key set, prefer the first to arrive.
         dropped = sorted(reversed(needed), key=lambda item: item[0])[:max(0, len(needed) - self.MAX_REVOCATIONS)]
         kept = {digest for _, digest in needed} - {digest for _, digest in dropped}
         for digest, _ in found:
@@ -1715,8 +1721,7 @@ class EvidenceStore:
             checked, full_at = row["checked_losses"], row["full_at"]
         if full_at is not None and all(int(item["identity_sequence"]) <= full_at for item in delegation.records):
             raise Refused("NOT_AUTHORIZED" if purpose == "spend" else "NOT_CURRENT",
-                          "There is no room for another revocation of this identity. Its working keys count again "
-                          "after a change of its identity keys")
+                          "A revocation of this delegation may be missing. Use a delegation from a newer key set")
         if purpose == "spend" and checked < self._store.losses:
             raise Refused("BUSY", "Records were lost here. The working keys of this identity have to be "
                                   "checked again with the identity before they can spend", retry_after_seconds=60)
@@ -1812,12 +1817,12 @@ class EvidenceStore:
         """
         now = self._store.clock.now()
         signer = record.get(data.registry("record-types")[expected_type]["signer"])
-        row = self._store.row("SELECT seen_at, checked_losses, full_at FROM identities WHERE identity = ?", (signer,))
+        row = self._store.row("SELECT seen_at, checked_losses FROM identities WHERE identity = ?", (signer,))
         seen = encoding.parse_time(row["seen_at"]) if row else now
         found = identity.verdict(lambda: self.verify(record, expected_type, known_extensions=known_extensions),
                                  seen, now, max_age)
-        if found.result == "current" and row is not None and (
-                row["checked_losses"] < self._store.losses or row["full_at"] is not None):
+        # verify already checked the specific delegation against full_at.
+        if found.result == "current" and row is not None and row["checked_losses"] < self._store.losses:
             return identity.Verdict("as-of", seen)
         if found.result != "refused":
             return found
