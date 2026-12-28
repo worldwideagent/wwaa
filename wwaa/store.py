@@ -300,6 +300,7 @@ class FileNote:
 
     `replace` locks a side file, so two processes that share one note cannot overwrite
     each other's note. If the file system has no file locks, the change must wait.
+    Keep `flush_disk` on when using this file as evidence for a decision.
     """
 
     def __init__(self, path: str | os.PathLike[str], *, flush_disk: bool = True):
@@ -310,9 +311,14 @@ class FileNote:
 
     def read(self) -> str | None:
         try:
-            return self.path.read_text(encoding="utf-8", errors="replace")
+            text = self.path.read_text(encoding="utf-8", errors="replace")
         except FileNotFoundError:
             return None
+        # A replacement can be visible even if the directory sync failed.
+        # A reader may rely on this answer to release a signed statement.
+        if self._flush:
+            _sync_folder(self.path.parent)
+        return text
 
     def write(self, text: str) -> None:
         _private_folder(self.path.parent)
@@ -320,9 +326,8 @@ class FileNote:
         handle = os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             _write_all(handle, text.encode("utf-8"))
-            # A note that lags behind after a power failure does no harm, so this is enough.
             if self._flush:
-                os.fsync(handle)
+                _flush_disk(handle)
         finally:
             os.close(handle)
         os.replace(fresh, self.path)
