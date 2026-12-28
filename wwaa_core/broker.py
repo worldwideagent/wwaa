@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from threading import RLock
 
 from .canonical import canonical_bytes, digest
-from .mandate import Mandate, check_rights
+from .mandate import Mandate, check_rights, content_use
 
 
 @dataclass(frozen=True)
@@ -63,8 +63,8 @@ class Broker:
         ):
             return "INDETERMINATE"
         rights = set(intent.rights)
-        if intent.action in {"AI_TRAINING", "REDISTRIBUTE"}:
-            rights.add(intent.action)
+        if use := content_use(intent.action):
+            rights.add(use)
         if not rights <= mandate.rights:
             return "DENY"
         if rights or intent.source_revision:
