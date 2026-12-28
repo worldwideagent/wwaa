@@ -24,3 +24,36 @@ This package follows the [draft of the WWAP documents](https://github.com/worldw
 - Some lookups of the wallet and the service read a whole table. With many thousand purchases they get slow.
 - There is no part for Market, Liquidity and Ledger.
 - Nobody outside the project has reviewed the package or its use of cryptography.
+
+## Check a live purchase with a Go peer
+
+[The peer](https://github.com/worldwideagent/wwaa-node/blob/455fd4ce7b301bb0d1a77b8d8501519effcb3976/internal/wwap/core_peer_test.go)
+is a test program from the separate Go implementation. Use a local checkout
+of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/455fd4ce7b301bb0d1a77b8d8501519effcb3976)
+at `../wwaa-node`, Go 1.27, and the Python test dependencies. Run from the
+root of this SDK checkout. The test uses the draft package here.
+
+```sh
+peer_dir=$(mktemp -d)
+(cd ../wwaa-node && go test -c -o "$peer_dir/core.test" ./internal/wwap)
+WWAA_CORE_PEER="$peer_dir/core.test" python -m pytest -q tests/test_live_core.py
+```
+
+All three tests use real signatures, fresh identities, temporary stores
+and HTTPS on IPv4 loopback. Each peer computes the digests of the quote,
+acceptance, answer, receipt and raw content. The driver compares them.
+Each purchase must cost 40 units of `test:credit` at exponent 2. These
+units have no value.
+
+- Go buys an echo from Python. Reusing a lookup nonce fails. Repeating
+  the acceptance returns the same decision. Another key cannot spend the
+  quote again. Closing the completed operation returns no content.
+- The Python provider process exits after committing the sale, before
+  sending the reply. Go checks the identity at the replacement endpoint
+  and recovers the sale. The service must have run exactly once.
+- The Go provider drops the reply and reopens its journal. The Python
+  agent recovers by lookup. Reopening the agent and asking the same
+  question works with the server gone.
+
+The tests skip when `WWAA_CORE_PEER` is unset. They exercise one Core
+service on one machine, without mesh discovery or an external record keeper.
