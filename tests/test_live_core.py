@@ -1,6 +1,6 @@
 """Real Core exchanges over HTTPS with a separately built peer.
 
-See wwaa/README.md. The control pipe carries the test address and the five
+See wwaa/README.md. The control pipe carries the test address and the
 digests to compare. Both peers check the actual messages independently.
 """
 import base64
@@ -29,11 +29,13 @@ from wwaa.testing import make_certificate
 PEER = os.environ.get("WWAA_CORE_PEER")
 pytestmark = pytest.mark.skipif(not PEER, reason="Set WWAA_CORE_PEER to the Go Core test binary")
 PRICE = Money("0.40", "test:credit")
+FREE = Money("0.00", "test:credit")
+prices = pytest.mark.parametrize("price", [PRICE, FREE], ids=["test-credit", "none"])
 
 
-def peer(role):
+def peer(role, price):
     return subprocess.Popen([PEER, "-test.run=^TestCoreHTTPS$", "-test.timeout=180s"],
-                            env={**os.environ, "WWAA_CORE_ROLE": role}, text=True,
+                            env={**os.environ, "WWAA_CORE_ROLE": role, "WWAA_CORE_RAIL": "test-credit" if price else "none"}, text=True,
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
@@ -43,15 +45,19 @@ def report(process, address=None):
     return json.loads(stdout.splitlines()[0])
 
 
+def receipt_digest(receipt):
+    return digest(receipt) if receipt is not None else ""
+
+
 def papers(lookup):
     records = {item["type"]: item for item in lookup["with"]}
     return {"quote": digest(records["wwap.quote"]), "acceptance": digest(records["wwap.acceptance"]),
-            "answer": digest(lookup["answer"]), "receipt": digest(lookup["receipt"]),
+            "answer": digest(lookup["answer"]), "receipt": receipt_digest(lookup["receipt"]),
             "content": raw_digest(unb64(lookup["content"]))}
 
 
 @contextmanager
-def provide(seller, effects, *, drop=False, host="127.0.0.1"):
+def provide(seller, effects, price, *, drop=False, host="127.0.0.1"):
     lookups = []
 
     class Endpoint:
@@ -69,7 +75,7 @@ def provide(seller, effects, *, drop=False, host="127.0.0.1"):
     with HttpServer(Endpoint(), host=host, port=port, tls=cert.server) as server:
         seller.endpoints["https"] = [server.locator]
 
-        @seller.service("echo", price=PRICE)
+        @seller.service("echo", price=price or None)
         def echo(text: str) -> str:
             with effects.open("a", encoding="utf-8") as log:
                 print(text, file=log)
@@ -80,17 +86,17 @@ def provide(seller, effects, *, drop=False, host="127.0.0.1"):
                "ca": base64.b64encode(root).decode("ascii")}, lookups
 
 
-def until_commit(folder, password, effects, pipe, host):
+def until_commit(folder, password, effects, price, pipe, host):
     with Agent.create(folder, "seller", passphrase=password) as seller:
-        with provide(seller, effects, drop=True, host=host) as (address, _):
+        with provide(seller, effects, price, drop=True, host=host) as (address, _):
             pipe.send(address)
             threading.Event().wait(120)
 
 
-def start_purchase(out, folder, password, effects, host="127.0.0.1"):
+def start_purchase(out, folder, password, effects, price, host="127.0.0.1"):
     ctx = multiprocessing.get_context("spawn")
     reader, writer = ctx.Pipe(duplex=False)
-    worker = ctx.Process(target=until_commit, args=(folder, password, effects, writer, host))
+    worker = ctx.Process(target=until_commit, args=(folder, password, effects, price, writer, host))
     with reader, writer:
         worker.start()
         try:
@@ -106,32 +112,34 @@ def start_purchase(out, folder, password, effects, host="127.0.0.1"):
             worker.join()
 
 
+@prices
 @pytest.mark.parametrize("restart", [False, True], ids=["reply", "lost-reply"])
-def test_python_provider(tmp_path, restart):
+def test_python_provider(tmp_path, price, restart):
     folder, password, effects = tmp_path / "provider", secrets.token_urlsafe(), tmp_path / "effects"
-    with peer("recover" if restart else "caller") as caller:
+    with peer("recover" if restart else "caller", price) as caller:
         if restart:
-            initial = start_purchase(caller.stdin, folder, password, effects)
+            initial = start_purchase(caller.stdin, folder, password, effects, price)
             agent = Agent.open(folder, passphrase=password)
         else:
             agent = Agent.create(folder, "seller", passphrase=password, quick=True)
         with agent as seller:
-            with provide(seller, effects) as (address, lookups):
+            with provide(seller, effects, price) as (address, lookups):
                 if restart:
                     assert initial["identity"] == address["identity"]
                     assert initial["ca"] != address["ca"]
                 bought = report(caller, address)
-            check_sale(seller, effects, lookups, bought)
+            check_sale(seller, effects, lookups, bought, price)
 
 
-def check_sale(seller, effects, lookups, bought):
+def check_sale(seller, effects, lookups, bought, price):
     reply, = lookups
     assert papers(reply) == bought
     assert effects.read_text(encoding="utf-8").splitlines() == [unb64(reply["content"]).decode()]
     sale, = seller.desk.sales()
-    assert sale.state == "ready" and sale.charged == PRICE
+    assert sale.state == "ready" and sale.charged == price
     assert sale.returned.amount == sale.still_chargeable.amount == 0
-    assert digest(sale.receipt) == bought["receipt"]
+    assert (sale.receipt is None) == (price == FREE)
+    assert receipt_digest(sale.receipt) == bought["receipt"]
 
 
 class Trace(Internet):
@@ -156,8 +164,9 @@ class Trace(Internet):
         return reply
 
 
-def test_python_caller(tmp_path):
-    with peer("provider") as server:
+@prices
+def test_python_caller(tmp_path, price):
+    with peer("provider", price) as server:
         line = server.stdout.readline()
         assert line.startswith("{"), line
         address = json.loads(line)
@@ -169,16 +178,18 @@ def test_python_caller(tmp_path):
         password = secrets.token_urlsafe()
         folder = tmp_path / "caller"
         question = "café / 東京 " + secrets.token_urlsafe(16)
-        with Agent.create(folder, "buyer", passphrase=password, transport=trace, limit=PRICE, quick=True) as buyer:
+        with Agent.create(folder, "buyer", passphrase=password, transport=trace, limit=price, quick=True) as buyer:
             assert buyer.add_provider(url) == address["identity"]
             result = buyer.ask(url, "echo", question)
             assert trace.lost == ["accept"]
-            assert result.text == question and result.paid == PRICE and result.operation.settled
+            assert result.text == question and result.paid == price and result.operation.settled
             assert result.operation.held.amount == 0
             assert [op for op, _ in trace.calls if op != "manifest"] == ["quote", "accept", "lookup"]
             bought = papers(trace.recovered)
             assert bought["acceptance"] == result.operation.acceptance_digest
-            assert bought["receipt"] == digest(result.receipt)
+            assert (result.receipt is None) == (price == FREE)
+            assert bought["receipt"] == receipt_digest(result.receipt)
+            assert trace.quote["rail"] == ("test-credit" if price else "none")
             accept, = [body for op, body in trace.calls if op == "accept"]
             look, = [body for op, body in trace.calls if op == "lookup"]
             assert bought["quote"] == digest(trace.quote)
@@ -198,12 +209,12 @@ def test_python_caller(tmp_path):
     with Agent.open(folder, passphrase=password, transport=trace, quick=True) as buyer:
         count = len(trace.calls)
         again = buyer.ask(url, "echo", question)
-        assert again.continued and again.text == question and again.paid == PRICE
+        assert again.continued and again.text == question and again.paid == price
         assert again.operation.acceptance_digest == bought["acceptance"]
         assert len(buyer.history()) == 1 and len(trace.calls) == count
 
 
-def serve_segment():
+def serve_segment(price):
     """Exchange only addresses and the final digest comparison over the two consoles."""
     if not __debug__:
         raise RuntimeError("The test requires Python assertions")
@@ -211,19 +222,19 @@ def serve_segment():
     with TemporaryDirectory() as tmp:
         path = Path(tmp)
         folder, password, effects = path / "provider", secrets.token_urlsafe(), path / "effects"
-        initial = start_purchase(sys.stdout, folder, password, effects, host)
+        initial = start_purchase(sys.stdout, folder, password, effects, price, host)
         with Agent.open(folder, passphrase=password) as seller:
-            with provide(seller, effects, host=host) as (address, lookups):
+            with provide(seller, effects, price, host=host) as (address, lookups):
                 assert initial["identity"] == address["identity"]
                 assert initial["ca"] != address["ca"]
                 assert initial["url"] != address["url"]
                 print(json.dumps(address), flush=True)
                 bought = json.loads(input())
-            check_sale(seller, effects, lookups, bought)
+            check_sale(seller, effects, lookups, bought, price)
             print("PASS one signed purchase after restart", flush=True)
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--segment-provider"]:
-        raise SystemExit("Use --segment-provider on the isolated test segment")
-    serve_segment()
+    if sys.argv[1:] not in (["--segment-provider"], ["--segment-provider", "--free"]):
+        raise SystemExit("Use --segment-provider [--free] on the isolated test segment")
+    serve_segment(FREE if "--free" in sys.argv else PRICE)
