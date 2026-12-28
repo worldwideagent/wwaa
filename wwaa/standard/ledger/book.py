@@ -11,8 +11,10 @@ from ..encoding import digest
 from ..mesh.tree import RunningRoot
 from ..records import Record, asset_of, require
 from . import histories, movements, states, usage
+from .causes import Evidence
 from .forms import check
 from .groups import authorized, bound
+from .matters import Matters
 from .movements import Rows
 
 # LDG-003 and LDG-029. Required fields, then optional ones.
@@ -134,6 +136,7 @@ class Book:
         self._checked_from = 0
         self._missing_prefix = False
         self._usage = usage.Usage()
+        self._matters = Matters()
         self._last = ""
         self._carried: Record | None = None
         self._next: str | None = None
@@ -150,12 +153,14 @@ class Book:
 
     @classmethod
     def from_checkpoint(cls, checkpoint: Record, rows: Iterable[Record], last: Record, tiles: Sequence[str],
-                        *, carried: Record | None, recent: Sequence[Record] = ()) -> "Book":
+                        *, carried: Record | None, recent: Sequence[Record] = (),
+                        matters: Iterable[Record] = ()) -> "Book":
         """Start from a covered, nonempty checkpoint (LDG-042).
 
         Supply carried from the authenticated first term. Verify coverage and
-        any recent entries separately. These form a contiguous suffix through
-        last. For an empty history start at position zero with from_term.
+        the entries supplied for open matters and recent counts separately.
+        The recent entries form a contiguous suffix through last. For an
+        empty history start at position zero with from_term.
         """
         check(checkpoint, "wwap.checkpoint")
         history = histories.resume(checkpoint, last, tiles)
@@ -175,7 +180,18 @@ class Book:
         local._last = last["recorded_at"]
         local._next = last["records"][0] if last["kind"] == "members" else None
         local._used = {key[1] for key in local._rows if key[0] == "name"}
-        local._restore(recent or [last], last)
+        suffix = recent or [last]
+        local._restore(suffix, last)
+        # A recent entry may also have been fetched for an open matter.
+        known = {int(e["position"]): e for e in suffix}
+        for entry in matters:
+            check(entry, "wwap.entry")
+            index = int(entry["position"])
+            bound(entry["book"] == local.name and index < history.count)
+            bound(known.setdefault(index, entry) == entry)
+        for index in sorted(known):
+            local._matters.add(known[index])
+            local._used.update(n["name"] for n in known[index]["names"])
         return local
 
     def _restore(self, entries: Sequence[Record], last: Record) -> None:
@@ -189,7 +205,6 @@ class Book:
             bound(entry["book"] == self.name and entry["position"] == str(position))
             bound(when <= entry["recorded_at"])
             when = entry["recorded_at"]
-            self._used.update(n["name"] for n in entry["names"])
             if not start:
                 history.add(digest(entry))
         if not start:
@@ -225,13 +240,15 @@ class Book:
         return {"size": str(self._history.count), "root": self._history.root,
                 "state": states.build(self._rows.values()).summary()}
 
-    def enter(self, entry: Record, *, next_term: str | None = None, rules: Record | None = None) -> None:
+    def enter(self, entry: Record, *, next_term: str | None = None, rules: Record | None = None,
+              evidence: Evidence | None = None) -> None:
         """Append one entry. A refusal leaves the entire copy unchanged.
 
         On the first entry after a membership change, supply the digest of
         the next term that you verified. Otherwise leave it out. Supply
         the applicable term's rules to enforce prices, limits and debt age.
-        Verify the owner's authorization and fee ceiling separately.
+        With evidence, check the records behind the entry as well. The
+        caller still verifies authority, signatures and contract terms.
         """
         check(entry, "wwap.entry")
         bound(entry["book"] == self.name and entry["position"] == str(self._history.count))
@@ -244,6 +261,9 @@ class Book:
         if self._missing_prefix and not entry["postings"]:
             require(not any(n["last"] is None and n["until"] is not None for n in entry["names"]),
                     "EVIDENCE_MISSING", "An earlier entry might already have used this name")
+        if evidence is not None:
+            require(rules is not None, "EVIDENCE_MISSING", "The rules of the term are missing")
+            evidence.check(entry, self._rows, rules, self._matters, self._usage)
         facts = usage.activity(self._rows, entry)
         if rules is not None:
             self._usage.check(self._rows, facts, entry, rules)
@@ -258,6 +278,7 @@ class Book:
         completed = self._carried is not None and _carried(rows) == self._carried
         self._history.add(digest(entry))
         self._usage.remember(facts, entry)
+        self._matters.add(entry)
         self._rows, self._last = rows, at
         self._used.update(n["name"] for n in entry["names"])
         if completed:

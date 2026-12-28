@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 3f855b3](https://github.com/worldwideagent/wwaa-spec/tree/3f855b37a971fc1ece6123375f255c4fc4eb97d4/standard).
+This checkout uses [WWAP draft b77251e](https://github.com/worldwideagent/wwaa-spec/tree/b77251ead1675cd49d5872b659582fde4e4dfbd0/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,299 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 780 of 1,249 | Daily counts and debt, checkpoint starts, rebuilding, retention, carry-over, membership, certificates, reads, lists, proofs, histories, pauses, conflicts, limits, routes and quotes |
+| Ledger | 975 of 1,257 | Transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 
 Run from the root of this checkout with the Python test dependencies installed.
 If you have a separate checkout of the draft at that revision, the second
@@ -152,7 +152,7 @@ history, get all the rows and the final entry with its path. Use the
 from wwaa.standard.ledger.book import Book
 
 local = Book.from_checkpoint(checkpoint, rows, last_entry, tiles,
-                             carried=first_term["carried"], recent=recent)
+                             carried=first_term["carried"], recent=recent, matters=matters)
 print("Checking entries from position", local.checked_from)
 local.enter(next_entry, rules=term["rules"])
 ```
@@ -182,6 +182,43 @@ debt use the longer of a day and `owed_for_seconds`. A short copy can
 return `EVIDENCE_MISSING` when it cannot establish the count or age.
 A `BUSY` refusal gives `retry_after_seconds`. The next attempt still
 has to pass every check.
+
+### Check the records behind an entry
+
+A balanced entry can still name the wrong operation. For a proposed post,
+verify the signatures, authority and contract first. Include any verified
+witness statements you hold about a return, even if the entry omits them.
+
+```python
+from wwaa.standard.ledger.causes import Evidence
+
+evidence = Evidence(verified_records, writers=term["writers"])
+local.enter(entry, rules=term["rules"], evidence=evidence)
+```
+
+The reader checks names, the fee ceiling on orders that spend funds,
+deposits, releases, returns and orders out. Pass the verified earlier
+entries of a payment in `matters` when starting from a checkpoint. A
+missing link gives `EVIDENCE_MISSING`. A close must name its operation,
+even if that operation was never accepted.
+
+This check covers posts, limits and transfers between books. It does
+not submit a payment, authenticate its signer or verify a service contract.
+Use `local.outside()` for the current totals of LDG-056. Show the keeper
+and the warning required by that rule before asking a user to rely on them.
+
+For a transfer, supply the order and the certified entries, including
+the limit of the next book when sending. The first book must have a
+verified order. Later books rely on the preceding book's certificate.
+If you could not verify the owner's signature there, include the order
+in the records and its digest in `Evidence(..., unproven=[order_digest])`.
+Set `doubt=True` only when this member independently has a reason to
+refuse under LDG-024, LDG-046 or the rules of the term.
+
+A timeout leaves the funds in transit. Returning them takes a certified
+refusal and the matching sending entry. In a clearing book the return
+credits the owner at that book. Show the user the possible destinations
+and the risk of indefinite delay before they sign.
 
 ### Rebuild from several holders
 
