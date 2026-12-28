@@ -6,8 +6,8 @@ import mesh_network as mn
 from mesh_network import _quick  # noqa: F401
 from wwaa.standard.encoding import digest
 from wwaa.standard.mesh import publishing, rules
-from wwaa.standard.mesh.lookup import Named
-from wwaa.standard.mesh.names import WHOLE_SPACE, Region
+from wwaa.standard.mesh.lookup import Named, choose_starts
+from wwaa.standard.mesh.names import WHOLE_SPACE, Region, key_of
 
 
 def _key(core):
@@ -151,3 +151,29 @@ def test_a_renewal_is_drawn_from_the_lifetime_of_the_working_key():
         slot = core.owning.node_slot
         core.owning._hold(slot, core.owning.node_record, None)
         assert core.owning._again[slot] == net.now + timedelta(days=40)
+
+
+def test_find_uses_the_remaining_contacts_when_no_starting_peer_answers():
+    """Each contact knows just the reader. No answers can introduce a peer."""
+    with mn.Network(seed=52, exact=True) as net:
+        reader = net.node("reader", reader=True)
+        peers = [net.node(f"peer-{i}") for i in range(14)]
+        net.split(*[[reader, peer] for peer in peers])
+        for node in [reader, *peers]:
+            net.start(node)
+        net.run(1)
+        for peer in peers:
+            assert net.do(reader.core.join(net.card(peer))).reached
+        topic = "/demo/last"
+        meeting = reader.core.meeting
+        starts = choose_starts(meeting.contacts, Region.of(key_of("topic", topic)), meeting.reference)
+        first = {item.node for item in starts[:8]}
+        remaining = [peer for peer in peers if peer.id not in first]
+        assert len(meeting.contacts) == 14 and len(remaining) == 6
+        net.split(*[[reader, peer] for peer in remaining])
+        seller = remaining[-1]
+        offer = net.do(seller.core.offer(**mn.listing(topic)))
+        result = net.do(reader.core.find(topic, wanted=1))
+        assert result.asked == 14
+        assert result.report.answers == 6
+        assert list(map(digest, result.records)) == [digest(offer)]
