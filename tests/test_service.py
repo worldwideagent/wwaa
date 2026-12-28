@@ -803,6 +803,26 @@ def test_an_answer_that_was_lost_too_early_is_paid_back(seller, buyer):
     assert place.desk.accounts.balance(buyer.id, "test:credit").free == credit("100.00")
 
 
+def test_a_refund_revises_the_operation_but_not_the_retention_period(seller, buyer, net):
+    place = seller(checks(retain=86_400))
+    _, acceptance, first = buyer.buy(place.desk)
+    operation = first["operation"]
+    net.advance(86_399)
+    for _ in range(2):
+        place.desk.refund(buyer.id, acceptance["operation_key"], credit("0.50"))
+        later = buyer.lookup(place.desk, acceptance)
+        current = later["operation"]
+        assert int(current["revision"]) == int(operation["revision"]) + 1
+        assert current["receipt_digest"] == digest(later["receipt"])
+        assert current["operation_id"] == operation["operation_id"]
+        assert current["recorded_at"] == operation["recorded_at"]
+        assert current["answer_digest"] == operation["answer_digest"]
+        assert later["content"] == first["content"]
+    net.advance(1)
+    last = buyer.lookup(place.desk, acceptance)
+    assert last["content"] is None and digest(last["operation"]) == digest(current)
+
+
 def test_a_refund_is_paid_once(seller, buyer):
     place = seller(checks())
     _, acceptance, reply = buyer.buy(place.desk)
@@ -974,7 +994,11 @@ def test_the_caller_gives_back_the_records_that_were_lost(seller, buyer, net, tm
     assert buyer.submit(place.desk, reply["operation"], *papers) == [reply["operation"], reply["receipt"]]
     found = buyer.lookup(place.desk, acceptance)
     # The answer is gone, so its price goes back (WIR-035). Nobody pays twice and nothing runs again.
-    assert found["operation"] == reply["operation"] and found["content"] is None and calls == [1]
+    assert found["content"] is None and calls == [1]
+    # Only the receipt link and revision change. The signed answer digest survives the loss.
+    expected = dict(reply["operation"], revision=str(int(reply["operation"]["revision"]) + 1),
+                    receipt_digest=digest(found["receipt"]), signatures=found["operation"]["signatures"])
+    assert found["operation"] == expected
     assert amounts(found["receipt"]) == (200, 200, 0) and found["receipt"]["previous"] == digest(reply["receipt"])
     refused("BUSY", buyer.quote, place.desk)
     announced = parse_time(place.store.setting(service_module._LOST)["announced_at"])
@@ -2292,7 +2316,10 @@ def test_a_refund_through_the_record_keeper(trio, buyer, net):
     assert three.desk.sales()[0].returned == credit("0.50") and three.kept(buyer) == credit("18.50")
     assert three.desk.refund(buyer.id, name, credit("0.50")).to_return == credit("0")
     assert three.desk.refund(buyer.id, name).returned == credit("2.00")
-    found = buyer.lookup(three.desk, acceptance)["receipt"]
+    after = buyer.lookup(three.desk, acceptance)
+    found = after["receipt"]
+    assert after["operation"]["receipt_digest"] == digest(found)
+    assert int(after["operation"]["revision"]) > int(reply["operation"]["revision"])
     assert (found["status"], found["revision"]) == ("reversed", "4") and three.kept(buyer) == credit("20.00")
     assert found == buyer.lookup(three.keeper.desk, acceptance)["receipt"]
 

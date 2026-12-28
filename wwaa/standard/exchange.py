@@ -1144,6 +1144,10 @@ class _Rules(ABC):
             return item.charged, item.returned, item.still_chargeable, item.charge_until
         if entry.kept_here and stated(before) != stated(entry):
             entry = replace(entry, receipt_revision=before.receipt_revision + 1, booked_at=at)
+            if entry.provider == self.issuer and entry.state in ("ready", "failed") and entry.revision == before.revision:
+                # A refund changes the receipt named by the operation (WIR-034).
+                # The state began at the same time, so retention does not start over.
+                entry = replace(entry, revision=entry.revision + 1)
         self.book.save(entry)
         return entry
 

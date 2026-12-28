@@ -287,6 +287,11 @@ def _unsigned(record: Mapping[str, Any]) -> Record:
     return {name: value for name, value in record.items() if name != "signatures"}
 
 
+def _revised(operation: Record, revision: int, receipt: Record) -> Record:
+    """Same state with a newer receipt. A restored provider can have only the digest of the answer."""
+    return {**_unsigned(operation), "revision": counter(revision), "receipt_digest": digest(receipt)}
+
+
 class _Book:
     """The `exchange.Book` of one party in its store. Make one for each decision.
 
@@ -472,8 +477,11 @@ class _Book:
         held, given = _load(row["operation"]), self.given.get("wwap.operation")
         if given is not None and (held is None or int(given["revision"]) > int(held["revision"])):
             held = given
-        if held is not None and (held["revision"], held["state"]) == (counter(entry.revision), entry.state):
-            return held
+        if held is not None and held["state"] == entry.state:
+            if held["revision"] == counter(entry.revision):
+                return held
+            if entry.state in ("ready", "failed") and receipt is not None:
+                return _revised(held, entry.revision, receipt)
         answer = _load(row["answer"]) if entry.state == "ready" else None
         if receipt is not None and entry.state in _FINAL and int(receipt["still_chargeable"]["amount"]):
             receipt = None  # The separate record keeper still has to free the amount (WIR-034)
@@ -1586,13 +1594,25 @@ class Service(_Party):
         exchange.check_reply(_load(row["quote"]), _load(row["acceptance"]), record, at=self._at())
         try:
             with self.store.transaction() as tx:
-                held = _load(self._row(entry)["receipt"])
+                row = self._row(entry)
+                held = _load(row["receipt"])
                 if held is not None and digest(held) != digest(record):
                     older = int(held["revision"]) > int(record["revision"])
                     exchange.check_receipt_change(*((record, held) if older else (held, record)))
                     if older:
                         return held
                 tx.execute("UPDATE sales_operations SET receipt = ? WHERE id = ?", (canonical(record), row["id"]))
+                # A later receipt from a separate keeper and the operation naming it
+                # must become visible together, including after a crash (WIR-034, 053).
+                current = _read_entry(row)
+                if current.state in ("ready", "failed") and not int(record["still_chargeable"]["amount"]):
+                    operation = _load(row["operation"])
+                    # A failure that needed no receipt stays valid on its own.
+                    if operation["receipt_digest"] not in (None, digest(record)):
+                        current = replace(current, revision=current.revision + 1)
+                        updated = _revised(operation, current.revision, record)
+                        tx.execute("UPDATE sales_operations SET operation = ?, entry = ? WHERE id = ?",
+                                   (canonical(updated), _write_entry(current), row["id"]))
                 return record
         except Contradiction as error:
             self._report(entry, *error.records)
@@ -1799,15 +1819,17 @@ class Service(_Party):
 
     def _learn_amounts(self, entry: Entry) -> Entry:
         """Take over what the newest receipt of the record keeper says about the money."""
-        receipt = _load(self._row(entry)["receipt"])
-        if receipt is None:
+        with self.store.within():
+            row = self._row(entry)
+            entry, receipt = _read_entry(row), _load(row["receipt"])
+            if receipt is None:
+                return entry
+            charged, returned = int(receipt["charged"]["amount"]), int(receipt["returned"]["amount"])
+            if (charged, returned) != (entry.charged, entry.returned):
+                entry = replace(entry, charged=charged, returned=returned,
+                                charged_to=tuple(int(payee["amount"]) for payee in receipt["payees"]))
+                _Book(self).save(entry)
             return entry
-        charged, returned = int(receipt["charged"]["amount"]), int(receipt["returned"]["amount"])
-        if (charged, returned) != (entry.charged, entry.returned):
-            entry = replace(entry, charged=charged, returned=returned,
-                            charged_to=tuple(int(payee["amount"]) for payee in receipt["payees"]))
-            _Book(self).save(entry)
-        return entry
 
     def _free_elsewhere(self, entry: Entry) -> bool:
         """Send the signed `failed` to the record keeper, which frees the amount there (WIR-034)."""
