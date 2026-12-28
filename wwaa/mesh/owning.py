@@ -289,6 +289,9 @@ def _members(record: Record) -> dict[str, Any]:
 def _withdrawn(record: Record) -> dict[str, Any]:
     members = {**_members(record), "withdrawn": True}
     if record["type"] == "wwap.node":
-        members |= {"at": [], "region": None}
+        members |= {"at": [], "region": None, "listed": True}
+    elif record["type"] == "wwap.listing":
+        # A withdrawal keeps its topics and lasts 90 days (MSH-010).
+        members |= {"title": "Withdrawn", "summary": ""}
     return members
 

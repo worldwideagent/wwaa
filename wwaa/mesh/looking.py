@@ -18,6 +18,7 @@ from .asking import purse
 from .base import Base, question
 from .keeping import Keeping
 from .meeting import Answer, Meeting
+from .words import nothing_found
 
 __all__ = ["EVIDENCE", "Findings", "Looking", "Sought"]
 
@@ -49,13 +50,19 @@ class Sought:
 class Findings:
     """What a lookup brought. It is as good as the holders that answered, and never `current` (MSH-033)."""
     records: tuple[Record, ...]
-    """The verified record of each slot with its highest revision."""
+    """Verified records still offered at the highest revision of each slot."""
     contradictions: tuple[tuple[Record, Record], ...]
     """Pairs of different records with the same revision. Use neither, and show both (MSH-006)."""
     report: Report
     asked: int
     """How many nodes were asked."""
     ended: str
+    withdrawals: tuple[Record, ...] = ()
+    """Verified withdrawals at the highest revision of a slot (MSH-007).
+
+    A caller can retire an older cached revision. A miss alone says nothing
+    about a cached offer. A later revision can open the slot again.
+    """
 
     def __bool__(self) -> bool:
         return bool(self.records)
@@ -217,14 +224,18 @@ class Looking:
                 break
             if name not in there and (record := await self.record(holder, name)) is not None:
                 take(record)
-        records, pairs = [], []
+        records, pairs, withdrawals = [], [], []
         for copies in slots.values():
             one, two = current(copies.values()) if len(copies) > 1 else (next(iter(copies.values())), None)
             if two is not None:
                 pairs.append(two)
-            elif one is not None and not one.get("withdrawn"):
-                records.append(one)
-        return Findings(tuple(records), tuple(pairs), lookup.report, len(lookup.asked), lookup.end or "")
+            elif one is not None:
+                if one.get("withdrawn"):
+                    withdrawals.append(one)
+                else:
+                    records.append(one)
+        return Findings(tuple(records), tuple(pairs), lookup.report, len(lookup.asked), lookup.end or "",
+                        tuple(withdrawals))
 
 
 def _as_question(sought: Sought) -> Mapping[str, Any]:
