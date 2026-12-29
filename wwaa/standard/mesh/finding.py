@@ -17,6 +17,13 @@ _LAST_PART = 16                             # hexadecimal characters
 _ORDER = re.compile(r"[A-Za-z0-9_-]{1,32}")
 
 
+def check_destination(question: Mapping[str, Any], mesh: str, node: str) -> None:
+    """Check the destination of a well-formed question before recording its nonce (MSH-018)."""
+    require(question["mesh"] == mesh, "NOT_WANTED", "This node belongs to another mesh")
+    if question["issuer"] is not None:
+        require(question["audience"] == node, "BINDING_MISMATCH", "The question is for another node")
+
+
 # Positions
 
 def filter_of(question: Mapping[str, Any]) -> Mapping[str, Any] | None:

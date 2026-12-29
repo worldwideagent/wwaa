@@ -447,6 +447,33 @@ def test_only_a_signed_objection_can_prove_the_issuer_to_the_private_inbox(net):
             assert owner.report(node, objection, warned=True)["state"] == "kept"
 
 
+def test_a_signed_question_names_the_answering_node(net):
+    with taking_part(net, "desk") as desk, taking_part(net, "neighbour") as other:
+        with MeshNode(agent(net, "reader"), mesh=MESH) as reader:
+            async def ask(core):
+                record = question(core.base, Region.parse("/0"), ("wwap.listing",))
+                record.update(issuer=core.base.me, audience=desk.agent.identity)
+                signed = await core._sign(record, "ask")
+                return {"record": signed, "evidence": core.base.evidence.of([core.base.me]).body()}
+
+            body = reader._do(ask)
+            way = Https()
+            try:
+                def send(node):
+                    place = node._look(lambda core: core.owning.node_record["at"][0])
+                    return reader._do(lambda _: way.carry(place, "find", body, pins=place["pins"],
+                                                          seconds=15, check=lambda address: None)).body
+
+                with pytest.raises(Refused) as refused:
+                    send(other)
+                assert refused.value.code == "BINDING_MISMATCH"
+                reply = send(desk)["record"]
+                assert reply["issuer"] == desk.agent.identity and reply["query"] == digest(body["record"])
+                assert "signatures" not in reply  # sign asks for a signed answer independently
+            finally:
+                way.close()
+
+
 def test_signed_omission_count_is_public_but_names_reports_and_reasons_are_private(net):
     with taking_part(net, "desk") as desk:
         owner, listed = _publish_for_review(net, desk)
