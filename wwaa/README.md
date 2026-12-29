@@ -32,15 +32,15 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 53a7f9c](https://github.com/worldwideagent/wwaa-spec/tree/53a7f9c51cd44e734a03d7cea39252ab6e31867e/standard).
+This checkout uses [WWAP draft bd28281](https://github.com/worldwideagent/wwaa-spec/tree/bd2828166e216f524055447fab106d5c45d44f6b/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
-| Core | 909 | Records, authority, money, signed decisions, recovery after a lost reply or a lost host |
+| Core | 914 | Records, authority, money, signed decisions, recovery after a lost reply or a lost host |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
-| Mesh | 1,303 | Publication, copying, discovery, withdrawals, reports and local choices |
+| Mesh | 1,316 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 | Liquidity | 230 | Groups, balance lots, coverage, work, prices, unmet demand, reporting periods and revisions |
 | Market | 675 | Calls, offers, results, draws, budgets, postings and evidence |
@@ -56,7 +56,7 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,315 inputs once.
+also run after serialization. The table counts each of the 5,333 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.

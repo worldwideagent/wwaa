@@ -21,7 +21,6 @@ from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
 GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
-CASES = 1303                                # in 37 groups. Change it with the edition of the vectors
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -533,8 +532,10 @@ def run_lookups(case):
 
 def run_restarts(case):
     coverage = coverage_of(case)
+    awaiting_confirmation = False
 
     def step(item):
+        nonlocal awaiting_confirmation
         kind, result = item["do"], {"accepted": True}
         if kind in ("started-new", "started-from-old-copy"):
             coverage.hold_back_all(after(item["at"]))
@@ -553,9 +554,11 @@ def run_restarts(case):
         elif kind == "widened":
             coverage.region_changed(Region.parse(item["region"]), after(item["at"]))
         elif kind == "own-record-seen":
-            seen = upkeep.own_record_seen(int(item["revision"]), int(item["remembered"]))
-            if seen.tell:
-                coverage.hold_back_all()
+            seen = upkeep.own_record_seen(int(item["revision"]), int(item["remembered"]),
+                                          awaiting_confirmation=awaiting_confirmation)
+            if seen.tell and not awaiting_confirmation:
+                coverage.hold_back_all(after(item["at"]))
+            awaiting_confirmation = not seen.sign
             result = {"tell": seen.tell, "sign": seen.sign}
         else:
             assert kind == "covers"
@@ -916,10 +919,13 @@ def wanted(expect):
 
 
 def test_every_group_has_a_function_and_every_case_its_own_name():
-    assert set(RUN) == set(GROUPS) and len(GROUPS) == 37
-    assert all(group["group"] == name for name, group in GROUPS.items())
-    every = [(name, case["id"]) for name, group in GROUPS.items() for case in group["cases"]]
-    assert len(every) == len(set(every)) == CASES
+    index = json.loads((VECTORS.parent / "index.json").read_bytes())
+    expected = {row["file"]: row["cases"] for row in index["files"] if row["file"].startswith("mesh/")}
+    assert expected and {f"mesh/{key}.json": len(doc["cases"]) for key, doc in GROUPS.items()} == expected
+    assert set(RUN) == set(GROUPS)
+    for name, group in GROUPS.items():
+        assert group["document"] == "WWAP-MESH" and group["group"] == name and group["cases"]
+        assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
 
 
 @pytest.mark.parametrize(("group", "case"),

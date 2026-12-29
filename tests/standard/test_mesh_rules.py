@@ -357,6 +357,20 @@ def test_a_narrower_region_and_back_holds_back_only_the_new_part():
     assert not coverage.covers(region(5), NOW)
 
 
+def test_shrinking_then_growing_keeps_the_wait_only_for_the_part_that_stayed():
+    coverage = upkeep.Coverage(region(4), NOW)
+    for second in range(900, 43_201, 900):
+        coverage.contact(later(second))
+    coverage.region_changed(region(5), later(43_200))
+    assert coverage.held_back == (region(5),)
+    coverage.region_changed(region(4), later(43_200))
+    for second in range(44_100, 86_401, 900):
+        coverage.contact(later(second))
+    assert coverage.covers(region(5), later(86_400))
+    assert coverage.held_back == (region(5, away=4),)
+    assert not coverage.covers(region(4), later(86_400))
+
+
 def test_one_finished_copy_and_24_hours_end_holding_back():
     coverage = upkeep.Coverage(region(4))
     coverage.copied(region(4), "a", at=NOW)

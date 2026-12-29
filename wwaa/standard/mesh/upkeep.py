@@ -2,7 +2,7 @@
 
 MSH-031, MSH-036 to MSH-038 and MSH-064.
 """
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -345,63 +345,106 @@ class Coverage:
         self._parts = [_Part(region, since, set()) for region in regions]
         self._live = self._last = last_contact
         self._room: datetime | None = beginning
+        self.copy_due = False
+        """A new wait ends the delays on all copy sources, even for the same region (MSH-036)."""
+        self.forget_offers = False
+        """Only a wait for the whole region replaces the old offers (MSH-037)."""
 
     @property
     def held_back(self) -> tuple[Region, ...]:
         return tuple(part.region for part in self._parts)
 
+    def state(self) -> dict[str, Any]:
+        """Local memory for an ordinary restart. Keep the full precision of the node's clock."""
+        return {"region": str(self.own) if self.own is not None else None,
+                "copy_due": self.copy_due,
+                "forget_offers": self.forget_offers,
+                "last": self._last.isoformat() if self._last else None,
+                "live": self._live.isoformat() if self._live else None,
+                "room": self._room.isoformat() if self._room else None,
+                "parts": [{"region": str(part.region), "since": part.since.isoformat(),
+                           "copying": sorted(part.copying), "copied": part.copied} for part in self._parts]}
+
+    @classmethod
+    def resume(cls, own: Region | None, state: Mapping[str, Any]) -> "Coverage":
+        """An ordinary restart changes nothing, even when several waits overlap (MSH-037)."""
+        coverage = cls(own)
+        if own != region_or_none(state["region"]):
+            return coverage
+        coverage.copy_due = state["copy_due"]
+        coverage.forget_offers = state.get("forget_offers", coverage.copy_due)
+        coverage._last = datetime.fromisoformat(state["last"]) if state["last"] else None
+        coverage._live = datetime.fromisoformat(state["live"]) if state["live"] else None
+        coverage._room = datetime.fromisoformat(state["room"]) if state["room"] else None
+        coverage._parts = [
+            _Part(Region.parse(part["region"]), datetime.fromisoformat(part["since"]),
+                  set(part["copying"]), part["copied"]) for part in state["parts"]]
+        return coverage
+
     def _hold_back(self, region: Region | None, at: datetime) -> None:
         if region is not None:
             self._parts.append(_Part(region, at, set()))
+            self.copy_due = True
 
     def hold_back_all(self, at: datetime | None = None) -> None:
-        """Hold back the own region at a first start or after an old copy."""
+        """A new wait for the whole region replaces all earlier waits (MSH-037)."""
         self._parts = []
+        self.forget_offers = True
         self._hold_back(self.own, at or datetime(1970, 1, 1, tzinfo=timezone.utc))
 
+    @property
+    def has_room(self) -> bool:
+        """Whether the store has room to copy, as of the latest check."""
+        return self._room is not None
+
     def store_full(self, at: datetime) -> None:
-        self._hold_back(self.own, at)
+        self.hold_back_all(at)
         self._room = None
 
     def store_has_room(self, at: datetime) -> None:
         self._room = at
 
     def region_changed(self, own: Region | None, at: datetime | None = None) -> None:
-        """Change the own region and hold back only what is new."""
-        at = at or datetime(1970, 1, 1, tzinfo=timezone.utc)
-        old = self.own
-        if own is None:
-            new, kept = [], []
-        elif old is None or not _overlap(old, own):
-            new, kept = [own], []
-        elif own.bits < old.bits:
-            new = [old.neighbour(i) for i in range(own.bits, old.bits)]
-            kept = [part.region for part in self._parts if _overlap(part.region, own)]
+        """Keep the clock and copy progress of every part that stays (MSH-037)."""
+        old, self.own = self.own, own
+        if own is None or old is None or not _overlap(old, own):
+            self.hold_back_all(at)
+        elif own.contains(old):
+            start = at or datetime(1970, 1, 1, tzinfo=timezone.utc)
+            for i in range(own.bits, old.bits):
+                self._hold_back(old.neighbour(i), start)
         else:
-            new = []
-            kept = [part.region for part in self._parts if _overlap(part.region, own)]
-        self._parts = [_Part(region, at, set()) for region in kept]
-        for region in new:
-            self._hold_back(region, at)
-        self.own = own
+            self._parts = [part for part in self._parts if _overlap(part.region, own)]
+            for part in self._parts:
+                if part.region.contains(own):
+                    part.region = own
 
     def copied(self, region: Region, node: str, covers: bool = True, more: bool = False,
-               at: datetime | None = None) -> None:
+               at: datetime | None = None, *, live: Callable[[str], bool] | None = None) -> None:
         """A live contact answered while this node copied `region` from it."""
+        if at is not None:
+            self._lapse(at)
         for part in self._parts:
             if covers and region.contains(part.region):
                 part.copying.add(node)
                 part.copied |= not more
         if at is not None:
-            self.contact(at)
+            self._answered(at, live)
 
     def contact_is_gone(self, node: str) -> None:
         for part in self._parts:
             part.copying.discard(node)
 
-    def contact(self, at: datetime) -> None:
+    def contact(self, at: datetime, *, live: Callable[[str], bool] | None = None) -> None:
         """A contact gave a well-formed answer."""
         self._lapse(at)
+        self._answered(at, live)
+
+    def _answered(self, at: datetime, live: Callable[[str], bool] | None) -> None:
+        if live is not None:
+            for part in self._parts:
+                if part.copying:
+                    part.copying = {node for node in part.copying if live(node)}
         if self._last is None or at - self._last >= timedelta(seconds=rules.CONTACT_LIVE):
             self._live = at
         self._last = at
@@ -409,7 +452,7 @@ class Coverage:
 
     def _lapse(self, at: datetime) -> None:
         if self._last is not None and at - self._last > timedelta(seconds=rules.ALONE_FOR):
-            self._hold_back(self.own, self._last + timedelta(seconds=rules.ALONE_FOR))
+            self.hold_back_all(self._last + timedelta(seconds=rules.ALONE_FOR))
             self._last = self._live = None
 
     def _end(self, at: datetime) -> None:
@@ -454,15 +497,16 @@ class OwnRecord:
     sign: bool
 
 
-def own_record_seen(revision: int, remembered: int) -> OwnRecord:
+def own_record_seen(revision: int, remembered: int, *, awaiting_confirmation: bool = False) -> OwnRecord:
     """Compare a verified own record from another node with the highest revision that this one remembers.
 
     A higher one means that the node started from an old copy, or that somebody else uses its
-    key. Then tell the operator, call `Coverage.hold_back_all`, and sign nothing until the
-    operator has confirmed that no second copy runs (MSH-064).
+    key. Tell the operator and call `Coverage.hold_back_all` on the first such sighting.
+    Sign nothing until the operator confirms that no second copy runs, even
+    when the next record is older (MSH-064).
     """
     ahead = revision > remembered
-    return OwnRecord(tell=ahead, sign=not ahead)
+    return OwnRecord(tell=ahead, sign=not (ahead or awaiting_confirmation))
 
 
 # Healing, MSH-038
