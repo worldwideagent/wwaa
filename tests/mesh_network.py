@@ -503,28 +503,35 @@ class Network:
     # What the tests look at
 
     def found(self, records_, readers=None):
-        """The part of these records that nodes get from others now, each by all its keys, asked by one node in turn.
+        """Fraction of successful key lookups. A listing can contribute several."""
+        results = self.found_by_key(records_, readers)
+        total = sum(map(len, results))
+        return sum(sum(row.values()) for row in results) / total if total else 1.0
 
-        What the asking node holds itself does not count, although `find` would show it.
+    def found_by_key(self, records_, readers=None):
+        """One result per record, with a decision for each of its keys.
+
+        Readers take turns. Count only records verified in a peer's answer.
+        A name, a local copy or a possible later get does not count.
         """
         readers = readers or self.real
-        good = total = 0
 
-        async def look(reader, record, kind, value):
+        async def look(reader, record, kind, value, row):
             names = set()
             sought = Sought(key_of(kind, value), types=(record["type"],), room=rules.ACTION_BYTES)
-            await reader.core.looking.look_up(sought, lambda named, answer: names.update(answer.names))
-            return digest(record) in names
+            await reader.core.looking.look_up(sought, lambda peer, answer: names.update(map(digest, answer.records)))
+            row[kind, value] = digest(record) in names
 
-        asked = []
+        asked, results = [], []
         for number, record in enumerate(records_):
+            row = {}
+            results.append(row)
             others = [node for node in readers if node.id != record["issuer"]] or readers
             for one, (kind, value) in enumerate(_keys(record)):
-                asked.append(look(others[(number + one) % len(others)], record, kind, value))
-        total = len(asked)
-        for start in range(0, total, 64):
-            good += sum(self.do(_all(asked[start:start + 64])))
-        return good / total if total else 1.0
+                asked.append(look(others[(number + one) % len(others)], record, kind, value, row))
+        for start in range(0, len(asked), 64):
+            self.do(_all(asked[start:start + 64]))
+        return results
 
     def covering(self, key):
         """The real nodes that declare a region with this key."""

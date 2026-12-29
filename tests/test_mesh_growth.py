@@ -2,6 +2,8 @@
 
 Real nodes showed these faults first. Each test here fails without the rule that it names.
 """
+from collections import Counter
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -13,14 +15,14 @@ from wwaa.standard.mesh import rules
 from wwaa.standard.mesh.upkeep import CANDIDATE
 
 
-def grow(net, count, *, gap=60.0, offers=True):
+def grow(net, count, *, gap=60.0, offers=True, group=None):
     """One node, and then newcomers that all have the card of the first one and know nobody else."""
-    first = net.node("0")
+    first = net.node("0", group=group)
     net.start(first)
     net.run(gap)
     nodes = [first]
     for number in range(1, count):
-        node = net.node(str(number))
+        node = net.node(str(number), group=group)
         net.start(node, card=net.card(first))
         nodes.append(node)
         if offers:
@@ -35,8 +37,74 @@ def of_others(nodes):
 
 
 def numbers(net, nodes, records):
-    """The part of the records that is found, and the fewest contacts that answered lately."""
+    """The fraction of successful lookups and the fewest contacts that answered lately."""
     return net.found(records, nodes), min(node.live for node in nodes)
+
+
+# MSH-062. A search, another card or a forced wake could hide a missed retry.
+
+def _wait_for_contacts(net, nodes):
+    for _ in range(60):
+        net.run(60)
+        if all(node.live for node in nodes):
+            return
+    pytest.fail(f"No contact within an hour for {[node.name for node in nodes if not node.live]}")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_the_only_card_names_a_node_that_is_off_for_half_an_hour(restart):
+    with Network(seed=43) as net:
+        first, newcomer = net.node("first"), net.node("newcomer")
+        net.start(newcomer, card=net.card(first))
+        net.run(15 * 60)
+        assert newcomer.core.status().waiting == 1 and not newcomer.live
+        if restart:
+            net.again(newcomer)
+        net.run(15 * 60)
+        assert newcomer.core.status().waiting == 1 and not newcomer.live
+        net.start(first)
+        for reopen in (False, True):
+            if reopen:
+                net.again(newcomer)
+            _wait_for_contacts(net, [newcomer])
+            status = newcomer.core.status()
+            assert newcomer.contacts == {first.id}
+            assert status.state == "linked" and status.single_source
+
+
+@pytest.mark.parametrize("sleep", [False, True], ids=["all-disconnected", "one-asleep"])
+def test_contacts_return_after_forty_minutes_without_a_search(sleep):
+    with Network(seed=62) as net:
+        nodes = [net.node(str(i)) for i in range(4)]
+        for i, node in enumerate(nodes):
+            net.start(node, card=net.card(nodes[i - 1]))
+        _wait_for_contacts(net, nodes)
+        if sleep:
+            nodes[0].stop()
+        else:
+            net.split(*[[node] for node in nodes])
+        net.run(40 * 60)
+        if sleep:
+            net.start(nodes[0])
+        else:
+            assert all(not node.live and node.core.status().state == "seeking" for node in nodes)
+            net.heal()
+        _wait_for_contacts(net, nodes)
+
+
+@pytest.mark.parametrize("count", [6, pytest.param(22, marks=pytest.mark.slow)])
+def test_the_first_node_leaves_a_minute_after_the_last_start(count):
+    with Network(seed=58) as net:
+        first, *others = grow(net, count, gap=0.5)
+        net.run(59.5)  # grow already ran half a second after the last start.
+        first.stop()
+        net.run(5 * 60)
+        records = of_others(others)
+        assert len(records) == 2 * len(others)  # One node record and one listing per survivor.
+        # Look for another copy before any search can introduce contacts.
+        for record in records:
+            assert any(node.holds(record) for node in others if node.id != record["issuer"])
+        assert net.found(records, others) == 1.0
 
 
 # Point 58: a node that offers its record becomes a candidate (MSH-025)
@@ -48,7 +116,7 @@ def _after_the_first_stops(count, gap, before, after):
         first.stop()
         net.run(after)
         found, contacts = numbers(net, others, of_others(others))
-        print(f"\n{count} nodes, the first stops after {before / HOUR:.1f} h: {found:.0%} of the records are found, "
+        print(f"\n{count} nodes, the first stops after {before / HOUR:.1f} h: {found:.0%} of key lookups succeed, "
               f"every node has at least {contacts} live contacts")
         return found, contacts
 
@@ -267,3 +335,103 @@ def test_a_reader_has_no_address_and_nobody_learns_of_it():
         assert reader.live >= 3 and reader.core.owning.node_record is None
         assert all(reader.id not in node.contacts for node in nodes)
         assert net.found(of_others(nodes), [reader]) == 1.0
+        # Several address groups can all come from one card (MSH-062).
+        for reopen in (False, True):
+            if reopen:
+                net.again(reader)
+                net.run(600)
+            status = reader.core.status()
+            assert reader.live >= 4
+            assert status.state == "linked" and status.reasons == ("SINGLE_SOURCE",)
+
+
+def count_results(rows):
+    """One record counts once, even when it can be found by several keys."""
+    return {
+        "records": len(rows),
+        "found_by_every_key": sum(bool(row) and all(row.values()) for row in rows),
+        "found_by_any_key": sum(any(row.values()) for row in rows),
+        "lookups": sum(map(len, rows)),
+        "successful_lookups": sum(sum(row.values()) for row in rows),
+    }
+
+
+def test_a_name_without_the_record_is_not_a_hit(monkeypatch):
+    with Network(seed=43) as net:
+        writer, reader = grow(net, 2, gap=5)
+        record = writer.core.owning.node_record
+        assert net.found([record], [reader]) == 1
+        names = set()
+        look_up = reader.core.looking.look_up
+
+        async def ask_for_names(sought, heard):
+            def take(peer, answer):
+                assert not answer.records
+                names.update(answer.names)
+                heard(peer, answer)
+            return await look_up(replace(sought, room=0), take)
+
+        monkeypatch.setattr(reader.core.looking, "look_up", ask_for_names)
+        hits = net.found([record], [reader])
+        assert digest(record) in names
+        assert hits == 0
+
+
+def test_a_hit_on_one_key_is_only_a_partial_result():
+    rows = [{("id", "a"): True}, {("id", "a"): True, ("topic", "/ops/cryo"): False}]
+    assert count_results(rows) == dict(records=2, found_by_every_key=1, found_by_any_key=2,
+                                       lookups=3, successful_lookups=2)
+
+
+def measure_startup(count, seed, *, one_group=False):
+    """Two MSH-062 measurements. The five-minute wait is our choice for comparison."""
+    with Network(seed=seed) as net:
+        gap = 60 / count
+        first, *others = grow(net, count, gap=gap, group="23.1" if one_group else None)
+        assert net.loop.time() == pytest.approx(60)
+        if one_group:
+            net.do(first.core.offer(**listing("/ops/subject-0", 0)))
+            others.insert(0, first)
+        net.run(60 - gap)
+        if not one_group:
+            first.stop()
+        net.run(300)
+        records = of_others(others)
+        assert len(records) == 2 * len(others)
+        # A lookup may teach nodes about one another. Count existing copies first.
+        copied = sum(any(n.id != r["issuer"] and n.holds(r) for n in others) for r in records)
+        regions = Counter()
+        for node in others:
+            region = node.core.coverage.own
+            regions["0" if region is None else f"1/{2 ** region.bits}"] += 1
+        results = net.found_by_key(records, others)
+        return dict(started=count, seed=seed, one_group=one_group, running=len(others),
+                    nodes_by_share_of_keys=dict(regions), copied_before_search=copied,
+                    **count_results(results))
+
+
+@pytest.mark.parametrize("one_group", [False, True])
+def test_small_startup_measurement(one_group):
+    report = measure_startup(6, 70, one_group=one_group)
+    running = 6 if one_group else 5
+    assert report["nodes_by_share_of_keys"] == {"1/1": running}
+    assert report["copied_before_search"] == 2 * running
+    assert report["records"] == report["found_by_every_key"] == report["found_by_any_key"] == 2 * running
+    assert report["successful_lookups"] == report["lookups"] == 3 * running
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+
+    from mesh_network import quick_signatures
+
+    parser = argparse.ArgumentParser(description="Measure queries after a simulated startup (MSH-062)")
+    parser.add_argument("nodes", type=int)
+    parser.add_argument("--one-group", action="store_true", help="Use one address group and keep the first node")
+    parser.add_argument("--seed", default=70, type=int)
+    args = parser.parse_args()
+    if args.nodes < 3:
+        parser.error("need at least two readers after the first node stops")
+    with quick_signatures():
+        print(json.dumps(measure_startup(args.nodes, args.seed, one_group=args.one_group), sort_keys=True))
