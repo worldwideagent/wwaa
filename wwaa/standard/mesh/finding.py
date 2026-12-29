@@ -165,8 +165,10 @@ def check_found(question: Mapping[str, Any], asked: str, body: Any, at: datetime
     agrees(not answer["covers"] or wants_only_listings(question)
            or (own is not None and region is not None and own.contains(region)),
            "covers names more than the region of the answering node")
-    wanted = question["types"] or ([LISTING] if filter_of(question) is not None else None)
-    agrees(wanted is None or all(item["type"] in wanted for item in answer["items"]),
+    wanted = question["types"]
+    filtered = filter_of(question) is not None
+    agrees(all((not wanted or item["type"] in wanted) and (not filtered or item["type"] == LISTING)
+               for item in answer["items"]),
            "An item has a type that was not asked for")
     agrees(len(there) <= len(answer["items"]), "The answer has more records than items")
     agrees(_bytes_of(body, question, asked) <= question["bytes"], "The answer has too many bytes")

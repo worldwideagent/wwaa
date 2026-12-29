@@ -321,6 +321,16 @@ def test_a_filter_restricts_what_the_items_may_be():
     refused("BINDING_MISMATCH", finding.check_found, ask, who("host"), body, NOW)
 
 
+def test_a_filter_also_restricts_items_without_their_records():
+    for types in ([], ["wwap.listing", "wwap.node"]):
+        ask, body = answered("host", [listing()], types=types, bytes=0,
+                             extensions={"filter/1": {"kinds": ["answer"]}})
+        body["with"] = []
+        assert finding.check_found(ask, who("host"), body, NOW) == []
+        body["record"]["items"] = [finding.item_of(node(roles=["directory"]))]
+        refused("BINDING_MISMATCH", finding.check_found, ask, who("host"), body, NOW)
+
+
 def test_the_name_of_an_order_and_the_member_next():
     ask = question("/0")
     for name in ("", "a.b", "x" * 33, "ö"):
