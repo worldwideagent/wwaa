@@ -103,6 +103,36 @@ class Mailbox:
         self._boxes = {name: _Box(size) for name, size in space.items()}
         self._regions = {Region.of(key_of("to", name)): name for name in space}
 
+    def inline_state(self, to: str) -> Record:
+        """The ordered queue and duplicate names for an inline-only mailbox (no file pieces)."""
+        box = self._boxes[to]
+        if any(p.record["file"] is not None for p in box.parcels.values()):
+            raise ValueError("An inline queue cannot store a file")
+        return {"next": box.following,
+                "parcels": [[p.position, p.group, p.record] for p in box.parcels.values()],
+                "delivered": [[group, name, format_time(end)] for group, names in box.delivered.items()
+                              for name, end in names.items()]}
+
+    def restore_inline(self, to: str, state: Record) -> None:
+        """Reopen a local queue. Keep its positions, including gaps left by deliveries."""
+        box = _Box(self._boxes[to].space, state["next"])
+        for position, group, record in state["parcels"]:
+            check(record, "wwap.parcel")
+            if record["file"] is not None or record["to"] != to:
+                raise ValueError("The stored parcel does not belong to this queue")
+            box.parcels[digest(record)] = _Parcel(record, group, len(canonical(record)), position,
+                                                  parse_time(record["expires_at"]))
+        for group, name, end in state["delivered"]:
+            box.delivered.setdefault(group, {})[name] = parse_time(end)
+        self._boxes[to] = box
+
+    def forget(self, to: str, at: datetime) -> bool:
+        """Whether the mailbox dropped expired parcels or duplicate names."""
+        box = self._boxes[to]
+        before = box.used()
+        box.forget(at)
+        return box.used() != before
+
     def deliver(self, parcel: Record, group: str, at: datetime) -> str:
         """Take a parcel that came from this address group. Returns `kept` or `known`.
 
@@ -160,21 +190,24 @@ class Mailbox:
         require(False, "NOT_HELD", "This node has no such object")
         return b""
 
+    def recipient(self, question: Record) -> str | None:
+        """The recipient of this exact key. A wider region never includes any parcels."""
+        region = question["region"]
+        return None if region is None else self._regions.get(Region.parse(region))
+
     def find(self, question: Record, at: datetime) -> Page | None:
         """Answer a checked question about the `to` key of a served identity. None for every other one.
 
         Verify the signature of the question first. Give the other questions to the `Holder`.
         """
         require(question["mesh"] == self.mesh, "NOT_WANTED", "This node belongs to another mesh")
-        region = question["region"]
-        name = None if region is None else self._regions.get(Region.parse(region))
+        name = self.recipient(question)
         if name is None:
             return None
         require(question["issuer"] == name, "NOT_AUTHORIZED", "Only the recipient can ask for its parcels")
         box, start, room = self._boxes[name], start_of(question, self.order), question["bytes"]
-        box.forget(at)
         there = [parcel for parcel in box.parcels.values()
-                 if parcel.position >= start and asks_for(question, parcel.record)]
+                 if parcel.position >= start and at < parcel.ends and asks_for(question, parcel.record)]
         chosen, more = there[:question["limit"]], len(there) > question["limit"]
         fitting = []
         for parcel in chosen:
@@ -195,12 +228,13 @@ class Mailbox:
         parcel = box.parcels.get(name)
         return None if parcel is None else parcel.record
 
-    def received(self, held: Record, at: datetime, names: Iterable[str] | None = None) -> list[str]:
+    def received(self, held: Record, at: datetime | None, names: Iterable[str] | None = None) -> list[str]:
         """Delete what the recipient says has arrived, and return the names.
 
         `held` is a verified `wwap.held` record. Any other identity and any other state
         change nothing. The record contains only a root. Without `names`, those parcels are
-        meant that lie one after another in the box and have this root.
+        meant that lie one after another in the box and have this root. With no trusted
+        instant, act only on this confirmation and keep every other parcel (MSH-031).
         """
         if "signatures" in held:
             check(held, "wwap.held")
@@ -209,7 +243,8 @@ class Mailbox:
         box = self._boxes.get(held["issuer"])
         if box is None or held["of"]["kind"] != "set" or held["state"] != "delivered":
             return []
-        box.forget(at)
+        if at is not None:
+            box.forget(at)
         if names is None:
             found = _run(list(box.parcels), int(held["count"]), held["root"])
         else:

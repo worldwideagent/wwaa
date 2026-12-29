@@ -74,6 +74,15 @@ class Settings:
     shares: Shares = Shares()
     capacity_bits: float | None = None
     """The measured bits in a second of a slow shared link, such as radio."""
+    mailboxes: tuple[tuple[str, int], ...] = ()
+    """Opt in to storing inline parcels. Each pair names a recipient and its space in bytes (MSH-046)."""
+
+    def __post_init__(self) -> None:
+        if self.mailboxes:
+            if len(dict(self.mailboxes)) != len(self.mailboxes):
+                raise ValueError("Give each mailbox recipient just one byte limit")
+            if not any(place["binding"] == "https" for place in self.at):
+                raise ValueError("This mailbox needs an HTTPS locator")
 
 
 @dataclass(frozen=True)
@@ -115,7 +124,8 @@ class Core:
             self.coverage = upkeep.Coverage(region, last, held_back=None if gaps is None else
                                             [Region.parse(text) for text in gaps])
         self.keeping = Keeping(base, self.meeting, self.coverage, self._sign, settings.shares,
-                               directory=settings.directory)
+                               directory=settings.directory, mailboxes=dict(settings.mailboxes),
+                               check_clock=self._look_at_clock)
         base.evidence.changed = self.keeping.keys_changed
         base.evidence.needed = self._is_needed
         self._key_problem: str | None = None
@@ -466,6 +476,8 @@ class Core:
     def _node_members(self) -> dict[str, Any]:
         settings = self.settings
         roles = {*settings.roles, *(("directory",) if settings.directory else ())}
+        if settings.mailboxes:
+            roles.add("mailbox")
         profiles = {*settings.profiles, *(("wwap:directory/1",) if settings.directory else ())}
         return {"issuer": self.base.me, "mesh": settings.mesh, "at": [dict(place) for place in settings.at],
                 "region": None if self.coverage.own is None else str(self.coverage.own), "listed": settings.listed,

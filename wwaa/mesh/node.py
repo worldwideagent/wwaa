@@ -17,6 +17,7 @@ from .asking import Carrier
 from .core import Core, Joined, MeshError, Settings
 from .https import Https, MeshServer, certificate
 from .looking import Findings
+from .mailbox import check_space
 from .memory import STATE, StoreMemory
 from .packs import PackReport
 from .words import ABOUT_READING, ABOUT_TAKING_PART, Status
@@ -280,24 +281,30 @@ class MeshNode:
 
     def take_part(self, *hosts: str, port: int, agreed: str, keep_records: bool = False, directory: bool = False,
                   log_days: int = 0, place: str | None = None, listen: str = "0.0.0.0",
-                  listen_port: int | None = None) -> Status:
+                  listen_port: int | None = None, mailboxes: Mapping[str, int] | None = None) -> Status:
         """Become a node that others can ask. It stays one after a restart, until you call `leave`.
 
         Show `MeshNode.ABOUT_TAKING_PART` to the person who decides, and give that text back as
         `agreed` when the answer is yes. `hosts` are the addresses at which others reach this
         computer, numbers rather than names, and `port` is any port that is open to them.
 
-        Two more things are choices of their own: `keep_records` lets it keep a share of the public
-        records of everybody, and `directory` keeps all offers. `log_days` says how long you
-        keep logs, and `place` is the code of the country whose law you answer to.
+        With `keep_records` this node keeps a share of the public records. A `directory` keeps
+        all offers. Separately, `mailboxes` gives the agreed byte limit for each recipient
+        of inline parcels. This advertises the mailbox role. The recipient list stays local.
+        The node can read unsealed messages. It does not accept files for mailboxes.
+        `log_days` says how long you keep logs and `place` names the country whose law you answer to.
         """
         if agreed != ABOUT_TAKING_PART:
             raise MeshError("Nobody has agreed to take part yet.",
                             "Show MeshNode.ABOUT_TAKING_PART to the operator, and give it as `agreed` after a yes.")
         if not hosts:
             raise MeshError("A node needs an address at which others can reach it.", "Name at least one.")
+        space = dict(mailboxes or {})
+        check_space(self.agent.identity, space)
         part = {"hosts": list(hosts), "port": port, "keep_records": keep_records or directory, "directory": directory,
                 "log_days": log_days, "place": place, "listen": listen, "listen_port": listen_port or port}
+        if space:
+            part["mailboxes"] = space
         self._stop_server()
         self._do(lambda core: core.stop(), on=False)
         self._open(part)
@@ -314,7 +321,7 @@ class MeshNode:
             at=tuple({"binding": "https", "address": f"https://{_in_url(host)}:{port}", "pins": [shown.pin]}
                      for host in part["hosts"]),
             keeps_records=part["keep_records"], directory=part["directory"], log_days=part["log_days"],
-            place=part["place"], mesh=self.mesh))
+            place=part["place"], mesh=self.mesh, mailboxes=tuple(part.get("mailboxes", {}).items())))
         self._server.start()
 
     def _answer(self, operation: str, body: dict[str, Any], address: str) -> dict[str, Any]:
