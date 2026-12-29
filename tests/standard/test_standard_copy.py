@@ -114,6 +114,51 @@ def test_a_source_that_does_not_match_its_own_list_is_refused(published, package
     assert sync.main([str(published)]) == 1 and not package[0].exists()
 
 
+def snapshot(package):
+    return {path: path.read_bytes() for folder in package for path in folder.rglob("*.json")}
+
+
+@pytest.mark.parametrize("change", ["stale", "missing", "duplicate", "unlisted", "no-index"])
+def test_a_bad_index_leaves_the_whole_previous_copy_untouched(published, package, change):
+    assert sync.main([str(published)]) == 0
+    previous = snapshot(package)
+    (published / "schemas/core.schema.json").write_bytes(text({"$id": "revised"}))
+    group = published / "vectors/core/forms.json"
+    index = published / "vectors/index.json"
+    if change == "stale":
+        group.write_bytes(text({"cases": [1, 2]}))
+    elif change == "missing":
+        group.unlink()
+    elif change == "duplicate":
+        entries = json.loads(index.read_bytes())["files"]
+        index.write_bytes(text({"files": entries * 2}))
+    elif change == "no-index":
+        index.unlink()
+    else:
+        index.write_bytes(text({"files": []}))
+    stamp(published)  # Every file matches SHA256SUMS, including the stale index.
+    assert sync.main([str(published)]) == 1
+    assert snapshot(package) == previous
+    assert sync.main(["--check"]) == 0
+
+
+def test_a_partial_update_must_still_describe_the_groups_kept_on_disk(published, package):
+    assert sync.main([str(published)]) == 0
+    previous = snapshot(package)
+    vectors = published / "vectors"
+    new = text({"cases": [2]})
+    (vectors / "core/forms.json").write_bytes(new)
+    (vectors / "trade").mkdir()
+    (vectors / "trade/orders.json").write_bytes(new)
+    files = [{"file": name, "digest": sync.raw_digest(new)} for name in ("core/forms.json", "trade/orders.json")]
+    (vectors / "index.json").write_bytes(text({"files": files}))
+    stamp(published)
+    assert sync.main([str(published), "--documents", "trade"]) == 1
+    assert snapshot(package) == previous
+    assert sync.main([str(published), "--documents", "core", "trade"]) == 0
+    assert sync.main(["--check"]) == 0
+
+
 @pytest.mark.parametrize("key", ["name", "code", "asset_id"])
 def test_a_registry_with_one_name_twice_is_refused(published, package, key):
     (published / "registries" / "uses.json").write_bytes(text({"entries": [{key: "read"}, {key: "read"}]}))

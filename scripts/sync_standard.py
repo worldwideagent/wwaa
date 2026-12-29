@@ -8,6 +8,7 @@
 The schemas and registries go to `wwaa/standard/data`, with a `VERSION.json` that names the
 document versions and the SHA-256 of each file. The test vectors go to `tests/vectors`, one
 folder for each document. `--documents core trade` limits the vectors to these documents.
+The index must describe both the new files and the documents kept from a previous copy.
 The standard decides. Never edit a copy: change the standard and copy again.
 """
 import argparse
@@ -113,6 +114,32 @@ def compare(folder: Path, files: dict[str, bytes], parts: tuple[str, ...]) -> No
             raise Fault(f"{path.name} in {path.parent.name} differs from the standard")
 
 
+def check_vectors(folder: Path, incoming: dict[str, bytes] | None = None, documents: list[str] | None = None) -> None:
+    """Check the proposed set before writing, or the installed groups alone."""
+    if incoming is None:
+        incoming = {"index.json": (folder / "index.json").read_bytes()}
+        documents = []
+    if "index.json" not in incoming:
+        raise Fault("The vector index is missing")
+    entries = json.loads(incoming["index.json"])["files"]
+    listed = {entry["file"]: entry["digest"] for entry in entries}
+    if len(listed) != len(entries):
+        raise Fault("The vector index lists a file twice")
+    indexed = {name.partition("/")[0] for name in listed}
+    replacing = indexed if documents is None else indexed.intersection(documents)
+    installed = {p.name for p in folder.iterdir() if p.is_dir()} if folder.is_dir() else set()
+    kept = installed - replacing
+    included = replacing | kept
+    wanted = {name for name in listed if name.partition("/")[0] in included}
+    found = (set(incoming) - {"index.json"}) | present(folder, tuple(kept))
+    if wanted != found:
+        raise Fault(f"The vector index and files disagree on {min(wanted ^ found)}")
+    for name in sorted(wanted):
+        raw = incoming[name] if name in incoming else (folder / name).read_bytes()
+        if raw_digest(raw) != listed[name]:
+            raise Fault(f"{name} does not match the index of the vectors")
+
+
 def check_copy(data: Path = DATA, vectors: Path = VECTORS) -> None:
     """Compare the bundled files with VERSION.json, and the vectors with their index."""
     listed = json.loads((data / "VERSION.json").read_text(encoding="utf-8"))["files"]
@@ -124,15 +151,7 @@ def check_copy(data: Path = DATA, vectors: Path = VECTORS) -> None:
             raise Fault(f"{name} does not match VERSION.json")
         if name.startswith("registries/"):
             check_registry(name, raw)
-    index = json.loads((vectors / "index.json").read_text(encoding="utf-8"))["files"]
-    documents = {entry["file"].partition("/")[0] for entry in index}
-    for document in sorted(name for name in documents if (vectors / name).is_dir()):
-        expected = {entry["file"]: entry["digest"] for entry in index if entry["file"].startswith(document + "/")}
-        if set(expected) != present(vectors, (document,)):
-            raise Fault(f"The vectors of {document} are not complete")
-        for name, value in expected.items():
-            if raw_digest((vectors / name).read_bytes()) != value:
-                raise Fault(f"{name} does not match the index of the vectors")
+    check_vectors(vectors)
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -152,6 +171,7 @@ def main(arguments: list[str] | None = None) -> int:
                 compare(DATA, data, ("schemas", "registries"))
                 compare(VECTORS, vectors, folders)
             else:
+                check_vectors(VECTORS, vectors, options.documents)
                 changed = write(DATA, data, ("schemas", "registries")) + write(VECTORS, vectors, folders)
                 print("\n".join(changed) or "Nothing changed")
         check_copy()
