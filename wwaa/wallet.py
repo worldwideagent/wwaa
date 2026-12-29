@@ -1992,6 +1992,14 @@ class Wallet(Purse):
             known = encoding.parse_time(own.records[0]["issued_at"])
         return known - records.CLOCK_DIFFERENCE
 
+    def _listed_name(self, name: str) -> str:
+        """Keep a list's name until we have the acceptance and can check another name for it."""
+        if name.partition(":")[0] in encoding.other_digest_algorithms():
+            paper = self._acceptance_row(None, name)
+            if paper is not None:
+                return paper["digest"]
+        return name
+
     def take_log(self, entries: Iterable[Mapping[str, Any]]) -> list[Operation]:
         """Set aside again what the owner's log lists and this store does not know.
 
@@ -2001,13 +2009,15 @@ class Wallet(Purse):
         self.store.record_loss()
         with self.store.within() as tx:
             for entry in entries:
-                name, provider, keeper = entry["acceptance_digest"], entry["provider"], entry["record_keeper"]
+                name = self._listed_name(entry["acceptance_digest"])
+                provider, keeper = entry["provider"], entry["record_keeper"]
                 for party in {provider, keeper}:
                     self.add_partner(party, entry.get("addresses", {}).get(party))
                 amount = Money.from_record(entry["set_aside"])
-                if self.for_acceptance(name) is None:
+                known = self._row_of(name)
+                if known is None:
                     self._adopt(tx, name, entry["operation_key"], keeper, amount)
-                if self.for_acceptance(name).adopted:
+                if known is None or known["adopted"]:
                     # The own log says more than the lists of others.
                     self._write_listed(tx, name, self.party, amount, (provider, entry["operation_key"], keeper))
                     self._place(tx, name, amount)
@@ -2063,9 +2073,11 @@ class Wallet(Purse):
     def _take_rows(self, tx: Transaction, issuer: str, rows: Sequence[Mapping[str, Any]]) -> tuple[Operation, ...]:
         """The purchases of this agent in one page of the list of `issuer`."""
         listed = self.store.row("SELECT COUNT(*) AS n FROM listed WHERE issuer = ?", (issuer,))["n"]
-        lost, touched, keys = [], set(), set()
+        names, lost, touched, keys = [], [], set(), set()
         for row in rows:
-            name, provider, keeper = row["acceptance_digest"], row["provider"], row["record_keeper"]
+            name = self._listed_name(row["acceptance_digest"])
+            names.append(name)
+            provider, keeper = row["provider"], row["record_keeper"]
             if issuer not in (provider, keeper):
                 raise Refused("BINDING_MISMATCH", "This party neither sold this nor keeps its payment record")
             for party in {provider, keeper}:
@@ -2078,12 +2090,12 @@ class Wallet(Purse):
                 self._adopt(tx, name, row["operation_key"], keeper, amount)
             self._write_listed(tx, name, issuer, amount, (provider, row["operation_key"], keeper))
             if known is None or known["adopted"]:  # The amounts of all others stay. But their key is decided there
-                lost.append(row)
+                lost.append((name, row))
                 keys |= self._move(tx, name, None, touched)
         for key in sorted(keys):
             self._share(tx, key, touched)
-        for row in lost:
-            now, name = self._row_of(row["acceptance_digest"]), row["acceptance_digest"]
+        for name, row in lost:
+            now = self._row_of(name)
             touched.add(now["id"])
             # The provider knows the state best. Among all others the purchase is open while one of them says so.
             # A signed operation record says more than any list.
@@ -2094,7 +2106,7 @@ class Wallet(Purse):
                     "WHERE a.operation = ? AND r.type = 'wwap.operation' LIMIT 1", (now["id"],)) is None:
                 tx.execute("UPDATE operations SET state = ? WHERE id = ?", (row["state"], now["id"]))
         self._settle(tx, touched)
-        places = [self._row_of(row["acceptance_digest"])["id"] for row in rows]
+        places = [self._row_of(name)["id"] for name in names]
         found = {number: self._get(number) for number in set(places)}
         return tuple(found[number] for number in places)
 
@@ -2183,7 +2195,7 @@ class Wallet(Purse):
                      keepers, max(by_asset[primary].values()), primary, by_asset)
 
     def _place(self, tx: Transaction, acceptance: str, amount: Money | None = None, *,
-               working_key: str | None = None) -> int:
+               working_key: str | None = None, aliases: Sequence[str] = ()) -> int:
         """Put an acceptance from before the loss to the operation that it belongs to, and return that row.
 
         One key at one provider with one record keeper is one operation. Only one of its acceptances can
@@ -2193,11 +2205,27 @@ class Wallet(Purse):
         stored, and not from the order in which it came.
         """
         touched: set[int] = set()
-        for key in sorted(self._move(tx, acceptance, amount, touched)):
+        keys = self._move(tx, acceptance, amount, touched)
+        for name in aliases:
+            keys |= self._move(tx, name, amount, touched)
+        for key in sorted(keys):
             self._share(tx, key, touched)
         number = self._row_of(acceptance)["id"]
+        for name in aliases:
+            self._combine_names(tx, acceptance, name)
         self._settle(tx, touched | {number}, working_key=working_key, hinted=number)
         return number
+
+    def _combine_names(self, tx: Transaction, acceptance: str, other: str) -> None:
+        """The recovered signed paper proves these two list entries are a single attempt (WIR-013)."""
+        if self._row_of(acceptance)["id"] != self._row_of(other)["id"]:
+            raise Refused("BINDING_MISMATCH", "The two names refer to different purchases")
+        for row in self.store.rows("SELECT * FROM listed WHERE acceptance = ?", (other,)):
+            for provider, key, keeper, asset, value in self._listed_entries(row):
+                self._write_listed(tx, acceptance, row["issuer"], _units(value, asset), (provider, key, keeper))
+        tx.execute("UPDATE replies SET acceptance = ? WHERE acceptance = ?", (acceptance, other))
+        tx.execute("DELETE FROM listed WHERE acceptance = ?", (other,))
+        tx.execute("DELETE FROM acceptances WHERE digest = ?", (other,))
 
     def _move(self, tx: Transaction, acceptance: str, amount: Money | None, touched: set[int]) -> set[str]:
         """Take an acceptance away from a name that is not its own. Returns the keys to decide again with `_share`."""
@@ -2321,11 +2349,12 @@ class Wallet(Purse):
         records.check(quote, "wwap.quote", known_extensions)
         records.check(acceptance, "wwap.acceptance", known_extensions)
         exchange.check_acceptance(quote, acceptance, encoding.parse_time(acceptance["issued_at"]))
-        name = encoding.digest(acceptance)
+        name, *other = exchange._names(acceptance)
         operation = self.for_acceptance(name)
-        if operation is None or acceptance["caller"] != self.party:
+        aliases = [one for one in other if self._row_of(one) is not None]
+        if (operation is None and not aliases) or acceptance["caller"] != self.party:
             raise Refused("BINDING_MISMATCH", "These are not the papers of a purchase of this wallet")
-        if not operation.adopted:
+        if operation is not None and not operation.adopted and not aliases:
             # The first reply can have come from a party that does not have the documents.
             named = {document["content"]["digest"] for document in quote["terms"]["documents"]}
             for content in files:
@@ -2339,13 +2368,17 @@ class Wallet(Purse):
         with self.store.within() as tx:
             for content in files:
                 self.store.keep_file(content)
-            tx.execute("UPDATE acceptances SET record = ?, quote = ? WHERE digest = ?",
-                       (encoding.canonical(acceptance), encoding.canonical(quote), name))
+            if operation is None:
+                tx.execute("INSERT INTO acceptances (digest, operation) VALUES (?, ?)",
+                           (name, self._row_of(aliases[0])["id"]))
+            raw, offer = encoding.canonical(acceptance), encoding.canonical(quote)
+            for stored in (name, *aliases):
+                tx.execute("UPDATE acceptances SET record = ?, quote = ? WHERE digest = ?", (raw, offer, stored))
             for party in {quote["issuer"], quote["record_keeper"]}:
                 self._add_partner(tx, party, -1)  # Perhaps no list has named it, and it has to be asked too (WIR-055)
             # A list can have named another provider, key or record keeper. The signature of this agent says more.
             return self._get(self._place(tx, name, Money.from_record(acceptance["max_total"]),
-                                         working_key=signer_key))
+                                         working_key=signer_key, aliases=aliases))
 
     def set_aside_again(self, name: str, amount: Money, *, kind: str, record_keeper: str | None = None,
                         from_balance: bool = True) -> Commitment:

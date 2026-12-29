@@ -1848,6 +1848,63 @@ def test_the_own_log_says_more_than_a_list(lost, me, desk, bank):
     assert amounts(apply(lost, missing.operation("refused", by=bank)).operation) == (0, 0, 310)
 
 
+@pytest.mark.parametrize("order", ["other", "both", "primary-first", "restored"])
+def test_lists_under_two_names_lead_back_to_one_purchase(lost, me, desk, bank, another_name, order):
+    """Only the signed acceptance can show that two names on lists refer to the same purchase."""
+    lost.store.evidence.take_manifest(bank.manifest())
+    missing = Deal(me, desk, 300, most=320, number=2, keeper=bank)
+    name = digest(missing.acceptance)
+    other = another_name(missing.acceptance)
+    alternate = row(missing, acceptance_digest=other, still=900)
+    if order in ("primary-first", "restored"):
+        ask(lost, me, bank, missing)
+    if order == "restored":
+        lost.take_papers(missing.quote, missing.acceptance)
+    ask(lost, me, desk, alternate)
+    if order == "both":
+        ask(lost, me, bank, missing)
+    if order == "other":
+        assert lost.for_acceptance(name) is None
+    back = lost.take_papers(missing.quote, missing.acceptance)
+    assert not back.adopted and not back.earlier_acceptances
+    assert lost.for_acceptance(name) == lost.for_acceptance(other) == back
+    assert sums(lost) == (0, 520)
+    done = apply(lost, *answered(missing, 300)).operation
+    assert done.settled and amounts(done) == (300, 0, 20)
+    ask(lost, me, desk, alternate, number=2)
+    assert lost.take_papers(missing.quote, missing.acceptance) == done
+    assert lost.for_acceptance(other) == done and sums(lost) == (300, 200)
+
+
+def test_a_receipt_kept_under_the_list_name_survives_getting_the_papers(lost, me, desk, bank, another_name):
+    lost.store.evidence.take_manifest(bank.manifest())
+    missing = Deal(me, desk, 300, most=320, number=2, keeper=bank)
+    other = another_name(missing.acceptance)
+    ask(lost, me, bank, row(missing, acceptance_digest=other))
+    paid = missing.receipt(300, acceptance_digest=other)
+    before = apply(lost, paid)
+    assert before.operation.adopted and not before.refused
+    # A second attempt on the same operation key is not evidence for the first.
+    retry = Deal(me, desk, 300, most=320, number=3, keeper=bank, key=missing.names["operation_key"])
+    refused("BINDING_MISMATCH", lost.take_papers, retry.quote, retry.acceptance)
+    assert lost.for_acceptance(other) == before.operation
+    # Interrupt before commit. Either name must lead to the same signed receipt after retry.
+    with pytest.raises(InterruptedError), lost.store.transaction():
+        back = lost.take_papers(missing.quote, missing.acceptance)
+        assert lost.replies(back) == [paid]
+        raise InterruptedError
+    with reopened(lost.store) as store:
+        wallet = Wallet(store, me.id)
+        assert wallet.for_acceptance(digest(missing.acceptance)) is None
+        assert wallet.replies(wallet.for_acceptance(other)) == [paid]
+        back = wallet.take_papers(missing.quote, missing.acceptance)
+        assert back.settled and amounts(back) == (300, 0, 20)
+        assert wallet.for_acceptance(other) == wallet.for_acceptance(digest(missing.acceptance)) == back
+        again = apply(wallet, paid)
+        assert not again.refused and again.operation == back
+        assert wallet.replies(back) == [paid] and sums(wallet) == (300, 200)
+
+
 def test_the_papers_of_a_lost_purchase_come_back(lost, me, desk, bank):
     """A lookup returns them. They show the rights, and the purchase counts by its own terms again (WIR-038)."""
     lost.store.evidence.take_manifest(bank.manifest())
