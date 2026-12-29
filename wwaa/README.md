@@ -788,6 +788,73 @@ schedule. The wait and the default seed of 70 are choices for this
 experiment. The clock, links and signatures are simulated. Compare
 with a live run at a common size before making an MSH-062 claim.
 
+## Compare the simulation with real HTTPS
+
+Run these commands from the same checkout. Each live run takes at least
+six minutes. All participants share one process and one address group.
+Each has its own temporary store, signing keys and loopback listener.
+
+```sh
+PYTHONPATH=. python tests/test_mesh_growth.py 6 --one-group
+PYTHONPATH=. python tests/mesh_live_startup.py 6 --keep-first
+PYTHONPATH=. python tests/mesh_live_startup.py 6 --every-reader
+```
+
+The first two runs keep the first node online. Each node issues one
+node record and one listing. Compare the declared regions, the number
+of records with another copy before searches, and the lookup counts.
+One other reader asks for each key. With six nodes there are 12 records
+and 18 lookups. A listing can be found by issuer and by topic.
+
+The last run closes the first node one minute after the last start.
+The remaining five wait five minutes and then take a local inventory.
+With `--every-reader` all four other readers must find each record
+under every key for full credit. That is 10 records and 60 lookups.
+With 22 starters the same calculation gives 42 records and 1,260
+lookups. Omit `--every-reader` for a rotating sample.
+
+Both programs count the exact revision in a verified peer reply.
+Local records, names alone and later downloads do not count. A run
+prints its measurements even when some lookups fail. Compare
+`successful_lookups` with `lookups` and `found_by_every_key` with
+`records`. Also check `reached_first` against the number of newcomers
+and `startup_seconds` against the one-minute window. A loopback run
+does not exercise independent hosts or address groups.
+
+## Measure recovery after a split or a sudden loss
+
+These two MSH-062 experiments use the same simulated network and timers.
+Run the short checks first. The last two commands can take hours.
+
+```sh
+python -m pytest -q tests/test_mesh_recovery.py
+PYTHONPATH=. python tests/mesh_reunion.py
+PYTHONPATH=. python tests/mesh_coverage.py
+```
+
+The first program separates two groups of five for 40 days. Both offers
+must have reached the far side before the split. On the last day their
+issuer changes one and withdraws the other. The link returns for one day
+without a new card or a search. `copies_before_search` lists the number
+of other holders of each update on each side. Then each of the nine
+peers asks for both topics. Count the current record only, including
+the withdrawal. The two groups should find four and five of each.
+
+The second program starts 1,000 nodes and assigns each one a region with
+five leading bits, a share of 1/32. Stopping the 500 nodes covering the
+lower half of the keys leaves a gap of exactly 1/2. The timers then run
+for 12 hours. Each hour `uncovered` gives the fraction of the full key
+space outside every declared region and `minimum` gives the least number
+of declarations covering any key. A positive minimum means a declared
+region exists for every key.
+
+Each survivor then searches on both sides of the original gap. Compare
+`found_declared` with `lookups` for these sampled keys.
+`readers_reaching_all_prefixes` counts readers whose checked replies
+together name regions spanning the entire key space. Check
+`found_covers_true` separately. MSH-037 can still hold back a node's
+assurance that it has finished copying the records for a new region.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
