@@ -317,7 +317,8 @@ def small_parcel(number, to="bob"):
 
 @pytest.mark.parametrize("seed", SEEDS)
 def test_a_mailbox_stays_within_its_space_and_a_quarter_for_each_group(seed, monkeypatch):
-    monkeypatch.setattr(rules, "PARCELS_REMEMBERED", 15)
+    # Leave room for over 40 admissions. A delivered name now stays for its whole lifetime.
+    monkeypatch.setattr(rules, "PARCELS_REMEMBERED", 50)
     draw, codes = random.Random(seed), Counter()
     box = mailbox.Mailbox({who("bob"): 20_000, who("carol"): 10_000}, order="o1")
     mine = box._boxes[who("bob")]
@@ -329,9 +330,24 @@ def test_a_mailbox_stays_within_its_space_and_a_quarter_for_each_group(seed, mon
             arrived = draw.sample(list(mine.parcels), 1)
             box.received(carrying.held_set(who("bob"), arrived, later(number), state="delivered"), later(number),
                          arrived)
-        assert sum(map(len, mine.delivered.values())) <= 15
+        assert len(mine.parcels) + sum(map(len, mine.delivered.values())) <= rules.PARCELS_REMEMBERED
     assert codes[None] > 40 and codes["BUSY"] > 0
     assert tried(box.deliver, small_parcel(0, "carol"), "g0", NOW) is None
+
+
+def test_reserve_a_delivered_name_before_accepting_a_parcel(monkeypatch):
+    monkeypatch.setattr(rules, "PARCELS_REMEMBERED", 2)
+    box = mailbox.Mailbox({who("bob"): 100_000, who("carol"): 100_000}, order="o1")
+    first, second, later_one = map(small_parcel, range(3))
+    assert box.deliver(first, "a", NOW) == box.deliver(second, "b", NOW) == "kept"
+    for item in (first, second):
+        name = [digest(item)]
+        assert box.received(carrying.held_set(who("bob"), name, NOW, state="delivered"), NOW) == name
+        assert box.deliver(item, "c", NOW) == "known"
+        assert tried(box.deliver, later_one, "c", NOW) == "BUSY"
+    assert box.deliver(small_parcel(4, "carol"), "a", NOW) == "kept"
+    assert box.deliver(later_one, "a", later(days=1)) == "kept"
+    assert box.deliver(second, "c", later(days=1)) == "known"
 
 
 def test_one_sender_cannot_make_a_mailbox_forget_what_others_sent(monkeypatch):
@@ -339,10 +355,14 @@ def test_one_sender_cannot_make_a_mailbox_forget_what_others_sent(monkeypatch):
     box = mailbox.Mailbox({who("bob"): 100_000}, order="o1")
     honest = small_parcel(0)
     for number, sender in [(0, "honest"), *((number, "loud") for number in range(1, 60))]:
-        box.deliver(small_parcel(number), sender, NOW)
+        if number >= rules.PARCELS_REMEMBERED:
+            assert tried(box.deliver, small_parcel(number), sender, NOW) == "BUSY"
+            continue
+        assert box.deliver(small_parcel(number), sender, NOW) == "kept"
         name = [digest(small_parcel(number))]
         assert box.received(carrying.held_set(who("bob"), name, NOW, state="delivered"), NOW) == name
     assert box.deliver(honest, "honest", NOW) == "known"
+    assert box.deliver(small_parcel(1), "loud", NOW) == "known"
 
 
 def test_a_list_of_a_recipient_costs_a_mailbox_little(monkeypatch):
