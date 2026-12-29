@@ -63,13 +63,13 @@ def test_a_busy_named_node_keeps_its_place_and_can_be_reached_after_the_wait():
         peer.handle = busy
         net.do(work._candidate())
         assert peer.id in known
-        assert len(net.attempts[node.name, peer.ip]) == 1
+        assert net.attempts[node.name, peer.ip] == 1
         known.named({"second"}, [{"id": other.id, "region": None, "at": [other.place]}])
         net.run(100)
         net.do(work._candidate())
         assert other.id in node.contacts
         assert peer.id in known
-        assert len(net.attempts[node.name, peer.ip]) == 1
+        assert net.attempts[node.name, peer.ip] == 1
         peer.handle = usual
         net.run(20)
         net.do(work._candidate())

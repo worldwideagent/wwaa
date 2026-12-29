@@ -53,7 +53,9 @@ def _mark(public, message):
 
 
 class _Once:
-    """A function of a record that is worked out once for each object. No record is ever changed in place."""
+    """Reuse results for immutable records until the cache fills."""
+
+    limit = 50_000
 
     def __init__(self, function):
         self._function, self._known = function, {}
@@ -63,7 +65,7 @@ class _Once:
         if named or type(record) is not dict:
             return self._function(record, *others, **named)
         if key not in self._known:
-            if len(self._known) > 50_000:
+            if len(self._known) >= self.limit:
                 self._known.clear()
             # The object is kept as well, so that its `id` stays its own.
             self._known[key] = (self._function(record, *others), record)
@@ -230,7 +232,7 @@ class Wire:
         if isinstance(ip, list):
             ip = net.draw.choice(ip)
         check(ip)
-        net.attempts[self._node.name, ip].append(net.loop.time())
+        net.attempts[self._node.name, ip] += 1
         self._node.asked[operation] += 1
         target = net.at.get((ip, address.rpartition(":")[2]))
         if target is None or not target.up or target.refuses:
@@ -357,13 +359,13 @@ class Network:
         self.at = {}
         self.names = {}
         """The addresses of host names, or a list from which one is drawn each time."""
-        self.attempts = defaultdict(list)
-        """The instants of all connections, by the name of the node and the address."""
+        self.attempts = Counter()
+        """Connection attempts by node name and address."""
         self.log = []
         self.drop = 0.0
         self.tasks_of = defaultdict(list)
         self._sides = []
-        self._sizes = {}
+        self._size_of = _Once(lambda record: len(canonical(record)))
         self._places = 0
         self._quick = _in_place_of([] if exact else [
             (digest, _Once(digest)), (forms.check, _believe(_Once(forms.check))), (keeping.size_of, self.size),
@@ -405,13 +407,6 @@ class Network:
         if found is not None and found["type"] == "wwap.found":
             size += 220 * len(found["items"]) + 330 * len(found["near"])
         return size + len(body.get("bytes", ()))
-
-    def _size_of(self, record):
-        size = self._sizes.get(id(record))
-        if size is None:
-            # Records are never changed, and `self._sizes` keeps them alive.
-            size = self._sizes[id(record)] = (len(canonical(record)), record)
-        return size[0]
 
     # Nodes
 
