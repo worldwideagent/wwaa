@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 from pathlib import Path
+from threading import Event, Lock
 from typing import Any, NamedTuple, TypeVar
 
 from ..errors import NoReply, Unreachable
@@ -178,6 +179,7 @@ class Https:
     def __init__(self) -> None:
         # One thread for each place of MSH-028, and as many for the names of hosts and for what a person asks.
         self._threads = ThreadPoolExecutor(2 * rules.ATTEMPTS_AT_ONCE, "wwaa-mesh")
+        self._count = Lock()
         self.agreements: Counter[str] = Counter()
         """How many connections used which key agreement. Never call a connection stronger than this (MSH-059)."""
 
@@ -199,20 +201,32 @@ class Https:
                 _look_up, Address("https", where.host, where.port), seconds)
         except OSError as error:
             raise Unreachable(f"{where.host} cannot be reached. {_reason(error)}") from error
+        # A line must never be the result of a cancelled future. The same worker
+        # opens and closes it even when the event loop has already stopped.
+        cancelled = Event()
+
+        def visit(address: str) -> Carried:
+            key, agreement, line = self._open(where, address, tuple(pins), seconds)
+            with line:
+                with self._count:
+                    self.agreements[agreement] += 1
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
+                reply = self._exchange(line, operation, raw, body)
+            return Carried(reply, address, key, len(raw) + len(canonical(reply)))
+
         failed: Unreachable | None = None
         for address in found:
             check(address)
             try:
-                connection = await self._beside(self._open, where, address, tuple(pins), seconds)
+                return await self._beside(visit, address)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
             except WrongKey:
                 raise
             except Unreachable as error:
                 failed = error
-                continue
-            key, agreement, line = connection
-            self.agreements[agreement] += 1
-            reply = await self._beside(self._exchange, line, operation, raw, body)
-            return Carried(reply, address, key, len(raw) + len(canonical(reply)))
         raise failed or Unreachable(f"{where.host} has no address.")
 
     def _open(self, where: HostPort, address: str, pins: Sequence[str], seconds: float) -> tuple[str, str, Line]:
@@ -241,12 +255,11 @@ class Https:
         return key, agreement.name, _Slow(secure, seconds)
 
     def _exchange(self, line: Line, operation: str, raw: bytes, body: Mapping[str, Any]) -> dict[str, Any]:
-        with line:
-            try:
-                line.write_request(raw)
-                status, _, reply = _read_reply(line)
-            except (OSError, EOFError, ValueError) as error:
-                raise NoReply(f"The node gave no readable answer. {_reason(error)}") from error
+        try:
+            line.write_request(raw)
+            status, _, reply = _read_reply(line)
+        except (OSError, EOFError, ValueError) as error:
+            raise NoReply(f"The node gave no readable answer. {_reason(error)}") from error
         if 300 <= status < 400:
             raise NoReply("The node named another address, and nothing is ever sent on to one.")
         if operation == "get" and status == 200:
