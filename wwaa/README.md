@@ -32,13 +32,13 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 3209304](https://github.com/worldwideagent/wwaa-spec/tree/3209304a97c8c4d0ea3d70eb78e7276d79597200/standard).
+This checkout uses [WWAP draft 6a8b47d](https://github.com/worldwideagent/wwaa-spec/tree/6a8b47d2c14c895be3274897a96b001b736b9349/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
-| Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
+| Core | 878 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,301 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
@@ -56,10 +56,45 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,255 inputs once.
+also run after serialization. The table counts each of the 5,282 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
+
+## Check what a caller can spend again
+
+Keep the signed quote, the acceptance and all replies. After checking the
+signatures and authority, pass the operation records, answers and receipts
+together. Repeat the calculation whenever another record arrives.
+
+```python
+from wwaa.standard.exchange import set_aside
+
+balance = set_aside(quote, acceptance, replies)
+print(balance.spent, balance.held, balance.free)
+```
+
+These are parts of the accepted limit in the asset's smallest unit.
+An unanswered purchase stays on hold. A receipt can be a correction even
+when it is the first one you receive. An earlier receipt or a signed answer
+that arrives later can change which records count. Check `balance.errors`
+and keep and report the pairs in `balance.contradictions` (WIR-041).
+
+If a revision is missing and the next receipt could continue several
+lines, the calculation keeps each of them and counts that receipt
+separately. Supply the missing receipt when you get it. A rejected correction
+leaves a gap. Keep it as evidence in case a later receipt names it.
+
+A receipt may split or reorder rows for a payee. Add them by identity and
+role. Check each sum against the quote and, when the named answer arrives,
+any lower amount it sets. A correct total alone can hide an overpayment.
+
+When you use `wallet.apply`, read `refused` for problems with this reply.
+Read `stored_errors` for the current errors in the saved records once you
+have the purchase papers. A later answer or predecessor can expose a bad
+receipt. A missing revision can also resolve an earlier error. Use the
+latest result for the purchase. Adding up errors from successive replies
+would count old decisions again.
 
 ## Reading a book
 

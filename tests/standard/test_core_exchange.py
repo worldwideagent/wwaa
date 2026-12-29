@@ -333,6 +333,28 @@ def test_an_answer_can_charge_less_for_each_payee():
         refused("BINDING_MISMATCH", exchange.check_reply, offer, accepted, given, at=NOW)
 
 
+def test_receipt_limits_follow_each_payee_even_when_the_total_matches():
+    offer = quote(payees=BOTH)
+    accepted = acceptance(offer)
+    lower = answer(accepted, **charging(70, 0))
+
+    def paid(*parts):
+        rows = [dict(BOTH[i], amount=str(value)) for i, value in parts]
+        return receipt(accepted, sum(n for _, n in parts), answer_digest=digest(lower), payees=rows)
+
+    for valid in (paid((1, 0), (0, 70)), paid((0, 31), (0, 39))):
+        exchange.check_reply(offer, accepted, valid, answer=lower, at=NOW)
+    shifted = paid((0, 69), (1, 1))
+    exchange.check_reply(offer, accepted, shifted, at=NOW)
+    refused("BINDING_MISMATCH", exchange.check_reply, offer, accepted, shifted, answer=lower, at=NOW)
+    for replies in ([shifted, lower], [lower, shifted]):
+        result = set_aside(offer, accepted, replies)
+        assert result.errors == ("BINDING_MISMATCH",)
+        assert amounts(result) == (0, 100, 0)
+    too_much = paid((1, 15), (0, 69), (1, 16))
+    refused("BINDING_MISMATCH", exchange.check_reply, offer, accepted, too_much, at=NOW)
+
+
 def test_changes_of_an_operation():
     accepted = acceptance(quote())
     first, unknown, ready = (operation(accepted, state, revision=number + 1)
@@ -388,6 +410,20 @@ def test_two_receipts_with_one_revision_free_the_smaller_amount():
         found = set_aside(offer, accepted, evidence)
         assert amounts(found) == (90, 0, 10) and len(found.contradictions) == 1
     assert set_aside(offer, accepted, [low, low]).contradictions == ()
+
+
+def test_a_correction_cannot_name_a_receipt_of_its_own_revision():
+    offer = quote()
+    accepted = acceptance(offer)
+    first = receipt(accepted, 100)
+    second = receipt(accepted, 100, returned=20, previous=first)
+    wrong = receipt(accepted, 100, returned=50, previous=second, revision="2")
+    for evidence in ([first, second, wrong], [wrong, second, first], [wrong, first, second]):
+        found = set_aside(offer, accepted, evidence)
+        assert amounts(found) == (80, 0, 20)
+        assert found.errors == ("BINDING_MISMATCH",)
+        assert found.contradictions == ((second, wrong),)
+        assert exchange.newest_receipts(evidence) == [second]
 
 
 def test_a_charge_beside_a_refusal_is_a_contradiction():

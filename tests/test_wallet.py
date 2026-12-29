@@ -46,10 +46,11 @@ def submit(record, *beside, evidence=identity.Evidence()):
 class Deal:
     """One purchase: the records of the caller, and what the others can sign for it."""
 
-    def __init__(self, me, desk, price=200, *, keeper=None, most=None, number=1, key=None, documents=(), by=None):
+    def __init__(self, me, desk, price=200, *, keeper=None, most=None, number=1, key=None, documents=(), by=None,
+                 payees=None):
         self.me, self.desk, self.keeper, self.number = me, desk, keeper or desk, number
         self.price = price
-        self.payees = [{"identity": desk.id, "role": "provider", "amount": str(price)}] if price else []
+        self.payees = payees or ([{"identity": desk.id, "role": "provider", "amount": str(price)}] if price else [])
         self.rail = "none" if not price else "clearing" if keeper else "prepaid"
         self.request = me.sign(
             "wwap.request", request_id=f"request-{number}", caller=me.id, audience=desk.id, service_id="beams",
@@ -637,27 +638,25 @@ def test_the_published_cases_of_money_set_aside(tmp_path, case):
                         [(name, "accept", body(acceptance)) for name in parties], need="x",
                         approved=Money.from_record(acceptance["max_total"]),
                         files=[b"" for _ in quote["terms"]["documents"]])
-        errors = []
+        rejected, saved = [], ()
         for name in case["evidence"]:
             record = named[name]
             clock.time = max(clock.time, parse_time(record.get("recorded_at") or record["issued_at"]))
-            # Two receipts with one revision are both kept, so the vector lists no error for them.
-            errors += [error.code for error in try_apply(wallet, as_verified(store, record))
-                       if not isinstance(error, Contradiction)
-                       or error.records[0]["revision"] != error.records[1]["revision"]]
+            try:
+                applied = wallet.apply(as_verified(store, record))
+            except Refused as error:
+                rejected.append(error.code)
+            else:
+                # Contradictory receipts are kept. The case asks for the verdict after all records,
+                # including a predecessor or an answer that can change an earlier decision.
+                rejected.extend(error.code for error in applied.refused if not isinstance(error, Contradiction))
+                saved = applied.stored_errors
         operation = wallet.for_acceptance(digest(acceptance))
         expected = case["expect"]
         assert [str(value) for value in amounts(operation)] == [expected[name] for name in ("spent", "held", "free")]
-        assert errors == expected.get("errors", [])
+        assert [*rejected, *saved] == expected.get("errors", [])
         assert operation.settled == (expected["held"] == "0")
         assert wallet.problems() == []
-
-
-def try_apply(wallet, reply):
-    try:
-        return wallet.apply(reply).refused
-    except Refused as error:
-        return [error]
 
 
 def as_verified(store, record):
@@ -783,6 +782,45 @@ def test_a_revision_with_another_missing_predecessor_starts_a_second_line(wallet
     assert (fault.kind, fault.party, fault.first, fault.second) == ("contradiction", desk.id, free, charged)
 
 
+def test_a_predecessor_can_disprove_a_saved_receipt_after_restart(wallet, store, me, desk):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    first = deal.receipt(200)
+    lower = deal.receipt(100, previous=first)
+    seen = apply(wallet, lower)
+    assert seen.refused == seen.stored_errors == ()
+    assert amounts(seen.operation) == (100, 0, 100)
+    with reopened(store) as again:
+        wallet = Wallet(again, me.id)
+        done = apply(wallet, first)
+        assert done.refused == ()
+        assert done.stored_errors == ("BINDING_MISMATCH",)
+        assert amounts(done.operation) == (200, 0, 0)
+        repeated = apply(wallet, lower)
+        assert isinstance(repeated.refused[0], Contradiction)
+        assert repeated.stored_errors == done.stored_errors
+        fault, = again.faults()
+        assert (fault.first, fault.second) == (first, lower)
+
+
+def test_another_line_can_clear_a_gap_error(wallet, store, me, desk):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    first = deal.receipt(200)
+    other = deal.receipt(100)
+    middle = deal.receipt(100, returned=25, previous=other)
+    end = deal.receipt(100, returned=50, previous=middle)
+    apply(wallet, first)
+    before = apply(wallet, end)
+    assert isinstance(before.refused[0], Contradiction)
+    assert before.stored_errors == ("BINDING_MISMATCH",)
+    after = apply(wallet, other)
+    assert isinstance(after.refused[0], Contradiction)
+    assert after.stored_errors == ()
+    assert amounts(after.operation) == (200, 0, 0)
+    assert apply(wallet, middle).stored_errors == ()
+
+
 def test_a_state_that_goes_back_is_a_contradiction(wallet, store, me, desk):
     deal = Deal(me, desk)
     buy(wallet, deal)
@@ -861,6 +899,38 @@ def test_a_charge_above_the_answer_is_shown_as_a_fault(wallet, store, me, desk, 
     assert amounts(done.operation) == (0, 200, 0), "The overcharging receipt changes nothing (WIR-041)"
     fault, = store.faults()
     assert (fault.kind, fault.party, fault.first, fault.second) == ("charged-too-much", bank.id, deal.answer, receipt)
+
+
+@pytest.mark.parametrize("answer_first", [True, False])
+def test_a_correct_total_can_overpay_one_payee(wallet, store, me, desk, bank, answer_first):
+    provider = {"identity": desk.id, "role": "provider", "amount": "100"}
+    source = {"identity": desk.id, "role": "source", "amount": "100"}
+    deal = Deal(me, desk, 200, keeper=bank, payees=[provider, source])
+    buy(wallet, deal)
+    deal.answer = answer_for(deal, 70, 50)
+    receipt = deal.receipt(120, payees=[{**source, "amount": "51"}, {**provider, "amount": "69"}])
+    ready = deal.operation("ready", receipt=receipt)
+    if answer_first:
+        assert apply(wallet, ready, deal.answer).refused == ()
+        done = apply(wallet, receipt)
+        assert [error.code for error in done.refused] == ["BINDING_MISMATCH"]
+        assert done.stored_errors == ()
+    else:
+        seen = apply(wallet, receipt)
+        assert amounts(seen.operation) == (120, 0, 80)
+        done = apply(wallet, ready, deal.answer)
+        assert done.refused == ()
+        assert done.stored_errors == ("BINDING_MISMATCH",)
+    assert amounts(done.operation) == (0, 200, 0)
+    fault, = store.faults()
+    assert (fault.kind, fault.party, fault.first, fault.second) == ("charged-too-much", bank.id, deal.answer, receipt)
+    # The refused receipt is evidence. It cannot compete with the valid receipt.
+    right = deal.receipt(120, payees=[{**provider, "amount": "70"}, {**source, "amount": "50"}])
+    later = apply(wallet, right)
+    assert amounts(later.operation) == (120, 0, 80)
+    assert later.refused == ()
+    assert later.stored_errors == done.stored_errors
+    assert store.faults() == [fault]
 
 
 def test_the_end_of_the_delivery_time_is_known_and_can_move(wallet, store, me, desk, bank):
@@ -2571,6 +2641,6 @@ def test_a_key_that_a_signed_list_has_decided_takes_no_other_acceptance(lost, me
     ask(lost, me, desk, row(paid, state=state), row(Deal(me, desk), state=state))
     lost.finish_recovery()
     assert not lost.take_papers(paid.quote, paid.acceptance).adopted and sums(lost) == (0, 500)
-    for number, key in ((4, "operation-2"), (5, "operation-1")):  # One came back, and the other was always here
-        refused("OPERATION_KEY_CONFLICT", buy, lost, Deal(me, desk, 350, number=number, key=key),
+    for number, operation_key in ((4, "operation-2"), (5, "operation-1")):
+        refused("OPERATION_KEY_CONFLICT", buy, lost, Deal(me, desk, 350, number=number, key=operation_key),
                 approved=credit(350))
