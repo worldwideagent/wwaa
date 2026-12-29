@@ -43,7 +43,7 @@ def check_parcel(parcel: Record, at: datetime) -> Record:
 class _Parcel:
     record: Record
     group: str
-    size: int
+    stored: int  # The record plus the tiles and pieces stored beside it.
     position: int
     ends: datetime
     wanted: dict[str, int] = field(default_factory=dict)
@@ -58,7 +58,7 @@ class _Box:
     delivered: dict[str, dict[str, datetime]] = field(default_factory=dict)     # names and their ends, by group
 
     def used(self, group: str | None = None) -> int:
-        parcels = sum(parcel.size for parcel in self.parcels.values() if group in (None, parcel.group))
+        parcels = sum(parcel.stored for parcel in self.parcels.values() if group in (None, parcel.group))
         delivered = sum(200 * len(names) for where, names in self.delivered.items() if group in (None, where))
         return parcels + delivered
 
@@ -170,7 +170,7 @@ class Mailbox:
                 fits = (box.used() + size <= box.space
                         and (box.used(parcel.group) + size) * rules.MAILBOX_PART_OF_ONE_GROUP <= box.space)
                 require(fits, "BUSY", "There is no space for this piece of a parcel")
-                parcel.size += size
+                parcel.stored += size
                 parcel.parts[name] = raw
                 below = parcel.wanted[name]
                 if below:
@@ -209,15 +209,15 @@ class Mailbox:
         there = [parcel for parcel in box.parcels.values()
                  if parcel.position >= start and at < parcel.ends and asks_for(question, parcel.record)]
         chosen, more = there[:question["limit"]], len(there) > question["limit"]
+        items = [item_of(parcel.record) for parcel in chosen]
         fitting = []
-        for parcel in chosen:
-            room -= parcel.size
+        for parcel, item in zip(chosen, items, strict=True):
+            room -= int(item["size"])
             if room < 0:
                 break
             fitting.append(parcel.record)
         after = chosen[-1].position + 1 if more else max(start, box.following)
-        return Page([item_of(parcel.record) for parcel in chosen], fitting,
-                    next_of(self.order, after, question), more)
+        return Page(items, fitting, next_of(self.order, after, question), more)
 
     def get(self, name: str, asker: str | None, at: datetime) -> Record | None:
         """One parcel by its name, for its recipient only."""
