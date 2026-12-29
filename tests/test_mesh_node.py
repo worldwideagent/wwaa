@@ -84,6 +84,20 @@ def test_a_newcomer_needs_three_lines(net):
         node.close()
 
 
+def test_a_reader_can_filter_the_default_and_explicit_service_kinds(net):
+    topic = "/example/service"
+    with taking_part(net, "desk", directory=True) as desk, MeshNode(agent(net, "reader"), mesh=MESH) as reader:
+        desk.offer("hours", topics=[topic], title="When are we open?")
+        desk.offer("book", topics=[topic], title="Book a time", kind="action")
+        desk.offer("table", topics=[topic], title="Opening times", kind="module")
+        desk.offer("other", topics=[topic], title="Custom", kind="urn:example:custom")
+        assert reader.join(desk.card()).reached
+        for kind, name in (("answer", "hours"), ("action", "book"), ("module", "table"),
+                           ("urn:example:custom", "other")):
+            found = reader.find(topic, only={"kinds": [kind]})
+            assert [(offer["kind"], offer["listing_id"]) for offer in found.records] == [(kind, name)]
+
+
 def test_the_person_is_told_to_get_a_second_card_from_somebody_else(net):
     with taking_part(net, "one") as one, taking_part(net, "two") as two, \
             MeshNode(agent(net, "me"), mesh=MESH) as node:

@@ -307,11 +307,11 @@ def test_a_listed_record_of_a_type_that_nobody_knows_yet_does_not_spoil_the_answ
 
 
 def test_a_filter_restricts_what_the_items_may_be():
-    ask, body = answered("host", [listing()], extensions={"filter/1": {"kinds": ["assistance"]}})
+    ask, body = answered("host", [listing()], extensions={"filter/1": {"kinds": ["answer"]}})
     finding.check_found(ask, who("host"), body, NOW)
-    ask, body = answered("host", [listing()], extensions={"filter/1": {"kinds": ["compute"]}})
+    ask, body = answered("host", [listing()], extensions={"filter/1": {"kinds": ["module"]}})
     refused("BINDING_MISMATCH", finding.check_found, ask, who("host"), body, NOW)
-    ask, body = answered("host", [node(roles=["directory"])], extensions={"filter/1": {"kinds": ["assistance"]}})
+    ask, body = answered("host", [node(roles=["directory"])], extensions={"filter/1": {"kinds": ["answer"]}})
     refused("BINDING_MISMATCH", finding.check_found, ask, who("host"), body, NOW)
 
 

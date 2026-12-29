@@ -42,7 +42,7 @@ def slot_members(at, revision=None, withdrawn=False, days=90):
 
 def listing(issuer="seller", number=0, at=NOW, revision=None, withdrawn=False, days=90, **members):
     return signed(forms.build("wwap.listing", **{
-        "issuer": who(issuer), "listing_id": f"listing-{number}", "topics": [TOPIC], "kind": "assistance",
+        "issuer": who(issuer), "listing_id": f"listing-{number}", "topics": [TOPIC], "kind": "answer",
         "title": "Help with pumps", "summary": "", "nodes": [who("host")], "manifest": None, "price": None,
         "payment": [], "availability": "open", "languages": [], "places": [], "evidence": [], "facts": {},
         **slot_members(at, revision, withdrawn, days), **members}))
