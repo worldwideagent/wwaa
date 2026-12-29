@@ -304,13 +304,18 @@ class Steps:
         found = self.rules.open_operations(question, at, self.known, step.get("room", exchange.MAX_OPEN_OPERATIONS))
         records.check({**found, "signatures": question["signatures"]}, "wwap.open-operations-list")
         assert (found["issuer"], found["nonce"]) == (self.issuer, question["nonce"])
-        return {name: found[name] for name in step["expect"] if name != "error"} | {"more": found["more"]}
+        fields = ("identity_sequence", "revocations", "operations", "other", "balances", "more")
+        return {name: found[name] for name in fields}
 
     def play(self, case):
-        for number, step in enumerate(case["steps"]):
-            run = getattr(self, step["do"])
-            found = outcome(lambda: run(step, parse_time(step["at"])))
-            assert found == step["expect"], (number, step["do"])
+        steps = case["steps"]
+        for number, item in enumerate(steps):
+            step = dict(item)
+            expected = step.pop("expect")
+            # A crash interrupts the preceding decision before its reply leaves.
+            interrupt = number + 1 < len(steps) and steps[number + 1]["do"] == "crash"
+            found = outcome(lambda: self.decide(step, interrupt))
+            assert found == expected, (number, step["do"])
 
 
 class Provider(Steps):
@@ -322,6 +327,10 @@ class Provider(Steps):
         self.missing, self.backup = {}, None
         self.other = exchange.MemoryBook(self.quotes, self.paid_in)
         self.latest = {}
+
+    def decide(self, step, interrupt):
+        assert not interrupt
+        return getattr(self, step["do"])(step, parse_time(step["at"]))
 
     def accept(self, step, at):
         acceptance = records.check(self.stored[step["acceptance"]], "wwap.acceptance")
@@ -496,15 +505,6 @@ class RecordKeeper(Steps):
         super().__init__("record-keepers", case, case["record_keeper"])
         self.place = NotePlace()
         self.copies = {"first": restart.History(self.book, self.issuer, self.place)}
-
-    def play(self, case):
-        steps = case["steps"]
-        for number, step in enumerate(steps):
-            # A crash marks the exact point of interruption in the preceding
-            # decision. That step's reply is computed, but never sent.
-            interrupt = number + 1 < len(steps) and steps[number + 1]["do"] == "crash"
-            found = outcome(lambda: self.decide(step, interrupt))
-            assert found == step["expect"], (number, step["do"])
 
     def decide(self, step, interrupt):
         history = self.copies[step.get("copy", "first")]
