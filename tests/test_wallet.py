@@ -12,7 +12,8 @@ import pytest
 
 from test_store import (NOTE, DyingLog, DyingNote, FakeClock, Party, at, crash_everywhere, dying_store, key, limit,
                         needs_fork, published, quick_signatures, refused, reopened, restore, sign)  # noqa: F401
-from wwaa.standard import exchange, identity, records
+from wwaa.standard import encoding, exchange, identity, records
+from wwaa.standard.data import schema as record_schema
 from wwaa.standard.encoding import canonical, digest, parse_time, raw_digest
 from wwaa.standard.errors import Contradiction, Refused
 from wwaa.store import _SEAL, BUYING, FileOwnerLog, Restart, Store, StoreError, Verified
@@ -623,7 +624,9 @@ GROUP = published("set-aside")
 
 
 @pytest.mark.parametrize("case", [pytest.param(case, id=case["id"]) for case in GROUP["cases"]])
-def test_the_published_cases_of_money_set_aside(tmp_path, case):
+def test_the_published_cases_of_money_set_aside(tmp_path, case, request):
+    if "test-shake256-512" in case.get("algorithms", ()):
+        request.getfixturevalue("another_name")
     named = GROUP["records"]
     quote, acceptance = named[case["quote"]], named[case["acceptance"]]
     clock = FakeClock(parse_time(acceptance["issued_at"]))
@@ -701,6 +704,122 @@ def test_a_charged_receipt_can_name_the_answer_across_replies(wallet, me, desk, 
     done = apply(wallet, answer, content=b"The north wall.")
     assert done.refused == () and amounts(done.operation) == (200, 0, 0)
     assert wallet.answer(operation) == (answer, b"The north wall.")
+
+
+@pytest.fixture
+def another_name(monkeypatch):
+    """Enable the second name used only in the Core vectors."""
+    name = "test-shake256-512"
+    monkeypatch.setattr(encoding, "_DIGEST_ALGORITHMS", encoding._DIGEST_ALGORITHMS | {name})
+    monkeypatch.setattr(record_schema, "_DIGEST_SIZES", {**record_schema._DIGEST_SIZES, name: 64})
+    return lambda record: digest(record, name)
+
+
+@pytest.mark.parametrize("alternate", ["answer", "receipt", "both"])
+def test_supported_names_lead_to_one_purchase_after_restart(wallet, store, me, desk, another_name, alternate):
+    """WIR-013. The acceptance is on file, and either party can use another supported name."""
+    deal = Deal(me, desk)
+    operation = buy(wallet, deal)
+    other = another_name(deal.acceptance)
+    if alternate in ("both", "answer"):
+        deal.answer = sign(dict(deal.answer, acceptance_digest=other), desk.worker)
+    if alternate in ("both", "receipt"):
+        deal.names["acceptance_digest"] = other
+    paid = deal.receipt(200)
+    first = apply(wallet, paid)
+    assert first.refused == first.stored_errors == ()
+    assert amounts(first.operation) == (200, 0, 0)
+    with reopened(store) as again:
+        wallet = Wallet(again, me.id)
+        result = apply(wallet, deal.answer, content=b"The north wall.")
+        assert result.refused == result.stored_errors == ()
+        assert wallet.for_acceptance(other) == wallet.for_acceptance(digest(deal.acceptance)) == result.operation
+        assert wallet.answer(operation) == (deal.answer, b"The north wall.")
+        assert amounts(apply(wallet, paid).operation) == (200, 0, 0)
+        assert wallet.replies(operation) == [paid, deal.answer]
+
+
+def test_direct_acceptance_lookup_only_reads_one_purchase(wallet, store, me, desk, monkeypatch):
+    deal = Deal(me, desk)
+    known = buy(wallet, deal)
+    other = Deal(me, desk, number=2)
+    assert buy(wallet, other, need="another").id != known.id
+    absent = digest(Deal(me, desk, number=3).acceptance)
+    rows = store.rows
+
+    def scoped(sql, parameters=()):
+        if "FROM acceptances" in sql:
+            assert known.id in parameters or known.acceptance_digest in parameters, sql
+        return rows(sql, parameters)
+
+    monkeypatch.setattr(store, "rows", scoped)
+    assert wallet.for_acceptance(absent) is None
+    result = apply(wallet, deal.receipt(200), other.receipt(150))
+    assert result.operation.id == known.id
+    assert [error.code for error in result.refused] == ["BINDING_MISMATCH"]
+    assert len(wallet.replies(known)) == 1
+
+
+def test_different_names_need_the_paper_and_must_both_fit(me, desk, another_name):
+    deal = Deal(me, desk)
+    paid = deal.receipt(200, acceptance_digest=another_name(deal.acceptance))
+    assert not exchange.answer_counts(deal.answer, [paid])
+    assert not exchange.answer_counts(deal.answer, [paid], acceptance=Deal(me, desk, number=2).acceptance)
+    assert exchange.answer_counts(deal.answer, [paid], acceptance=deal.acceptance)
+
+
+def test_two_names_of_one_operation_do_not_hide_a_conflict(wallet, store, me, desk, another_name):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    first = deal.operation("accepted")
+    next_state = deal.operation("ready", 2, receipt=deal.receipt(200), acceptance_digest=another_name(deal.acceptance))
+    assert apply(wallet, first, next_state).refused == ()
+    conflict = deal.operation("accepted", 2)
+    verdict = apply(wallet, conflict)
+    assert len(verdict.refused) == 1 and isinstance(verdict.refused[0], Contradiction)
+    assert len(store.faults()) == 1
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_another_name_of_a_receipt_is_still_its_predecessor(wallet, store, me, desk, another_name, backwards):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    first = deal.receipt(100, still=100)
+    later = sign(dict(deal.receipt(200, previous=first), previous=another_name(first)), desk.worker)
+    replies = [later, first] if backwards else [first, later]
+    first_result = apply(wallet, replies[0])
+    assert first_result.refused == first_result.stored_errors == ()
+    with reopened(store) as again:
+        wallet = Wallet(again, me.id)
+        result = apply(wallet, replies[1])
+        assert result.refused == result.stored_errors == ()
+        assert amounts(result.operation) == (200, 0, 0)
+        assert amounts(apply(wallet, replies[0]).operation) == (200, 0, 0)
+        assert again.faults() == []
+    assert exchange.newest_receipts(replies) == [later]
+
+
+@pytest.mark.parametrize("answer_first", [False, True])
+def test_another_name_of_the_answer_still_limits_a_charge(wallet, store, me, desk, another_name, answer_first):
+    deal = Deal(me, desk)
+    buy(wallet, deal)
+    deal.answer = answer_for(deal, 120)
+    wrong = deal.receipt(200, answer_digest=another_name(deal.answer), acceptance_digest=another_name(deal.acceptance))
+    ready = deal.operation("ready", receipt=wrong)
+    if answer_first:
+        assert apply(wallet, ready, deal.answer).refused == ()
+        result = apply(wallet, wrong)
+        assert [error.code for error in result.refused] == ["BINDING_MISMATCH"]
+    else:
+        assert apply(wallet, wrong).refused == ()
+        result = apply(wallet, ready, deal.answer)
+        assert result.stored_errors == ("BINDING_MISMATCH",)
+    assert amounts(result.operation) == (0, 200, 0)
+    fault, = store.faults()
+    assert (fault.kind, fault.first, fault.second) == ("charged-too-much", deal.answer, wrong)
+    right = deal.receipt(120)
+    assert apply(wallet, right).refused == ()
+    assert store.faults() == [fault]
 
 
 def test_an_uncharged_receipt_does_not_establish_an_answer(wallet, me, desk):

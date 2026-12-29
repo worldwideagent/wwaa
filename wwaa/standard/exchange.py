@@ -422,20 +422,29 @@ def _check_charge(quote: Mapping[str, Any], acceptance: Mapping[str, Any], recei
     if answer is None:
         return
     _check_reply(quote, acceptance, answer)
-    _bound(receipt["answer_digest"] == digest(answer), "The receipt belongs to another answer")
+    _bound(_named(receipt["answer_digest"] or "", answer), "The receipt belongs to another answer")
     payees = quote["terms"]["payees"]
     _check_payees(receipt, payees, asked_amounts(answer, _payee_amounts(payees)))
 
 
-def answer_counts(answer: Mapping[str, Any], beside: Iterable[Mapping[str, Any]]) -> bool:
+def _same_paper(first: Mapping[str, Any], second: Mapping[str, Any], acceptance: Record | None) -> bool:
+    a, b = first["acceptance_digest"], second["acceptance_digest"]
+    if a == b:
+        return True
+    return acceptance is not None and _named(a, acceptance) and _named(b, acceptance)
+
+
+def answer_counts(answer: Mapping[str, Any], beside: Iterable[Mapping[str, Any]], *,
+                  acceptance: Record | None = None) -> bool:
     """WIR-050. Pass records already verified against the quote and acceptance.
 
     These can arrive in different replies. Only the ready operation or a
-    receipt showing a charge for this answer lets the caller use it.
+    receipt showing a charge for this answer lets the caller use it. Pass
+    the acceptance to check references under different names (WIR-013).
     """
     for item in beside:
         if (item["operation_key"] != answer["operation_key"]
-                or item["acceptance_digest"] != answer["acceptance_digest"]
+                or not _same_paper(item, answer, acceptance)
                 or item["caller"] != answer["audience"] or not item.get("answer_digest")):
             continue
         ready = item["type"] == "wwap.operation" and item["state"] == "ready" and item["issuer"] == answer["issuer"]
@@ -486,13 +495,14 @@ def _reachable(before: str, after: str) -> bool:
     return before == after or any(_reachable(step, after) for step in _CHANGES[before])
 
 
-def check_operation_change(first: Record, second: Record) -> None:
+def check_operation_change(first: Record, second: Record, *, acceptance: Record | None = None) -> None:
     """Compare two valid operation records by one issuer for one acceptance (WIR-034).
 
     Raises `Contradiction` when they cannot both be true. The issuer is then bound by the
     one after which less is charged.
     """
-    if any(first[name] != second[name] for name in ("issuer", "caller", "operation_key", "acceptance_digest")):
+    if (any(first[name] != second[name] for name in ("issuer", "caller", "operation_key"))
+            or not _same_paper(first, second, acceptance)):
         raise ValueError("These records are not about one operation by one issuer")
     first, second = sorted((first, second), key=lambda record: int(record["revision"]))
     if first["state"] == second["state"] == "refused" or digest(first) == digest(second):
@@ -513,7 +523,7 @@ def check_receipt_change(before: Record, after: Record) -> None:
     step = int(after["revision"]) - int(before["revision"])
     holds(step >= 1, "The revision did not rise")
     holds(after["receipt_id"] == before["receipt_id"], "The correction belongs to another receipt")
-    holds((step == 1) == (after["previous"] == digest(before)), "The correction follows another receipt")
+    holds((step == 1) == _named(after["previous"] or "", before), "The correction follows another receipt")
     charged, returned, open_ = ("charged", "returned", "still_chargeable")
     holds(_amount(after[charged]) >= _amount(before[charged]), "The charge fell")
     holds(_amount(after[returned]) >= _amount(before[returned]), "The returned amount fell")
@@ -539,9 +549,10 @@ def _after(receipt: Mapping[str, Any], amount: int) -> SetAside:
     return SetAside(spent, held, amount - spent - held)
 
 
-def _corrected(receipt: Record, lines: Sequence[list[str]], seen: Mapping[str, Record]) -> list[str]:
+def _corrected(receipt: Record, previous: str | None, lines: Sequence[list[str]],
+               seen: Mapping[str, Record]) -> list[str]:
     """The part of a line that this receipt continues. It is empty for the beginning of a line."""
-    previous, revision = receipt["previous"], int(receipt["revision"])
+    revision = int(receipt["revision"])
     for line in lines:
         if previous in line:
             check_receipt_change(seen[previous], receipt)
@@ -572,8 +583,12 @@ def _receipt_lines(received: Sequence[tuple[int, Record]], errors: dict[int, Ref
     A receipt that breaks a rule of WIR-036 goes into `errors`, and into `pairs` with the one before it.
     """
     held: dict[str, tuple[int, Record]] = {}
+    # Keep one entry per record. Its successor may use a different name (WIR-013).
+    names = {}
     for place, receipt in received:
-        held.setdefault(digest(receipt), (place, receipt))
+        local, *others = _names(receipt)
+        held.setdefault(local, (place, receipt))
+        names.update((name, local) for name in others)
     seen: dict[str, Record] = {}
     lines: list[list[str]] = []
     for name in sorted(held, key=lambda key: int(held[key][1]["revision"])):
@@ -581,15 +596,15 @@ def _receipt_lines(received: Sequence[tuple[int, Record]], errors: dict[int, Ref
         try:
             # A named predecessor can be in hand but absent from every
             # earlier line, for example when both claim the same revision.
-            previous = receipt["previous"]
+            previous = names.get(receipt["previous"], receipt["previous"])
             if previous in held and previous not in seen:
                 check_receipt_change(held[previous][1], receipt)
-            before = _corrected(receipt, lines, seen)
+            before = _corrected(receipt, previous, lines, seen)
         except Contradiction as error:
             errors[place] = error
             pairs.append(error.records)
             continue
-        if receipt["previous"] not in seen:
+        if previous not in seen:
             other = next((seen[item] for line in lines for item in line
                           if int(seen[item]["revision"]) == int(receipt["revision"]) - 1), None)
             if other is not None:
@@ -643,7 +658,7 @@ def set_aside(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: 
         if record.get("type") == "wwap.answer":
             try:
                 _check_reply(its_quote, its_acceptance, record)
-                answers[digest(record)] = record
+                answers.update((name, record) for name in _names(record))
             except Refused:
                 pass
     errors: dict[int, Refused] = {}
