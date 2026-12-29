@@ -694,6 +694,57 @@ automatic mailbox selection, file transfer or claim to the full mailbox
 profile. Keep private messages out of the example. Passing a method name
 in `seal` describes bytes already sealed by the caller.
 
+## Three nodes and one office
+
+Run the MSH-062 mailbox exercise from the SDK checkout. It uses real
+HTTPS listeners on loopback, fresh test keys and one readable public
+listing. The shorter trial reports what each node has. The full run
+takes about 80 minutes and checks both observation times.
+
+```sh
+PYTHONPATH=. python tests/mesh_live_mail.py --seconds 120
+PYTHONPATH=. python tests/mesh_live_mail.py
+```
+
+The reader is offline while the office accepts the parcel. It joins by
+the office card, checks the original frame, confirms receipt and finds
+the queue empty. Ten minutes later the publisher revises two listings.
+After another ten it withdraws one. At one hour from pickup and again
+one hour after withdrawal, expect `current` to be true. The test reads
+each node's local index and persistent listings without issuing a lookup.
+All three must have just the revised offer and the withdrawal, plus
+the same current records for all three nodes. The publisher still holds
+the parcel and its original custody receipt.
+
+To use three isolated hosts instead, run one command on each, replacing
+the example addresses with their private test addresses. Allow the three
+listeners to reach each other on port 8443. Use a separate test network
+with no other nodes.
+
+```sh
+PYTHONPATH=. python tests/mesh_live_mail.py --role reader --address 192.0.2.1
+PYTHONPATH=. python tests/mesh_live_mail.py --role office --address 192.0.2.2
+PYTHONPATH=. python tests/mesh_live_mail.py --role publisher --address 192.0.2.3
+```
+
+Drive the steps from one clock. Each input and output occupies one JSON
+line. A controller can call `measure(call, 3600)` from the script with
+a function `call(role, value=None)` that writes the encoded value to
+that process and returns its decoded reply. The controller waits and
+compares the reports. For a manual run follow the same sequence.
+
+1. Send `null` to the reader. Pass its output to the office, the
+   office's output to the publisher and the publisher's output to the
+   reader. Start the clock when the reader reports `received`.
+2. Send `null` to the publisher at minutes 10 and 20. Keep the
+   `changed` and `withdrawn` names.
+3. At minute 60 and one hour after the withdrawal, send `null` to
+   each host. On each, compare both `disk` and `listings` with the
+   two saved names. Compare `nodes` with the three `own` names at that
+   observation. Only the office should count one delivery. All queues
+   and inboxes should be empty.
+4. Send one last `null` to each role to close it.
+
 ## Check a withdrawal on three hosts
 
 Run `python -m pytest -q tests/test_mesh_segment.py` for a loopback check.
