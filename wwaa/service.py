@@ -42,7 +42,7 @@ from .rails import (Accounts, ChargeRefused, Clearing, OutsideRail, Payment, Pre
 from .signing import KeysError, Signer, SignerUnreachable
 from .standard import bodies, data, exchange, records, suites, trade
 from .standard.encoding import (DIGEST_ALGORITHM, MAX_MESSAGE_BYTES, b64, canonical, digest, format_time,
-                                new_identifier, parse, parse_time, raw_digest, unb64)
+                                new_identifier, other_digest_algorithms, parse, parse_time, raw_digest, unb64)
 from .standard.errors import Contradiction, Refused
 from .standard.exchange import Entry
 from .standard.identity import Evidence, check_signer
@@ -317,9 +317,17 @@ class _Book:
         return [_read_entry(row) for row in
                 self.store.rows(f"SELECT entry FROM sales_operations WHERE {where} ORDER BY id", values)]
 
+    @staticmethod
+    def _with_names(row: sqlite3.Row) -> Entry:
+        """A reader can learn to use another name after the sale (WIR-013)."""
+        entry = _read_entry(row)
+        if row["acceptance"] is not None and other_digest_algorithms():
+            return replace(entry, acceptance_names=exchange._names(_load(row["acceptance"])))
+        return entry
+
     def find(self, provider: str, caller: str, operation_key: str) -> Entry | None:
         row = self.row(provider, caller, operation_key)
-        return None if row is None else _read_entry(row)
+        return None if row is None else self._with_names(row)
 
     def stored_digest(self, entry: Entry, kind: str) -> str | None:
         row = self.row(entry.provider, entry.caller, entry.operation_key)
@@ -329,8 +337,12 @@ class _Book:
         return digest(record) if record is not None else None
 
     def about(self, name: str) -> list[Entry]:
-        found = self._entries("acceptance_digest = ? OR order_digest = ?", name, name)
-        return found or [entry for entry in self._entries("1") if name in entry.acceptance_names]
+        rows = self.store.rows("SELECT entry, acceptance FROM sales_operations WHERE "
+                               "acceptance_digest = ? OR order_digest = ? ORDER BY id", (name, name))
+        if rows or name.partition(":")[0] not in other_digest_algorithms():
+            return [self._with_names(row) for row in rows]
+        rows = self.store.rows("SELECT entry, acceptance FROM sales_operations ORDER BY id")
+        return [entry for entry in map(self._with_names, rows) if name in entry.acceptance_names]
 
     def accepted(self, quote_digest: str) -> Entry | None:
         return next(iter(self._entries("quote_digest = ? AND state != 'refused'", quote_digest)), None)
@@ -346,6 +358,8 @@ class _Book:
         row = self.store.row("SELECT record FROM sales_quotes WHERE digest = ?", (quote_digest,))
         if row is not None:
             return _load(row["record"])
+        if quote_digest.partition(":")[0] not in other_digest_algorithms():
+            return None
         return next((quote for quote in (_load(item["record"]) for item in self.store.rows(
             "SELECT record FROM sales_quotes")) if exchange._named(quote_digest, quote)), None)
 

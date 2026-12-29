@@ -38,7 +38,7 @@ def signatures(request):
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
     assert len(GROUPS) == 21 and all(f'cases("{group}")' in source for group in GROUPS)
-    assert sum(len(group["cases"]) for group in GROUPS.values()) == 884
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 889
     for group in GROUPS.values():
         assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-CORE" and document["cases"] for document in GROUPS.values())
@@ -374,7 +374,8 @@ class Provider(Steps):
         charged = keeper.charge(answer or {"issuer": entry.provider, "audience": entry.caller,
                                           "operation_key": entry.operation_key,
                                           "acceptance_digest": entry.acceptance_digest}, at)
-        return {"issuer": entry.record_keeper, "acceptance_digest": entry.acceptance_digest,
+        return {"type": "wwap.receipt", "issuer": entry.record_keeper, "acceptance_digest": entry.acceptance_digest,
+                "provider": entry.provider, "caller": entry.caller, "operation_key": entry.operation_key,
                 "charged": records.money(*entry.asset, charged.charged),
                 "returned": records.money(*entry.asset, charged.returned),
                 "still_chargeable": records.money(*entry.asset, charged.still_chargeable),

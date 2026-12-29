@@ -32,13 +32,13 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft d38c558](https://github.com/worldwideagent/wwaa-spec/tree/d38c558b0f11006748b7a8b8abe4170d9e717204/standard).
+This checkout uses [WWAP draft 2f9c574](https://github.com/worldwideagent/wwaa-spec/tree/2f9c5742720eddf85ba018312d2729aeb1154cc7/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
-| Core | 884 | Records, authority, money, signed decisions, recovery after reply loss |
+| Core | 889 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,303 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
@@ -56,7 +56,7 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,290 inputs once.
+also run after serialization. The table counts each of the 5,295 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
@@ -102,6 +102,11 @@ so it can check both references against the actual record. The wallet does
 this for you. `wallet.for_acceptance(name)` returns the same operation for
 each supported name of that acceptance. Only the test fixtures enable
 `test-shake256-512`.
+
+Before you store an answer or settle with a separate keeper, check the
+parties and operation key as well as the acceptance. The SDK checks these
+when it applies a verified answer, refusal or receipt. A mismatch leaves
+the purchase open for the right record.
 
 ## Reading a book
 
@@ -764,7 +769,9 @@ with a live run at a common size before making an MSH-062 claim.
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
 - The mesh review of 24 December 2026 identified 109 findings, including 20 serious ones. Changes since then include checking an offered copy by reading it back, saving refusal decisions across restarts and scheduling renewals. The full review and coverage checks still need to be repeated. Do not infer a count of findings closed from the vector results.
-- The store has no setting for a retired digest algorithm. Some wallet and service lookups still read a whole table.
+- The store has no setting for a retired digest algorithm. When the SDK
+  gains support for another name, a lookup under that name can read every
+  stored acceptance or quote. The usual name still uses the stored index.
 - Market, Liquidity and Ledger services are outside this package. Some Ledger records can be carried over the mesh.
 - The package and its use of cryptography still need outside review.
 
