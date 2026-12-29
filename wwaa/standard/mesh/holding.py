@@ -114,7 +114,7 @@ class Holder:
         self._lost: dict[tuple[str, str], dict[str, datetime]] = {}    # by identity and delegation: revocations
         self._delegations: dict[tuple[str, str], tuple[datetime, int]] = {}
         self._identities: dict[str, int] = {}
-        self._nonces: set[tuple[str, str]] = set()
+        self._nonces: dict[tuple[str, str], datetime] = {}
         self._changed: dict[str, None] = {}                            # names whose rows changed since `rows`
         self._changed_marks: dict[Slot, None] = {}
         self._gives_way: Callable[[Record, Iterable[str]], bool] = lambda record, keys: False
@@ -445,6 +445,7 @@ class Holder:
 
     def drop_old(self, at: datetime) -> None:
         """Forget what has expired, marks whose time is over, and undated records that nobody offers any more."""
+        self._forget_questions(at)
         over = [slot for slot, mark in self.marks.items() if at >= mark.until]
         for slot in over:
             del self.marks[slot]
@@ -602,14 +603,31 @@ class Holder:
         needs. Each counts once. `items` can also have records outside the region for which
         this node answers.
         """
+        self.check_find(question, at)
+        return self.page(question, at, evidence)
+
+    def _forget_questions(self, at: datetime) -> None:
+        if self._nonces:
+            self._nonces = {pair: end for pair, end in self._nonces.items() if end >= at}
+
+    def questions(self) -> list[list[str]]:
+        """Keep only the caller, nonce and last valid second, never the key the caller requested."""
+        return [[who, nonce, format_time(end)] for (who, nonce), end in self._nonces.items()]
+
+    def restore_questions(self, rows: Iterable[Sequence[str]]) -> None:
+        self._nonces = {(who, nonce): parse_time(end) for who, nonce, end in rows}
+
+    def check_find(self, question: Record, at: datetime, *, delete: bool = True) -> None:
+        """Check the mesh and freshness once, whichever store answers this question."""
         require(question["mesh"] == self.mesh, "NOT_WANTED", "This node belongs to another mesh")
         if question["issuer"] is not None:
+            if delete:
+                self._forget_questions(at)
             issued = parse_time(question["issued_at"])
             nonce = question["issuer"], question["nonce"]
             require(abs((at - issued).total_seconds()) <= rules.CLOCK_JUMP and nonce not in self._nonces,
                     "NOT_CURRENT", "The time or nonce of a signed question is not fresh")
-            self._nonces.add(nonce)
-        return self.page(question, at, evidence)
+            self._nonces[nonce] = issued + timedelta(seconds=rules.CLOCK_JUMP)
 
     def page(self, question: Record, at: datetime,
              evidence: Callable[[Record], Mapping[str, int]] = lambda record: {}) -> Page:

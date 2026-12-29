@@ -15,7 +15,7 @@ from ..standard.mesh.bundled import require
 from ..standard.mesh.carrying import held_set
 from ..standard.mesh.finding import found
 from ..standard.mesh.forms import check, check_question, object_names
-from ..standard.mesh.holding import LISTED, Holder, Result
+from ..standard.mesh.holding import LISTED, Holder, Page, Result
 from ..standard.mesh.limits import Allowance, AtOnce
 from ..standard.mesh.lookup import near
 from ..standard.mesh.names import BOOK_RECORDS, Region, region_or_none
@@ -23,9 +23,10 @@ from ..standard.mesh.reports import Inbox
 from ..standard.mesh.signing import signer_of
 from ..standard.mesh.slots import nodes_known
 from ..standard.mesh.upkeep import ClockState, Coverage, covers
-from ..standard.records import Record, label
+from ..standard.records import Record, check_period, label
 from .base import Base
 from .evidence import PARTS, TYPES, parts_of
+from .mailbox import LocalMailbox
 from .meeting import Meeting
 from .memory import MARK, RECORD
 
@@ -87,7 +88,8 @@ class Keeping:
     """The store of a node, and its answers from it. It never passes a question on (MSH-017)."""
 
     def __init__(self, base: Base, meeting: Meeting, coverage: Coverage, sign: Sign, shares: Shares = Shares(), *,
-                 directory: bool = False):
+                 directory: bool = False, mailboxes: Mapping[str, int] | None = None,
+                 check_clock: Callable[[], None] = lambda: None):
         self.base, self.meeting, self.coverage, self.shares = base, meeting, coverage, shares
         self.directory = directory
         self.clock_state = ClockState(False, True, True)
@@ -107,6 +109,8 @@ class Keeping:
         self._signed = Allowance(shares.signed_answers, minute)
         self._waits = AtOnce(16 * shares.waits, 4 * shares.waits, shares.waits)
         self.holder = self._remembered()
+        self.mailbox = LocalMailbox(base, mailboxes, self.holder.order) if mailboxes else None
+        self._check_clock = check_clock
         self.inbox = Inbox(self.holder.choices)
         if choices := base.state("choices"):
             self.holder.choices.restore(choices, base.now())
@@ -130,6 +134,7 @@ class Keeping:
         base.evidence.restore(row["record"] for row in rows if row["record"]["type"] in TYPES)
         holder.restore(rows, {tuple(json.loads(name)): mark for name, mark in base.memory.read(MARK)},
                        base.state("following", 0))
+        holder.restore_questions(base.state("questions", ()))
         for row in rows:
             if row["record"]["type"] == "wwap.node":
                 self.meeting.learned(row["record"])
@@ -139,6 +144,8 @@ class Keeping:
         """The store comes from a copy, so its positions mean something else to others now (MSH-019)."""
         self.base.set_state("order", secrets.token_urlsafe(9))
         self.holder.order = self.base.state("order")
+        if self.mailbox:
+            self.mailbox.box.order = self.holder.order
 
     def remember(self) -> None:
         """Hand every change to the memory. `Base.flush` writes it."""
@@ -282,7 +289,11 @@ class Keeping:
         """Forget what has expired, while the clock can be trusted (MSH-031)."""
         if self.clock_state.delete:
             self.holder.drop_old(self.base.now())
+            if self.base.state("questions"):
+                self.base.set_state("questions", self.holder.questions())
             self.base.evidence.tidy(self.base.now())
+            if self.mailbox:
+                self.mailbox.tidy()
 
     # Answering
 
@@ -294,6 +305,8 @@ class Keeping:
         size = size_of(body)
         self._bytes.spend(host, group, now, size)
         check_question(operation, body)
+        if self.mailbox:
+            self._check_clock()
         if operation == "get":
             reply = self._get(body["name"])
         elif operation == "put":
@@ -329,12 +342,25 @@ class Keeping:
             self.offered(body["evidence"]).verify(question)
         if question["sign"]:
             self._signed.spend(host, group, base.now())
-        page = self.holder.find(question, base.now(), self._evidence_sizes)
+        self.holder.check_find(question, base.now(), delete=self.clock_state.delete)
+        mailbox = self.mailbox
+        recipient = mailbox.box.recipient(question) if mailbox else None
+
+        def read() -> Page:
+            if mailbox and recipient:
+                return mailbox.find(question, delete=self.clock_state.delete)
+            return self.holder.page(question, base.now(), self._evidence_sizes)
+
+        page = read()
         if question["issuer"] is not None:
+            base.set_state("questions", self.holder.questions())
             self.inbox.signed(question["issuer"], question["nonce"], base.now())
         if question["wait"] and not page.items and question["region"] is not None:
-            await self._wait_for_more(question["wait"], host, group)
-            page = self.holder.page(question, base.now(), self._evidence_sizes)
+            arrival = mailbox.events[recipient] if mailbox and recipient else self._arrived
+            await self._wait_for_more(question["wait"], host, group, arrival)
+            self._check_clock()
+            self.clock_state.check_question(question)
+            page = read()
         now, meeting = base.now(), self.meeting
         region = region_or_none(question["region"])
         names = [contact.node for contact in meeting.contacts]
@@ -342,12 +368,13 @@ class Keeping:
         self.room_to_copy()
         answer = found(
             question, base.me, format_time(now), items=page.items, following=page.following, more=page.more,
-            covers=covers(self.coverage, question, now, directory=self.directory), region=self.coverage.own,
+            covers=recipient is None and covers(self.coverage, question, now, directory=self.directory),
+            region=self.coverage.own,
             **({"extensions": {"left-out/1": page.left_out}} if page.left_out else {}),
             near=[{"id": item.node, "at": [dict(place) for place in item.at],
                    "region": None if item.region is None else str(item.region)}
                   for item in near(meeting.contacts, region, meeting.reference, names, now) if item.at])
-        signers = {signer_of(record)[0] for record in page.records}
+        signers = {signer_of(record)[0] for record in page.records if "signatures" in record}
         if question["sign"]:
             try:
                 answer = await self._sign(answer, "mesh")
@@ -359,14 +386,14 @@ class Keeping:
     def _evidence_sizes(self, record: Record) -> Mapping[str, int]:
         return self.base.evidence.sizes(signer_of(record)[0])
 
-    async def _wait_for_more(self, seconds: int, host: str, group: str) -> None:
+    async def _wait_for_more(self, seconds: int, host: str, group: str, arrival: asyncio.Event) -> None:
         """Hold the question open until something new arrives (MSH-018)."""
         self._waits.begin(host, group)
         try:
             end = self.base.forward() + seconds
             while (left := end - self.base.forward()) > 0:
                 try:
-                    await asyncio.wait_for(self._arrived.wait(), left)
+                    await asyncio.wait_for(arrival.wait(), left)
                     return
                 except asyncio.TimeoutError:
                     continue
@@ -401,6 +428,15 @@ class Keeping:
         kind = label(record)[0]
         name = digest(record)
         try:
+            if self.mailbox and kind == "wwap.parcel" and record.get("to") != self.base.me:
+                require(self.clock_state.delete, "BUSY", "The mailbox clock needs confirmation")
+                return Result(name, self.mailbox.deliver(record, group))
+            if self.mailbox and kind == "wwap.held" and record.get("state") == "delivered":
+                check(record, kind)
+                check_period(record, self.base.now())
+                verify(record)
+                self.mailbox.received(record, delete=self.clock_state.delete)
+                return Result(name, "kept")
             if kind == "wwap.parcel" and self.take_parcel is not None:
                 return Result(name, self.take_parcel(record, group))
             require(kind in TAKEN, "NOT_WANTED", "This node lists only public records, and none of a book")
