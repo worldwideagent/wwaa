@@ -5,8 +5,12 @@ from types import SimpleNamespace
 import mesh_network as mn
 import pytest
 from mesh_network import _quick  # noqa: F401
+from wwaa.mesh import looking, owning
+from wwaa.mesh.looking import Sought
+from wwaa.mesh.meeting import Answer
 from wwaa.standard.encoding import digest
 from wwaa.standard.mesh import publishing, rules
+from wwaa.standard.mesh.finding import item_of
 from wwaa.standard.mesh.lookup import Named, choose_starts
 from wwaa.standard.mesh.names import WHOLE_SPACE, Region, key_of
 
@@ -346,3 +350,197 @@ def test_find_uses_the_remaining_contacts_when_no_starting_peer_answers():
         assert result.asked == 14
         assert result.report.answers == 6
         assert list(map(digest, result.records)) == [digest(offer)]
+
+
+def _reader(net, monkeypatch, *pages):
+    """Deliver checked pages at the boundary between Meeting and Looking."""
+    reader = net.node("reader", reader=True)
+    net.start(reader)
+    replies = {}
+    for i, (sent, omitted) in enumerate(pages):
+        peer = net.node(f"holder-{i}")
+        net.start(peer)
+        assert net.do(reader.core.join(net.card(peer))).reached
+        items = list(map(item_of, [*sent, *omitted]))
+        replies[peer.id] = Answer(peer.id, {"items": items, "near": [], "covers": False}, tuple(sent), len(sent))
+
+    async def ask(named, sought):
+        return replies[named.node]
+
+    monkeypatch.setattr(reader.core.looking, "_ask", ask)
+    return reader.core
+
+
+@pytest.mark.parametrize("change", ["withdraw", "move", "contradiction", "repeat"])
+def test_only_current_offers_count_toward_the_goal(monkeypatch, change):
+    with mn.Network(seed=64) as net:
+        writer = net.node("writer")
+        net.start(writer)
+        topic = "/demo/start"
+        old = net.do(writer.core.offer(**mn.listing(topic)))
+        net.run(2)
+        if change == "withdraw":
+            newer = net.do(writer.core.withdraw(old["listing_id"]))
+        elif change == "move":
+            newer = net.do(writer.core.offer(**mn.listing("/demo/other")))
+        elif change == "contradiction":
+            newer = dict(old, title="A different offer")
+        else:
+            newer = old
+        reader = _reader(net, monkeypatch, ([old], []), ([newer], []))
+        asked = Sought(key_of("topic", topic), types=("wwap.listing",), wanted=2)
+        lookup = net.do(reader.looking.look_up(asked))
+        result = net.do(reader.find(topic, wanted=2))
+        assert lookup.listings == len(result.records) == int(change == "repeat")
+        assert len(result.contradictions) == int(change == "contradiction")
+        assert len(result.withdrawals) == int(change == "withdraw")
+
+
+@pytest.mark.parametrize("wanted", [1, 2])
+def test_a_withdrawal_can_be_listed_only_by_name(monkeypatch, wanted):
+    with mn.Network(seed=65) as net:
+        writer = net.node("writer")
+        net.start(writer)
+        topic = "/demo/start"
+        old = net.do(writer.core.offer(**mn.listing(topic)))
+        net.run(2)
+        gone = net.do(writer.core.withdraw(old["listing_id"]))
+        reader = _reader(net, monkeypatch, ([old], [gone]), ([], [gone]))
+        tried = []
+
+        async def read(holder, name):
+            assert name == digest(gone)
+            tried.append(holder.node)
+            return None if len(tried) == 1 else gone
+
+        monkeypatch.setattr(reader.looking, "record", read)
+        result = net.do(reader.find(topic, wanted=wanted))
+        assert not result.records and result.withdrawals == (gone,)
+        assert not result.incomplete
+        assert len(set(tried)) == len(tried) == 2
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_a_get_can_finish_a_names_only_answer(monkeypatch, lost):
+    """Use the simulated link, including the wire encoding of both operations."""
+    with mn.Network(seed=66, exact=True) as net:
+        publisher = net.node("publisher")
+        reader = net.node("reader", reader=True)
+        net.start(publisher)
+        net.start(reader)
+        assert net.do(reader.core.join(net.card(publisher))).reached
+        topic = "/demo/start"
+        offer = net.do(publisher.core.offer(**mn.listing(topic)))
+        looking = reader.core.looking
+        gets = []
+        read = looking.get
+
+        async def get(holder, name):
+            gets.append(name)
+            return None if lost else await read(holder, name)
+
+        monkeypatch.setattr(looking, "get", get)
+        query = Sought(key_of("topic", topic), types=("wwap.listing",), wanted=1, room=0)
+        result = net.do(looking.find(query))
+        assert gets == [digest(offer)]
+        assert result.incomplete == lost
+        assert result.records == (() if lost else (offer,))
+        assert result.withdrawals == ()
+
+
+def test_an_inline_listing_cancels_the_get_at_another_holder(monkeypatch):
+    with mn.Network(seed=67) as net:
+        writer = net.node("writer")
+        net.start(writer)
+        topic = "/demo/start"
+        offer = net.do(writer.core.offer(**mn.listing(topic)))
+        reader = _reader(net, monkeypatch, ([], [offer]), ([offer], []))
+
+        async def unnecessary(*args):
+            pytest.fail("Got an inline copy already")
+
+        monkeypatch.setattr(reader.looking, "get", unnecessary)
+        result = net.do(reader.find(topic, wanted=2))
+        assert result.records == (offer,) and not result.incomplete
+
+
+@pytest.mark.parametrize("room", [0, rules.ACTION_BYTES])
+def test_a_listing_ending_at_the_reader_is_left_out_on_its_own(monkeypatch, room):
+    """The holder still has both copies. The reader's clock is ten seconds ahead (MSH-007)."""
+    with mn.Network(seed=68, exact=True) as net:
+        publisher = net.node("publisher")
+        reader = net.node("reader", reader=True)
+        net.start(publisher)
+        net.start(reader)
+        assert net.do(reader.core.join(net.card(publisher))).reached
+        topic = "/demo/start"
+        with monkeypatch.context() as patch:
+            patch.setattr(owning, "_LIFE", timedelta(seconds=10))
+            old = net.do(publisher.core.offer(**mn.listing(topic)))
+        other = net.do(publisher.core.offer(**mn.listing(topic, 1)))
+        query = Sought(key_of("topic", topic), types=("wwap.listing",), wanted=2, room=room)
+        reader.clock.off = 10
+        result = net.do(reader.core.looking.find(query))
+        assert publisher.holds(old)
+        assert result.records == (other,)
+
+
+@pytest.mark.parametrize("where", ["named", "inline", "local"])
+def test_reading_a_withdrawal_can_require_the_ninth_answer(monkeypatch, where):
+    """Each of the first eight offers the same withdrawn listing."""
+    with mn.Network(seed=69) as net:
+        writer = net.node("writer")
+        reader = net.node("reader", reader=True)
+        net.start(writer)
+        net.start(reader)
+        topic = "/demo/start"
+        old = net.do(writer.core.offer(**mn.listing(topic)))
+        net.run(2)
+        gone = net.do(writer.core.withdraw(old["listing_id"]))
+        other = net.do(writer.core.offer(**mn.listing(topic, 1)))
+        peers = [Named(f"holder-{i}", WHOLE_SPACE, f"group-{i}") for i in range(9)]
+        monkeypatch.setattr(looking, "start_order", lambda *args: peers[:8])
+        monkeypatch.setattr(reader.core.meeting, "read_near", lambda near: near)
+        if where == "local":
+            monkeypatch.setattr(reader.core.keeping.holder, "under", lambda *args: (gone,))
+
+        async def ask(named, sought):
+            sent = (other,) if named == peers[8] else (old,)
+            items = [item_of(sent[0])]
+            if named == peers[7] and where != "local":
+                items.append(item_of(gone))
+                if where == "inline":
+                    sent += (gone,)
+            page = {"region": str(WHOLE_SPACE), "items": items, "near": peers[8:], "covers": True}
+            return Answer(named.node, page, sent, len(sent))
+
+        async def read(holder, name):
+            assert where == "named" and name == digest(gone)
+            return gone
+
+        monkeypatch.setattr(reader.core.looking, "_ask", ask)
+        monkeypatch.setattr(reader.core.looking, "record", read)
+        result = net.do(reader.core.find(topic, wanted=1))
+        assert result.withdrawals == (gone,)
+        assert result.records == (other,)
+        assert result.asked == 9 and result.ended == "done" and not result.incomplete
+
+
+def test_a_topic_limits_reads_by_name_and_reports_the_gap(monkeypatch):
+    with mn.Network(seed=70) as net:
+        writer = net.node("writer")
+        net.start(writer)
+        topic = "/demo/start"
+        offer = net.do(writer.core.offer(**mn.listing(topic)))
+        # Only names from a checked page reach the read loop. No bodies arrive.
+        omitted = [dict(offer, listing_id=f"other-{i}") for i in range(65)]
+        reader = _reader(net, monkeypatch, ([offer], omitted))
+        tried = []
+
+        async def miss(holder, name):
+            tried.append(name)
+
+        monkeypatch.setattr(reader.looking, "record", miss)
+        result = net.do(reader.find(topic, wanted=1))
+        assert result.records == (offer,) and result.incomplete
+        assert len(tried) == len(set(tried)) == 64

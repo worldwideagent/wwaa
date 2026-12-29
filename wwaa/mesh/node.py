@@ -190,7 +190,8 @@ class MeshNode:
 
         `only` narrows them down, for example `{"kinds": ["assistance"], "languages": ["is"]}`.
         `Findings.report` says how many nodes answered. An empty result never proves that there
-        is no such offer. Check Findings.withdrawals for signed withdrawals.
+        is no such offer. Check `Findings.withdrawals` for signed withdrawals and
+        `Findings.incomplete` for a lookup limit or a listed record the reader could not get.
         An offer is signed, but nobody has checked that it is true.
         """
         return self._do(lambda core: core.find(topic, wanted=wanted, only=only))
