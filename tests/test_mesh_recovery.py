@@ -1,5 +1,8 @@
 """What the two MSH-062 recovery measurements count."""
-from mesh_coverage import extent
+from fractions import Fraction
+from itertools import product
+
+from mesh_coverage import counts, extent, keys
 from mesh_coverage import measure as lose_half
 from mesh_network import Network, _quick  # noqa: F401
 from mesh_reunion import measure as reunite
@@ -28,6 +31,34 @@ def test_all_keys_including_the_last_one():
     end = 1 << MAX_BITS
     assert extent(regions) == {"uncovered": f"1/{end}", "minimum": 0}
     assert extent([*regions, Region(MAX_BITS, end - 1)]) == {"uncovered": "0", "minimum": 1}
+
+
+def test_every_distribution_of_up_to_two_holders_per_prefix_through_two_bits():
+    # Count the four quarters directly, independently of the sweep over all 512 bits.
+    prefixes = [Region(bits, lead) for bits in range(3) for lead in range(1 << bits)]
+    for copies in product(range(3), repeat=len(prefixes)):
+        regions = [r for r, n in zip(prefixes, copies, strict=True) for _ in range(n)]
+        depth = [sum(r.lead == key >> (2 - r.bits) for r in regions) for key in range(4)]
+        assert extent(regions) == {"uncovered": str(Fraction(depth.count(0), 4)), "minimum": min(depth)}
+
+
+def test_probes_alternate_ends_and_require_a_reply_for_each_side():
+    for bits in range(1, 7):
+        width = 1 << (MAX_BITS - bits)
+        seen = set()
+        for i in range(1 << bits):
+            left, right = keys(i, bits)
+            assert left < 1 << (MAX_BITS - 1) <= right
+            seen.update([left, right])
+        assert seen == {i * width + end for i in range(1 << bits) for end in (0, width - 1)}
+
+    lower, upper = Region(1, 0), Region(1, 1)
+    left = True, False, [lower]
+    hit = True, True, [upper]
+    miss = False, False, [lower]
+    assert counts([(left, hit), (left, miss)]) == {
+        "lookups": 4, "found_declared": 3, "found_covers_true": 1, "readers_reaching_all_prefixes": 1,
+    }
 
 
 def test_the_gap_is_real_and_the_source_of_an_answer_is_another_node():

@@ -35,19 +35,26 @@ def extent(regions):
     return {"uncovered": str(Fraction(missing, end)), "minimum": minimum}
 
 
-def observe(nodes):
-    """Use the node records, without making any requests."""
-    regions = []
-    for node in nodes:
-        region = region_or_none(node.core.owning.node_record["region"])
-        assert region == node.core.coverage.own
-        regions.append(region)
+def declaration(core):
+    """Use the node record, without making any requests."""
+    record = core.owning.node_record
+    assert record["issuer"] == core.base.me
+    region = region_or_none(record["region"])
+    assert region == core.coverage.own
+    return region, bool(core.coverage.held_back)
+
+
+def census(rows):
+    regions, waiting = zip(*rows, strict=True)
     shares = Counter("0" if r is None else f"1/{2 ** r.bits}" for r in regions)
-    return dict(**extent(regions), shares=dict(shares),
-                holding_back=sum(bool(n.core.coverage.held_back) for n in nodes))
+    return dict(**extent(regions), shares=dict(shares), holding_back=sum(waiting))
 
 
-async def ask(reader, value):
+def observe(nodes):
+    return census(declaration(n.core) for n in nodes)
+
+
+async def ask(core, value):
     """Count only the declared regions in replies that passed the reader's checks."""
     key = f"{value:0{MAX_BITS // 4}x}"
     regions = []
@@ -55,31 +62,39 @@ async def ask(reader, value):
 
     def heard(named, answer):
         nonlocal complete
-        assert named.node != reader.id
+        assert named.node != core.base.me
         regions.append(region_or_none(answer.found.get("region")))
         complete |= answer.found["covers"]
 
-    await reader.core.looking.look_up(Sought(key), heard)
+    await core.looking.look_up(Sought(key), heard)
     return (any(r is not None and r.contains(Region.of(key)) for r in regions),
             complete, regions)
 
 
-async def probes(nodes, bits):
-    # Every survivor asks on both sides of the gap. Rotate through both ends of each prefix.
+def keys(index, bits):
+    """Rotate through both ends of each prefix, once on either side of the gap."""
     width = 1 << (MAX_BITS - bits)
-    half = 1 << (MAX_BITS - 1)
+    turn, prefix = divmod(index, 1 << (bits - 1))
+    left = prefix * width + (width - 1 if turn % 2 else 0)
+    return left, left + (1 << (MAX_BITS - 1))
+
+
+def counts(pairs):
+    totals = Counter()
+    for a, b in pairs:
+        totals["lookups"] += 2
+        totals["found_declared"] += a[0] + b[0]
+        totals["found_covers_true"] += a[1] + b[1]
+        totals["readers_reaching_all_prefixes"] += extent(a[2] + b[2])["minimum"] > 0
+    return dict(totals)
+
+
+async def probes(nodes, bits):
     totals = Counter()
     for start in range(0, len(nodes), 16):
         batch = nodes[start:start + 16]
-        keys = [(i * width) % half + (width - 1 if i % (1 << bits) >= 1 << (bits - 1) else 0)
-                for i in range(start, start + len(batch))]
-        results = await asyncio.gather(*(ask(n, key + side) for n, key in zip(batch, keys, strict=True)
-                                         for side in (0, half)))
-        for a, b in zip(results[::2], results[1::2], strict=True):
-            totals["lookups"] += 2
-            totals["found_declared"] += a[0] + b[0]
-            totals["found_covers_true"] += a[1] + b[1]
-            totals["readers_reaching_all_prefixes"] += extent(a[2] + b[2])["minimum"] > 0
+        results = await asyncio.gather(*(ask(n.core, key) for i, n in enumerate(batch, start) for key in keys(i, bits)))
+        totals.update(counts(zip(results[::2], results[1::2], strict=True)))
     return dict(totals)
 
 
