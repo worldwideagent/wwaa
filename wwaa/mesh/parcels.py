@@ -3,6 +3,7 @@
 A node hands its parcels to the recipient itself, and takes those that are for it. It keeps none
 for others, because that is the work of a mailbox.
 """
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -30,8 +31,10 @@ class Parcels:
     MOST_BYTES = 16 * 1_048_576
     """The space for parcels that arrived. At most a quarter goes to those of one address group (MSH-046)."""
 
-    def __init__(self, base: Base, meeting: Meeting, looking: Looking):
+    def __init__(self, base: Base, meeting: Meeting, looking: Looking, *,
+                 check_clock: Callable[[], None] = lambda: None):
         self.base, self.meeting, self.looking = base, meeting, looking
+        self._check_clock = check_clock
         self._rows: dict[str, dict[str, Any]] = dict(base.memory.read(PARCEL))
 
     def _keep(self, name: str, row: dict[str, Any] | None) -> None:
@@ -42,9 +45,17 @@ class Parcels:
         self.base.keep(PARCEL, name, row)
 
     def _forget_old(self) -> None:
+        if not self._rows:
+            return
+        self._check_clock()
+        if not self.looking.keeping.clock_state.delete:
+            return
         now = self.base.now()
-        for name in [name for name, row in self._rows.items() if now >= parse_time(row["ends"])]:
+        expired = [name for name, row in self._rows.items() if now >= parse_time(row["ends"])]
+        for name in expired:
             self._keep(name, None)
+        if expired:
+            self.base.flush()
 
     # Sending
 
@@ -56,18 +67,24 @@ class Parcels:
         """
         parcel = new_parcel(to, self.base.now(), frame=frame, seal=seal, inside_ends=ends)
         name = digest(parcel)
+        if name in self._rows:
+            return name
         self._keep(name, {"way": "out", "record": parcel, "ends": parcel["expires_at"], "tried": None, "held": None})
         self.base.flush()
         return name
 
     @property
     def waiting(self) -> bool:
+        self._forget_old()
         return any(row["way"] == "out" and row["held"] is None for row in self._rows.values())
 
     def taken(self, name: str) -> Record | None:
         """The signed statement of the recipient that it has this parcel, or None (MSH-048)."""
+        self._forget_old()
         row = self._rows.get(name)
-        return None if row is None or row["way"] != "out" else row["held"]
+        held = row["held"] if row is not None and row["way"] == "out" else None
+        # A known reply ends retransmission. Only a signed receipt can be shown to another party.
+        return held if held is not None and held.get("type") == "wwap.held" else None
 
     async def hand_over(self) -> None:
         """Hand over one parcel, the one that was tried the longest time ago."""
@@ -94,6 +111,7 @@ class Parcels:
             # It has the parcel since an earlier try, whose answer was lost.
             row = {**row, "held": {"known": name}}
         self._keep(name, row)
+        self.base.flush()
 
     async def _recipient(self, identity: str) -> Named | None:
         record = self.meeting.record_of(identity)
@@ -127,6 +145,7 @@ class Parcels:
 
     def arrived(self) -> dict[str, bytes]:
         """The frames that have arrived, by the name of their parcel. Treat each as if it came from the network."""
+        self._forget_old()
         return {name: unb64(row["record"]["frame"]) for name, row in self._rows.items()
                 if row["way"] == "in" and row["record"] is not None}
 
