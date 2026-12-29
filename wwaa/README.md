@@ -596,7 +596,7 @@ An unrelated topic returns neither record. The two readers use only the
 holder's initial card.
 
 You can repeat this with the independent Go node as the holder. Use Go 1.27
-and a checkout of [wwaa-node at 329c61d](https://github.com/worldwideagent/wwaa-node/tree/329c61d8e039e5debef121185f7b4ad24f430c7b)
+and a checkout of [wwaa-node at a8fdb93](https://github.com/worldwideagent/wwaa-node/tree/a8fdb935d05565b83da5ee959ee588b2348ce5ca)
 at `../wwaa-node`. The extra test starts the executable on loopback with a
 temporary data directory and a fresh private mesh.
 
@@ -671,6 +671,72 @@ answer's `next` differs from the saved `after` (MSH-036). That alone
 cannot advance the saved position. Only the copy does. The time limit
 in this test applies to this schedule alone.
 
+## Check recovery without a search
+
+Run the MSH-062 examples with the SDK's own timer on a simulated network.
+The clock, links and signatures are simulated.
+
+```sh
+python -m pytest -q tests/test_mesh_growth.py -k 'only_card_names or after_forty_minutes or leaves_a_minute or reader_has_no_address'
+```
+
+With 6 or 22 nodes, the first node stops one minute after the
+last start. Five minutes later each remaining node record and listing
+must have a copy elsewhere before any lookup. The lookups then check
+every key using a reader other than the issuer.
+
+To repeat the timing checks on a private link with real clocks, use fresh
+stores on two hosts. Use one private mesh and one card from the first
+host. Keep the stores across restarts. Record elapsed time on one clock.
+
+1. Stop the first host's node. Give its card to the second node once.
+   Wait 30 minutes from the end of the join attempt. In a second run,
+   also restart the second node halfway through the wait.
+2. Start the first node. Within one hour the second node must have a
+   live contact. Expect `linked` and `SINGLE_SOURCE` before and after
+   restarting it. More addresses learned through this one introduction
+   do not make another source.
+3. Block the link in both directions for 40 minutes. Confirm both nodes
+   have lost their live contacts. Restore the link. Each must regain a
+   live contact within an hour.
+
+Observe with `node.status()` or `wwaa-node status -data DIR -json`.
+Do not search, wake the timer or present another card during the waits.
+
+## Measure a larger startup
+
+Run the simulation from the SDK checkout with the test dependencies.
+Start small. The last two runs can take hours.
+
+```sh
+PYTHONPATH=. python tests/test_mesh_growth.py 6
+PYTHONPATH=. python tests/test_mesh_growth.py 22
+PYTHONPATH=. python tests/test_mesh_growth.py 400 --one-group
+PYTHONPATH=. python tests/test_mesh_growth.py 1000
+```
+
+The nodes start evenly over one simulated minute. Each newcomer has just
+the first node's card. Normally each has its own address group and the
+first node stops one minute after the last start. With `--one-group` all
+nodes share an address group and the first stays on. Each remaining node
+has a node record and one listing with its own topic.
+
+Five minutes later the program counts records with a copy outside the
+issuer, before searching. It reports the number of nodes declaring each
+share of the key space. A share of `1/1` means the whole space.
+
+One other node looks for each record by each of its keys. The measurement
+counts only records that passed the reader's checks in a peer's answer.
+A name alone scores zero even when a later `get` could retrieve the
+record. For a listing found by topic alone, `found_by_any_key`
+goes up by one and `found_by_every_key` stays the same. Compare these
+counts with `records`. The number of individual lookups is larger.
+
+Record the checkout, command and JSON output. Use `--seed` for another
+schedule. The wait and the default seed of 70 are choices for this
+experiment. The clock, links and signatures are simulated. Compare
+with a live run at a common size before making an MSH-062 claim.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
@@ -681,9 +747,9 @@ in this test applies to this schedule alone.
 
 ## Check a live purchase with a Go peer
 
-[The peer](https://github.com/worldwideagent/wwaa-node/blob/822822f0e259bd256bd425c258a3d4bb928ad6a6/internal/wwap/core_peer_test.go)
+[The peer](https://github.com/worldwideagent/wwaa-node/blob/a8fdb935d05565b83da5ee959ee588b2348ce5ca/internal/wwap/core_peer_test.go)
 is a test program from the separate Go implementation. Use a local checkout
-of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/822822f0e259bd256bd425c258a3d4bb928ad6a6)
+of that revision of [wwaa-node](https://github.com/worldwideagent/wwaa-node/tree/a8fdb935d05565b83da5ee959ee588b2348ce5ca)
 at `../wwaa-node`, Go 1.27, and the Python test dependencies. Run from the
 root of this SDK checkout. The test uses the draft package here.
 
@@ -723,7 +789,7 @@ service on one machine, without mesh discovery or an external record keeper.
 
 ## Repeat the interrupted purchase on two hosts
 
-Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/822822f0e259bd256bd425c258a3d4bb928ad6a6/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
+Use an isolated network with the [Go caller](https://github.com/worldwideagent/wwaa-node/blob/a8fdb935d05565b83da5ee959ee588b2348ce5ca/CONTRIBUTING.md#repeat-the-interrupted-purchase-on-two-hosts)
 on 192.0.2.2 and the Python provider on 192.0.2.1. Keep the machines on a
 private segment with no outside routes. Give them separate writable stores and
 a trusted console on each. Only this explicit test command opens ports 8443
