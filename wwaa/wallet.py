@@ -2054,12 +2054,8 @@ class Wallet(Purse):
             found = self._take_rows(tx, reply.signer, [row for row in record["operations"]
                                                        if row["caller"] == self.party])
         others = tuple(row for row in record["operations"] if row["caller"] != self.party)
-        holds_all = int(record["identity_sequence"]) >= own.state(self.party).sequence and all(
-            encoding.digest(item) in record["revocations"] for item in needed)
-        starts = max((encoding.parse_time(item["effective_at"]) for item in needed), default=None)
         return Listed(found, others, tuple(record["other"]), Amounts(map(Money.from_record, record["balances"])),
-                      check.change_applied, check.ask_after,
-                      starts if holds_all and not check.change_applied else None)
+                      check.change_applied, check.ask_after, check.ask_again_at)
 
     def _follow_pages(self, tx: Transaction, partner: str, after: str | None, check: exchange.ListCheck) -> None:
         row = self.store.row("SELECT * FROM partners WHERE identity = ?", (partner,))

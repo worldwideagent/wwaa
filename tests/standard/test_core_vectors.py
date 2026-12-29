@@ -243,7 +243,8 @@ def test_set_aside(case, monkeypatch):
 
 
 @pytest.mark.parametrize("case", cases("lists"))
-def test_lists(case):
+def test_lists(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     stored = named("lists")
 
     def run():
