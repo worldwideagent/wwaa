@@ -738,6 +738,8 @@ class ListCheck:
     """False: an acceptance with a lost key could still take effect there. Buy no replacement."""
     ask_after: str | None
     """The digest for `after` in the next question when the list was cut, else None."""
+    ask_again_at: datetime | None = None
+    """When the issuer holds the whole change but a revocation is still to come, ask again at this instant."""
 
 
 def check_open_operations(question: Mapping[str, Any], reply: Mapping[str, Any], *, sequence: int = 0,
@@ -750,17 +752,27 @@ def check_open_operations(question: Mapping[str, Any], reply: Mapping[str, Any],
     _bound(reply["issuer"] == question["audience"], "The list is by another party")
     _bound(reply["caller"] == question["caller"] and reply["nonce"] == question["nonce"],
            "The list answers another question")
-    _bound(all(reply["issuer"] in (row["provider"], row["record_keeper"]) for row in reply["operations"]),
-           "The list contains an operation of another party")
+    for row in reply["operations"]:
+        _bound(reply["issuer"] in (row["provider"], row["record_keeper"]),
+               "The list contains an operation of another party")
+        _bound(row["order_digest"] is not None or reply["caller"] in (row["caller"], row["provider"]),
+               "The operation does not concern the requester")
     names = [row["acceptance_digest"] for row in reply["operations"]] + [row["digest"] for row in reply["other"]]
     _bound(question["after"] is None or all(name > question["after"] for name in names),
            "The list begins before the place that was asked for")
     _bound(bool(names) or not reply["more"], "The list was cut before its first entry")
-    recorded_at = parse_time(reply["recorded_at"])
-    applied = int(reply["identity_sequence"]) >= sequence and all(
-        digest(item) in reply["revocations"] and parse_time(item["effective_at"]) <= recorded_at
-        for item in revocations)
-    return ListCheck(applied, max(names) if reply["more"] else None)
+    after = max(names) if reply["more"] else None
+    if int(reply["identity_sequence"]) < sequence:
+        return ListCheck(False, after)
+    listed = set(reply["revocations"])
+    recorded_at = starts = parse_time(reply["recorded_at"])
+    for item in revocations:
+        if listed.isdisjoint(_names(item)):
+            return ListCheck(False, after)
+        starts = max(starts, parse_time(item["effective_at"]))
+    if starts > recorded_at:
+        return ListCheck(False, after, starts)
+    return ListCheck(True, after)
 
 
 # What the owner of an effect decides

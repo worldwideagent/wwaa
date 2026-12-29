@@ -1743,11 +1743,33 @@ def test_a_revocation_that_is_still_to_come_does_not_count_yet(lost, me, desk):
     assert lost.partners_to_ask() == []
 
 
+def test_when_to_ask_again_does_not_depend_on_the_name_of_a_revocation(lost, me, desk, another_name):
+    later = me.revoke(*me.delegations, effective_at=at(120))
+    now = me.revoke(*me.delegations)
+    lost.store.evidence.learn(identity.Evidence((), (), (later, now)))
+
+    def read(number, when, *names):
+        asked = question(me, desk, number=number)
+        reply = listing(desk, asked, recorded_at=at(when))
+        signed = sign(dict(reply, revocations=sorted(names)), desk.worker)
+        return lost.take_list(asked, checked(lost, signed))
+
+    partial = read(1, 119, another_name(later))
+    assert not partial.applied and partial.ask_again_at is None
+    waiting = read(2, 119, another_name(later), digest(now))
+    assert not waiting.applied and waiting.ask_again_at == parse_time(at(120))
+    assert lost.partners_to_ask() == [desk.id]
+    ready = read(3, 120, another_name(later), digest(now))
+    assert ready.applied and ready.ask_again_at is None and not lost.partners_to_ask()
+
+
 LISTS = published("lists")
 
 
 @pytest.mark.parametrize("case", [pytest.param(case, id=case["id"]) for case in LISTS["cases"]])
-def test_the_published_lists(tmp_path, case):
+def test_the_published_lists(tmp_path, case, request):
+    if "test-shake256-512" in case.get("algorithms", ()):
+        request.getfixturevalue("another_name")
     named, expected = LISTS["records"], case["expect"]
     asked, reply = named[case["question"]], named[case["list"]]
     with Store.create(tmp_path / "agent", clock=FakeClock(parse_time(reply["recorded_at"])), after_loss=True,

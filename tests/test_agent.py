@@ -1326,20 +1326,26 @@ def test_a_lost_host_recovers_a_purchase_listed_under_another_name(
         assert not me.missing() and not me.open_operations() and len(desk.jobs) == 2
 
 
-def test_a_partner_that_does_not_apply_the_new_keys_yet_is_asked_again(net, make, desk, tmp_path):
+@pytest.mark.parametrize("behind", [1, 2])
+def test_a_partner_that_does_not_apply_the_new_keys_yet_is_asked_again(net, make, desk, tmp_path, behind):
     """Until it does, an acceptance with a lost key could still take effect there, so its list proves nothing."""
     lost, log = lost_host(net, make, desk, tmp_path)
-    listed, behind = desk.on_open_operations, iter([True])
+    desk.room = 1
+    listed, cursors = desk.on_open_operations, []
 
-    def first_without_the_change(question, body):
+    def one_page_without_the_change(question, body):
+        cursors.append(question["after"])
         reply = listed(question, body)
-        if next(behind, False):
+        if len(cursors) == behind:
             old = {name: value for name, value in reply["record"].items() if name not in ("version", "signatures")}
             reply["record"] = desk.party.sign(old.pop("type"), **{**old, "identity_sequence": "0", "revocations": []})
         return reply
-    desk.on_open_operations = first_without_the_change
+    desk.on_open_operations = one_page_without_the_change
     with move(net, tmp_path, owner_log=log) as me:
-        assert me.missing() == [] and net.count("open-operations") == 2 and len(me.history()) == 2
+        # Even when the last page is behind, both pages must be read again from the start.
+        assert cursors[-2] is None and cursors[-1] is not None
+        assert cursors[:-2] == cursors[-2:][:behind]
+        assert not me.missing() and len(me.history()) == 2 and sums(me) == (400, 0)
 
 
 def test_a_lost_host_cannot_buy_after_the_move(net, make, desk, tmp_path):
