@@ -38,7 +38,7 @@ def signatures(request):
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
     assert len(GROUPS) == 21 and all(f'cases("{group}")' in source for group in GROUPS)
-    assert sum(len(group["cases"]) for group in GROUPS.values()) == 851
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 878
     for group in GROUPS.values():
         assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-CORE" and document["cases"] for document in GROUPS.values())

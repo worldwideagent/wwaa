@@ -22,7 +22,7 @@ from .encoding import (DIGEST_ALGORITHM, MAX_RECORD_BYTES, canonical, digest, fo
                        raw_digest, supports_digest)
 from .errors import Contradiction, Refused
 from .identity import Delegation, Evidence, Known, check_signer, check_statement, gather
-from .records import (CLOCK_DIFFERENCE, DAY, Record, asset_of, check_papers, check_period, check_start, counter,
+from .records import (CLOCK_DIFFERENCE, Record, asset_of, check_papers, check_period, check_start, counter,
                       money, require)
 
 __all__ = ["Book", "Entry", "ListCheck", "MemoryBook", "OperationRules", "RecordKeeperRules", "SetAside",
@@ -391,14 +391,20 @@ def _check_receipt(quote: Mapping[str, Any], acceptance: Mapping[str, Any], rece
             "The receipt is not in the asset of the price")
     _bound(_amount(receipt["charged"]) + _amount(receipt["still_chargeable"]) <= _amount(quote["price"]),
            "The receipt goes above the price")
-    agreed: dict[tuple[str, str], int] = {}
-    for payee in quote["terms"]["payees"]:
-        name = payee["identity"], payee["role"]
-        agreed[name] = agreed.get(name, 0) + _amount(payee)
-    for payee in receipt["payees"]:
-        name = payee["identity"], payee["role"]
-        agreed[name] = agreed.get(name, 0) - _amount(payee)
-    _bound(min(agreed.values(), default=0) >= 0, "A payee received more than the quote gives it")
+    payees = quote["terms"]["payees"]
+    _check_payees(receipt, payees, _payee_amounts(payees))
+
+
+def _check_payees(receipt: Mapping[str, Any], payees: Sequence[Mapping[str, Any]], limits: Sequence[int]) -> None:
+    """The limits follow quote order. A receipt can split or rearrange its rows."""
+    left: dict[tuple[str, str], int] = {}
+    for row, limit in zip(payees, limits, strict=True):
+        pair = row["identity"], row["role"]
+        left[pair] = left.get(pair, 0) + limit
+    for row in receipt["payees"]:
+        pair = row["identity"], row["role"]
+        _bound(pair in left and _amount(row) <= left[pair], "A payee exceeds its share")
+        left[pair] -= _amount(row)
 
 
 _REPLIES = {"wwap.answer": _check_answer, "wwap.operation": _check_operation, "wwap.receipt": _check_receipt}
@@ -417,8 +423,8 @@ def _check_charge(quote: Mapping[str, Any], acceptance: Mapping[str, Any], recei
         return
     _check_reply(quote, acceptance, answer)
     _bound(receipt["answer_digest"] == digest(answer), "The receipt belongs to another answer")
-    _bound(_amount(receipt["charged"]) <= sum(asked_amounts(answer, _payee_amounts(quote["terms"]["payees"]))),
-           "The receipt charges more than the answer states")
+    payees = quote["terms"]["payees"]
+    _check_payees(receipt, payees, asked_amounts(answer, _payee_amounts(payees)))
 
 
 def answer_counts(answer: Mapping[str, Any], beside: Iterable[Mapping[str, Any]]) -> bool:
@@ -559,22 +565,28 @@ def _corrected(receipt: Record, lines: Sequence[list[str]], seen: Mapping[str, R
     return possible[0] if len(possible) == 1 else []
 
 
-def _receipt_lines(received: Sequence[tuple[int, Record]], errors: dict[int, str],
+def _receipt_lines(received: Sequence[tuple[int, Record]], errors: dict[int, Refused],
                    pairs: list[tuple[Record, Record]]) -> list[list[Record]]:
     """Every line of receipts, each in order (WIR-041). More than one shows a fault of the issuer.
 
     A receipt that breaks a rule of WIR-036 goes into `errors`, and into `pairs` with the one before it.
     """
+    held: dict[str, tuple[int, Record]] = {}
+    for place, receipt in received:
+        held.setdefault(digest(receipt), (place, receipt))
     seen: dict[str, Record] = {}
     lines: list[list[str]] = []
-    for place, receipt in sorted(received, key=lambda item: int(item[1]["revision"])):
-        name = digest(receipt)
-        if name in seen:
-            continue
+    for name in sorted(held, key=lambda key: int(held[key][1]["revision"])):
+        place, receipt = held[name]
         try:
+            # A named predecessor can be in hand but absent from every
+            # earlier line, for example when both claim the same revision.
+            previous = receipt["previous"]
+            if previous in held and previous not in seen:
+                check_receipt_change(held[previous][1], receipt)
             before = _corrected(receipt, lines, seen)
         except Contradiction as error:
-            errors[place] = error.code
+            errors[place] = error
             pairs.append(error.records)
             continue
         if receipt["previous"] not in seen:
@@ -634,7 +646,7 @@ def set_aside(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: 
                 answers[digest(record)] = record
             except Refused:
                 pass
-    errors: dict[int, str] = {}
+    errors: dict[int, Refused] = {}
     receipts, refusals, settled = [], [], False
     for place, record in enumerate(records):
         try:
@@ -643,7 +655,7 @@ def set_aside(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: 
             if record["type"] == "wwap.receipt":
                 _check_charge(its_quote, its_acceptance, record, answers.get(record["answer_digest"]))
         except Refused as error:
-            errors[place] = error.code
+            errors[place] = error
             continue
         if record["type"] == "wwap.answer":
             continue
@@ -666,7 +678,7 @@ def set_aside(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: 
         result = min((_after(receipt, amount) for receipt in newest), key=lambda item: (item.free, -item.spent))
     else:
         result = SetAside(0, amount, 0)
-    return replace(result, errors=tuple(errors[place] for place in sorted(errors)), contradictions=tuple(pairs))
+    return replace(result, errors=tuple(errors[place].code for place in sorted(errors)), contradictions=tuple(pairs))
 
 
 def owed_by_provider(quote: Mapping[str, Any], acceptance: Mapping[str, Any], records: Iterable[Record], *,

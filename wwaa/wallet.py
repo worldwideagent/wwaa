@@ -702,6 +702,12 @@ class Applied:
 
     operation: Operation
     refused: tuple[Refused, ...] = ()
+    stored_errors: tuple[str, ...] = ()
+    """Current errors in the saved records under WIR-041, once the purchase papers are known.
+
+    A later answer or a missing revision can change these. A record rejected before storage
+    appears only in `refused`. Two valid but competing lines are a fault, not two rejected records.
+    """
 
 
 @dataclass(frozen=True)
@@ -964,7 +970,8 @@ class Wallet(Purse):
         the answer as `content`. Each record is judged alone. One that does not fit is
         listed in `refused` and changes nothing. One that contradicts an earlier record is
         listed there too, and both are kept as a fault. A record that arrives again changes
-        nothing.
+        nothing. `stored_errors` gives the current verdict on saved records. A later
+        answer or missing revision can change it.
         """
         for reply in replies:
             _need_type(reply, "wwap.operation", "wwap.receipt", "wwap.answer")
@@ -985,9 +992,8 @@ class Wallet(Purse):
                         self._note_broken_reply(touched, reply)
                     refused.append(error)
             with self.store.within() as tx:
-                self._recount(tx, touched)
-                self._compare_charge(touched)
-            return Applied(self._get(touched), tuple(refused))
+                errors = self._recount(tx, touched)
+            return Applied(self._get(touched), tuple(refused), errors)
 
     def _operation_of(self, replies: Sequence[Verified]) -> int:
         for reply in replies:
@@ -1002,6 +1008,13 @@ class Wallet(Purse):
         return next((row for row in rows if row["digest"] == name
                      or row["record"] is not None and exchange._named(name, _read(row["record"]))), None)
 
+    def _answer_for(self, record: Mapping[str, Any]) -> dict[str, Any] | None:
+        if record["type"] != "wwap.receipt" or record["answer_digest"] is None:
+            return None
+        held = self.store.row("SELECT record FROM replies WHERE digest = ? AND type = 'wwap.answer'",
+                              (record["answer_digest"],))
+        return None if held is None else _read(held["record"])
+
     def _keep_reply(self, tx: Transaction, operation: int, reply: Verified, content: bytes | None) -> int:
         """Store one reply for this operation, and return the row that the operation has then."""
         record = reply.record
@@ -1011,13 +1024,8 @@ class Wallet(Purse):
         if row["quote"] is None:
             self._check_adopted(self.store.row("SELECT * FROM operations WHERE id = ?", (operation,)), record)
         else:
-            answer = None
-            if reply.type == "wwap.receipt" and record["answer_digest"] is not None:
-                held = self.store.row("SELECT record FROM replies WHERE digest = ? AND type = 'wwap.answer'",
-                                      (record["answer_digest"],))
-                answer = None if held is None else _read(held["record"])
             exchange.check_reply(_read(row["quote"]), _read(row["record"]), record, at=self.store.clock.now(),
-                                 content=content, answer=answer)
+                                 content=content, answer=self._answer_for(record))
         if reply.type == "wwap.answer":
             self._check_answer(record)
         if content is not None:
@@ -1120,29 +1128,57 @@ class Wallet(Purse):
         rows = self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND type = ? AND issuer = ? "
                                "AND digest != ? ORDER BY id",
                                (record["acceptance_digest"], reply.type, reply.signer, reply.digest))
+        earlier = [_read(row["record"]) for row in rows]
+        if earlier and reply.type == "wwap.receipt":
+            earlier = self._matching_receipts(record["acceptance_digest"], earlier)
         try:
-            compare(record, [_read(row["record"]) for row in rows])
+            compare(record, earlier)
         except Contradiction as error:
             self._report(reply.signer, record["acceptance_digest"], *error.records)
             raise
 
+    def _matching_receipts(self, name: str, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Papers or an answer received later can rule out a saved receipt before comparing revisions."""
+        paper = self.store.row("SELECT quote, record FROM acceptances WHERE digest = ?", (name,))
+        if paper["quote"] is None:
+            return earlier
+        quote, acceptance = _read(paper["quote"]), _read(paper["record"])
+        rows = self.store.rows("SELECT digest, record FROM replies WHERE acceptance = ? AND type = 'wwap.answer'", (name,))
+        answers = {row["digest"]: _read(row["record"]) for row in rows}
+        matching = []
+        for receipt in earlier:
+            try:
+                exchange.check_reply(quote, acceptance, receipt, at=self.store.clock.now(),
+                                     answer=answers.get(receipt["answer_digest"]))
+            except Refused:
+                continue
+            matching.append(receipt)
+        return matching
+
     def _report(self, issuer: str, acceptance: str, first: Mapping[str, Any], second: Mapping[str, Any]) -> None:
         self.store.report_fault("contradiction", issuer, acceptance, first, second)
 
-    def _compare_charge(self, operation: int) -> None:
-        """Whether the record keeper charged more than the answer asks for with charge/1 (WIR-041).
-
-        The receipt says what was taken, so it counts all the same. Both records show the fault.
-        """
-        rows = self.store.rows("SELECT r.type, r.record FROM replies r JOIN acceptances a ON a.digest = r.acceptance "
-                               "WHERE a.operation = ? AND r.type != 'wwap.operation'", (operation,))
-        answers = {encoding.digest(record): record for row in rows if row["type"] == "wwap.answer"
-                   for record in (_read(row["record"]),) if "charge/1" in record.get("extensions", {})}
-        for receipt in (_read(row["record"]) for row in rows if row["type"] == "wwap.receipt") if answers else ():
-            answer = answers.get(receipt["answer_digest"])
-            if answer and int(receipt["charged"]["amount"]) > sum(map(int, answer["extensions"]["charge/1"])):
-                self.store.report_fault("charged-too-much", receipt["issuer"], receipt["acceptance_digest"],
-                                        answer, receipt)
+    def _note_overcharge(self, quote: Mapping[str, Any] | None, answer: Mapping[str, Any],
+                         receipt: Mapping[str, Any]) -> bool:
+        """Report a charge above the answer's limits. Without the quote only the total is known."""
+        if "charge/1" not in answer.get("critical_extensions", ()):
+            return False
+        if quote is None:
+            if int(receipt["charged"]["amount"]) <= sum(map(int, answer["extensions"]["charge/1"])):
+                return False
+        else:
+            payees = quote["terms"]["payees"]
+            try:
+                limits = exchange.asked_amounts(answer, exchange._payee_amounts(payees))
+            except Refused:
+                return False  # The answer itself does not fit this quote.
+            try:
+                exchange._check_payees(receipt, payees, limits)
+                return False
+            except Refused:
+                pass
+        self.store.report_fault("charged-too-much", receipt["issuer"], receipt["acceptance_digest"], answer, receipt)
+        return True
 
     def _note_broken_reply(self, operation: int, reply: Verified) -> None:
         """Keep a verified receipt of the record keeper that breaks its quote as evidence (WIR-036)."""
@@ -1160,13 +1196,19 @@ class Wallet(Purse):
                 self.store.report_fault("breaks-quote", reply.signer, reply.record["acceptance_digest"],
                                         quote, reply.record)
                 self.store.evidence.remember(reply)
+            else:
+                answer = self._answer_for(reply.record)
+                if answer and self._note_overcharge(quote, answer, reply.record):
+                    self.store.evidence.remember(reply)
 
-    def _recount(self, tx: Transaction, operation: int, *, working_key: str | None = None) -> None:
+    def _recount(self, tx: Transaction, operation: int, *, working_key: str | None = None) -> tuple[str, ...]:
         """Count held and spent again from every record. The order of arrival does not matter."""
         row = self.store.row("SELECT * FROM operations WHERE id = ?", (operation,))
         name = _purchase(operation)
         papers = self._papers(operation)
         replies = self._records_of(operation)
+        answers = self._answers_of(operation)
+        errors = ()
         keeper = row["record_keeper"]
         key = self._working_key_of(name, papers, working_key)
         primary_asset: tuple[str, int] | None = None
@@ -1191,7 +1233,8 @@ class Wallet(Purse):
                 except Refused:
                     self.store.report_fault("breaks-quote", reply["issuer"], reply["acceptance_digest"],
                                             its_quote, reply)
-            result = exchange.set_aside(*pairs[0], [*replies, *self._answers_of(operation)], pairs[1:])
+            result = exchange.set_aside(*pairs[0], [*replies, *answers], pairs[1:])
+            errors = result.errors
             held, spent, done = result.held, result.spent, result.held == 0
             most, decided = result.free + held + spent, False
             for first, second in result.contradictions:
@@ -1213,8 +1256,14 @@ class Wallet(Purse):
             self._count_ceiling(tx, offline["allowance"])
         for seller, issuer in sorted({(record["provider"], record["issuer"]) for record in receipts}):
             self._count_refunds(tx, seller, issuer)
-        if not row["adopted"]:
-            self._compare_charge(operation)
+        if answers:
+            # The receipt can have come before its answer.
+            named = {encoding.digest(answer): answer for answer in answers}
+            for receipt in receipts:
+                if answer := named.get(receipt["answer_digest"]):
+                    quote = None if row["adopted"] else by_digest.get(receipt["acceptance_digest"], pairs[0])[0]
+                    self._note_overcharge(quote, answer, receipt)
+        return errors
 
     def _working_key_of(self, name: str, papers: Sequence[Any], hint: str | None) -> str:
         """The working key that signed this purchase, if known."""
@@ -2442,23 +2491,14 @@ def _compare_operations(record: Mapping[str, Any], others: Iterable[Mapping[str,
 
 
 def _compare_receipts(receipt: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> None:
-    """Raise the `Contradiction` of this receipt with others by the same issuer, if there is one (WIR-041)."""
-    names = {encoding.digest(other) for other in others}
-    revision = int(receipt["revision"])
-    for other in others:
-        if int(other["revision"]) == revision:
-            raise Contradiction("BINDING_MISMATCH", "Two different receipts have one revision", (other, receipt))
-        if int(other["revision"]) > revision and other["previous"] not in names:
-            if int(other["revision"]) == revision + 1:
-                continue
-            exchange.check_receipt_change(receipt, other)
-    if receipt["previous"] not in names and any(int(other["revision"]) == revision - 1 for other in others):
-        return
-    before = [other for other in others if int(other["revision"]) < revision]
-    before = [other for other in before if encoding.digest(other) == receipt["previous"]] or before
-    if not any(_corrects(receipt, other) for other in before):
-        for other in before[-1:]:
-            exchange.check_receipt_change(other, receipt)
+    """Use the same lines as the balance calculation. Reject only this reply here."""
+    errors = {}
+    lines = exchange._receipt_lines(list(enumerate([*others, receipt])), errors, [])
+    if len(others) in errors:
+        raise errors[len(others)]
+    for first, second in exchange._same_revision(lines):
+        if first is receipt or second is receipt:
+            raise Contradiction("BINDING_MISMATCH", "Two different receipts have one revision", (first, second))
 
 
 def _count_replies(replies: Sequence[Mapping[str, Any]], listed: int) -> tuple[int, int]:
@@ -2494,14 +2534,6 @@ def _charge_after_refusal(replies: Sequence[Mapping[str, Any]]) -> tuple[Mapping
 def _newest_receipts(receipts: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """The newest receipt of each line. There is more than one line only when the issuer contradicted itself."""
     return exchange.newest_receipts(receipts)
-
-
-def _corrects(receipt: Mapping[str, Any], earlier: Mapping[str, Any]) -> bool:
-    try:
-        exchange.check_receipt_change(earlier, receipt)
-    except Refused:
-        return False
-    return True
 
 
 def _signer_once(record: Mapping[str, Any], known: identity.Known, name: str) -> str | None:
