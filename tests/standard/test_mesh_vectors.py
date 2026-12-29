@@ -821,8 +821,10 @@ def run_heads(case):
 
 def run_parcels(case):
     box = mailbox.Mailbox(case["space"], order="o1")
+    following = None
 
     def step(item):
+        nonlocal following
         now = parse_time(item["at"]) if "at" in item else START
         if item["do"] == "deliver":
             return {"status": box.deliver(of("parcels", item["parcel"]), item["sender"], now)}
@@ -838,8 +840,16 @@ def run_parcels(case):
             box.received(item["record"], now, item.get("names"))
             return {"status": "kept"}
         assert item["do"] == "ask-mailbox"
-        page = box.find({**BASE, "region": item["region"], "issuer": item["asker"]}, now)
-        return {"items": [] if page is None else [entry["name"] for entry in page.items]}
+        question = {**BASE, "region": item["region"], "issuer": item["asker"], "types": ["wwap.parcel"]}
+        if "limit" in item:
+            question.update(limit=item["limit"], bytes=item["bytes"], after=following if item["resume"] else None)
+        page = box.find(question, now)
+        if "limit" not in item:
+            return {"items": [] if page is None else [entry["name"] for entry in page.items]}
+        assert page is not None
+        following = page.following
+        return {"items": [entry["name"] for entry in page.items], "with": [digest(r) for r in page.records],
+                "more": page.more}
     return step
 
 

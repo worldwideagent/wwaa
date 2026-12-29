@@ -207,6 +207,29 @@ def test_a_mailbox_gives_parcels_to_their_recipient_in_pages():
     refused("NOT_WANTED", box.deliver, parcel(to="carol"), "g", NOW)
 
 
+def test_storage_counts_the_file_but_a_page_counts_only_the_parcel():
+    piece = bytes(200_000)
+    summary, tiles = tree.summarize(piece)
+    tile = tiles.tiles()[summary.root]
+    record = mailbox.new_parcel(who("bob"), NOW, file=summary.members())
+    size = len(canonical(record))
+    space = 4 * (size + len(tile) + len(piece))
+    small = mailbox.Mailbox({who("bob"): space - 1}, order="o1")
+    assert small.deliver(record, "g", NOW) == "kept"
+    assert small.deliver_object(tile, NOW) == "kept"
+    refused("BUSY", small.deliver_object, piece, NOW)
+    box = mailbox.Mailbox({who("bob"): space}, order="o1")
+    assert box.deliver(record, "g", NOW) == "kept"
+    assert box.deliver_object(tile, NOW) == "kept"
+    assert box.deliver_object(piece, NOW) == "kept"
+    refused("BUSY", box.deliver, parcel(), "g", NOW)
+    short = box.find(box_question(bytes=size - 1), NOW)
+    full = box.find(box_question(bytes=size), NOW)
+    assert short.items == full.items and not short.more and not full.more
+    assert short.records == [] and full.records == [record]
+    assert box.get_object(summary.name, NOW) == piece
+
+
 def test_each_recipient_has_its_own_positions():
     box = mailbox.Mailbox({who("bob"): 100_000, who("carol"): 100_000}, order="o1")
     assert box.deliver(parcel(1), "a", NOW) == "kept"
