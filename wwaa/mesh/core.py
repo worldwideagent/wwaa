@@ -538,7 +538,8 @@ class Core:
         return Joined(len(nodes), sum(reached), now, " ".join(note))
 
     async def _try(self, node: str, at: Sequence[Mapping[str, Any]], source: str) -> bool:
-        if (contact := self.meeting.contacts.get(node)) is not None and contact.live(self.base.now()):
+        contact = self.meeting.contacts.get(node)
+        if contact is not None and contact.live(self.base.now()) and not self.meeting.other_addresses(node, contact.at):
             return True
         return await self.meeting.meet(Choice(node, tuple(at), frozenset({source})))
 

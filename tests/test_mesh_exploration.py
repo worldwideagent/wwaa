@@ -29,6 +29,94 @@ def observe(node, ages, *, own=Region(2, 0), former=False):
     return work, events
 
 
+@pytest.mark.parametrize("offline,restart,former", [(0, False, False), (300, False, False),
+                                                    (300, True, False), (2100, False, True)])
+def test_a_new_card_reaches_a_contact_that_moved(offline, restart, former):
+    """The old proof is still live. Only the card tells the reader where to try next."""
+    with Network(seed=43) as net:
+        owner, reader = net.node("owner"), net.node("reader", reader=True)
+        others = [net.node("other")] if former else []
+        for other in others:
+            net.start(other)
+        net.start(owner)
+        net.start(reader, card=net.card(owner, *others))
+        net.run(700)  # The owner may publish a change of address after 600 seconds.
+        before = reader.core.meeting.contacts.get(owner.id)
+        assert before.live(net.now)
+
+        del net.at[owner.ip, owner.port]
+        owner.ip = net.address()
+        net.at[owner.ip, owner.port] = owner
+        address = f"https://{owner.ip}:{owner.port}"
+        owner.place = {**owner.place, "address": address}
+        net.do(owner.core.move((owner.place,)))
+        net.run(1)
+        assert owner.core.owning.node_record["at"][0]["address"] == address
+        if offline:
+            net.split([owner], [reader, *others])
+        joined = net.do(reader.core.join(net.card(owner)))
+        assert joined.reached == (0 if offline else 1)
+        if offline:
+            assert reader.core.meeting.contacts.get(owner.id).at == before.at
+            net.run(60)
+            if restart:
+                net.again(reader)
+            net.run(offline - 60)
+            if former:
+                # With another live contact, repeated failures cost the owner its place.
+                assert owner.id not in reader.contacts
+                assert any(peer.node == owner.id for peer in reader.core.meeting.contacts.former)
+            net.heal()
+            net.run(HOUR)
+
+        after = reader.core.meeting.contacts.get(owner.id)
+        assert after.at[0]["address"] == address
+        assert after.live(net.now)
+        assert after.since == before.since
+        assert before.sources < after.sources
+
+
+def test_an_unreachable_address_does_not_replace_the_last_proof():
+    with Network(seed=44) as net:
+        owner, reader = net.node("owner"), net.node("reader", reader=True)
+        net.start(owner)
+        net.run()
+        core = reader.make()
+        assert net.do(core._try(owner.id, (owner.place,), "card one"))
+        before = core.meeting.contacts.get(owner.id)
+
+        unused = net.address()
+        assert not net.do(core.add(owner.id, f"https://{unused}:8443")).reached
+        assert core.meeting.contacts.get(owner.id).at == before.at
+        assert net.attempts[reader.name, unused]
+        assert not net.do(core.working._ask_contact())  # The retry wait still applies.
+        net.run(31)
+        assert net.do(core.working._ask_contact())
+        after = core.meeting.contacts.get(owner.id)
+        assert after.at == before.at and after.answered > before.answered
+        assert after.since == before.since and not after.failures
+        assert net.attempts[reader.name, unused] == 2
+        assert reader.asked["find"] >= 4  # New route, proven fallback, then the original question.
+
+
+def test_a_restart_does_not_extend_the_day_for_a_fresh_address():
+    with Network(seed=45) as net:
+        owner, reader = net.node("owner"), net.node("reader", reader=True)
+        net.start(owner)
+        net.run(0.25)
+        core = reader.make()
+        assert net.do(core._try(owner.id, (owner.place,), "card one"))
+        unused = {"binding": "https", "address": f"https://{net.address()}:8443"}
+        core.meeting.introduce(owner.id, (unused,), "card two")
+        net.do(core.stop())
+        reader.clock.off = 24 * HOUR - 0.01
+        meeting = reader.make().meeting
+        known = meeting.contacts.get(owner.id).at
+        assert meeting.other_addresses(owner.id, known) == (unused,)
+        reader.clock.off = 24 * HOUR
+        assert not meeting.other_addresses(owner.id, known)
+
+
 def test_no_extra_question_with_five_live_contacts_until_240_seconds():
     with Network(seed=301) as net:
         node = net.node("reader")
