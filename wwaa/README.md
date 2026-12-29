@@ -32,13 +32,13 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 92ad855](https://github.com/worldwideagent/wwaa-spec/tree/92ad85565131b0fc909a2143241bc92106a73831/standard).
+This checkout uses [WWAP draft d38c558](https://github.com/worldwideagent/wwaa-spec/tree/d38c558b0f11006748b7a8b8abe4170d9e717204/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
 | Document | Cases exercised | What the tests exercise |
 | --- | ---: | --- |
-| Core | 878 | Records, authority, money, signed decisions, recovery after reply loss |
+| Core | 884 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,303 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
@@ -56,7 +56,7 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,284 inputs once.
+also run after serialization. The table counts each of the 5,290 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
@@ -95,6 +95,13 @@ have the purchase papers. A later answer or predecessor can expose a bad
 receipt. A missing revision can also resolve an earlier error. Use the
 latest result for the purchase. Adding up errors from successive replies
 would count old decisions again.
+
+A receipt and an answer can name the same acceptance differently. Pass the
+verified acceptance to `exchange.answer_counts(answer, records, acceptance=acceptance)`
+so it can check both references against the actual record. The wallet does
+this for you. `wallet.for_acceptance(name)` returns the same operation for
+each supported name of that acceptance. Only the test fixtures enable
+`test-shake256-512`.
 
 ## Reading a book
 

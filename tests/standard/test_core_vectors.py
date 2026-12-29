@@ -38,7 +38,7 @@ def signatures(request):
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
     assert len(GROUPS) == 21 and all(f'cases("{group}")' in source for group in GROUPS)
-    assert sum(len(group["cases"]) for group in GROUPS.values()) == 878
+    assert sum(len(group["cases"]) for group in GROUPS.values()) == 884
     for group in GROUPS.values():
         assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-CORE" and document["cases"] for document in GROUPS.values())
@@ -207,7 +207,8 @@ def test_quotes(case):
 
 
 @pytest.mark.parametrize("case", cases("replies"))
-def test_replies(case):
+def test_replies(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     stored = named("replies")
     content = bytes.fromhex(case["content"]) if "content" in case else None
 
@@ -221,7 +222,7 @@ def test_replies(case):
             others = [stored[name] for name in case["beside"]]
             for item in others:
                 exchange.check_reply(stored[case["quote"]], stored[case["acceptance"]], item, at=at)
-            return {**ACCEPTED, "counts": exchange.answer_counts(record, others)}
+            return {**ACCEPTED, "counts": exchange.answer_counts(record, others, acceptance=stored[case["acceptance"]])}
         if "first" in case:
             return {**ACCEPTED, "late_charge": exchange.late_charge(stored[case["quote"]], stored[case["first"]], record)}
         return ACCEPTED
@@ -229,7 +230,8 @@ def test_replies(case):
 
 
 @pytest.mark.parametrize("case", cases("set-aside"))
-def test_set_aside(case):
+def test_set_aside(case, monkeypatch):
+    use_algorithms(case, monkeypatch)
     stored = named("set-aside")
     found = exchange.set_aside(stored[case["quote"]], stored[case["acceptance"]],
                                [stored[name] for name in case["evidence"]])

@@ -982,11 +982,14 @@ class Wallet(Purse):
             for reply in sorted(replies, key=lambda item: item.type == "wwap.answer"):
                 try:
                     with self.store.within() as tx:
-                        found = self._keep_reply(tx, touched, reply, content if reply.type == "wwap.answer" else None)
+                        paper = self._acceptance_row(touched, reply.record["acceptance_digest"])
+                        if paper is None:
+                            raise Refused("BINDING_MISMATCH", "The record names another acceptance")
+                        found = self._keep_reply(tx, paper, reply, content if reply.type == "wwap.answer" else None)
                     touched = found
-                    self._compare(reply)
+                    self._compare(reply, paper)
                     if reply.type == "wwap.receipt":
-                        self._send_beside(reply)
+                        self._send_beside(reply, paper["digest"])
                 except Refused as error:
                     if not isinstance(error, Contradiction):
                         self._note_broken_reply(touched, reply)
@@ -1002,32 +1005,48 @@ class Wallet(Purse):
                 return row["operation"]
         raise Refused("BINDING_MISMATCH", "The reply names no acceptance of this wallet")
 
-    def _acceptance_row(self, operation: int | None, name: str) -> Any:
-        rows = self.store.rows("SELECT a.*, o.adopted, o.operation_key, o.provider FROM acceptances a "
-                               "JOIN operations o ON o.id = a.operation WHERE (? IS NULL OR o.id = ?)", (operation, operation))
-        return next((row for row in rows if row["digest"] == name
-                     or row["record"] is not None and exchange._named(name, _read(row["record"]))), None)
+    def _acceptance_row(self, operation: int | None, name: str | None) -> Any:
+        """Look up the stored name first. Only another supported name needs the papers (WIR-013)."""
+        if name is None:
+            return None
+        row = self.store.row("SELECT * FROM acceptances WHERE digest = ?", (name,))
+        if row is not None:
+            return row if operation is None or row["operation"] == operation else None
+        algorithm = name.partition(":")[0]
+        if algorithm == encoding.DIGEST_ALGORITHM or not encoding.supports_digest(algorithm):
+            return None
+        rows = (self.store.rows("SELECT * FROM acceptances WHERE record IS NOT NULL") if operation is None
+                else self._papers(operation))
+        return next((row for row in rows if row["record"] is not None
+                     and exchange._named(name, _read(row["record"]))), None)
 
-    def _answer_for(self, record: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _answer_for(self, record: Mapping[str, Any], acceptance: str) -> dict[str, Any] | None:
         if record["type"] != "wwap.receipt" or record["answer_digest"] is None:
             return None
-        held = self.store.row("SELECT record FROM replies WHERE digest = ? AND type = 'wwap.answer'",
-                              (record["answer_digest"],))
-        return None if held is None else _read(held["record"])
+        name = record["answer_digest"]
+        held = self.store.row("SELECT record FROM replies WHERE digest = ? AND type = 'wwap.answer'", (name,))
+        if held is not None:
+            return _read(held["record"])
+        if name.partition(":")[0] == encoding.DIGEST_ALGORITHM:
+            return None
+        return self._named_answers(acceptance).get(name)
 
-    def _keep_reply(self, tx: Transaction, operation: int, reply: Verified, content: bytes | None) -> int:
+    def _named_answers(self, acceptance: str) -> dict[str, dict[str, Any]]:
+        rows = self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND type = 'wwap.answer'", (acceptance,))
+        return {name: answer for answer in (_read(row["record"]) for row in rows) for name in exchange._names(answer)}
+
+    def _keep_reply(self, tx: Transaction, row: Any, reply: Verified, content: bytes | None) -> int:
         """Store one reply for this operation, and return the row that the operation has then."""
         record = reply.record
-        row = self._acceptance_row(operation, record["acceptance_digest"])
-        if row is None:
-            raise Refused("BINDING_MISMATCH", "The record names another acceptance")
+        operation = row["operation"]
+        acceptance = _read(row["record"]) if row["record"] is not None else None
         if row["quote"] is None:
             self._check_adopted(self.store.row("SELECT * FROM operations WHERE id = ?", (operation,)), record)
         else:
-            exchange.check_reply(_read(row["quote"]), _read(row["record"]), record, at=self.store.clock.now(),
-                                 content=content, answer=self._answer_for(record))
+            exchange.check_reply(_read(row["quote"]), acceptance, record, at=self.store.clock.now(),
+                                 content=content, answer=self._answer_for(record, row["digest"]))
         if reply.type == "wwap.answer":
-            self._check_answer(record)
+            self._check_answer(record, row["digest"], acceptance)
         if content is not None:
             exchange.check_content(record["content"], content)
             self.store.keep_file(content)
@@ -1050,10 +1069,10 @@ class Wallet(Purse):
             self._finish_accept(row["digest"], reply.signer)
         return operation
 
-    def _check_answer(self, record: Mapping[str, Any]) -> None:
+    def _check_answer(self, record: Mapping[str, Any], name: str, acceptance: dict[str, Any] | None) -> None:
         found = self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND "
-                                 "type IN ('wwap.operation', 'wwap.receipt')", (record["acceptance_digest"],))
-        if not exchange.answer_counts(record, (_read(row["record"]) for row in found)):
+                                 "type IN ('wwap.operation', 'wwap.receipt')", (name,))
+        if not exchange.answer_counts(record, (_read(row["record"]) for row in found), acceptance=acceptance):
             raise Refused("BINDING_MISMATCH", "No ready operation or charged receipt names this answer")
 
     def _finish_accept(self, name: str, recipient: str) -> None:
@@ -1070,14 +1089,14 @@ class Wallet(Purse):
         When it has left already, nothing changes: the provider then asks the record keeper itself.
         """
         _need_type(hold, "wwap.hold")
-        operation = self.for_acceptance(hold.record["acceptance_digest"])
-        if operation is None or operation.record_keeper != hold.signer:
+        paper = self._acceptance_row(None, hold.record["acceptance_digest"])
+        if paper is None or self._get(paper["operation"]).record_keeper != hold.signer:
             raise Refused("BINDING_MISMATCH", "This is no hold for a purchase of this wallet by its record keeper")
         with self.store.within():
-            self._send_beside(hold)
+            self._send_beside(hold, paper["digest"])
 
-    def _send_beside(self, paper: Verified) -> None:
-        for message in self.store.outbox.about(paper.record["acceptance_digest"]):
+    def _send_beside(self, paper: Verified, name: str) -> None:
+        for message in self.store.outbox.about(name):
             if message.name.startswith("accept:") and not message.finished:
                 self._add_beside(message, paper)
 
@@ -1119,32 +1138,35 @@ class Wallet(Purse):
                  if record["type"] != "wwap.operation" or record["state"] != "refused"}
         return named.pop() if len(named) == 1 else None
 
-    def _compare(self, reply: Verified) -> None:
+    def _compare(self, reply: Verified, paper: Any) -> None:
         """Look for a contradiction with the earlier records of this issuer. Both are kept."""
-        compare = {"wwap.operation": _compare_operations, "wwap.receipt": _compare_receipts}.get(reply.type)
-        if compare is None:
+        if reply.type == "wwap.answer":
             return
         record = reply.record
+        name = paper["digest"]
         rows = self.store.rows("SELECT record FROM replies WHERE acceptance = ? AND type = ? AND issuer = ? "
                                "AND digest != ? ORDER BY id",
-                               (record["acceptance_digest"], reply.type, reply.signer, reply.digest))
+                               (name, reply.type, reply.signer, reply.digest))
         earlier = [_read(row["record"]) for row in rows]
-        if earlier and reply.type == "wwap.receipt":
-            earlier = self._matching_receipts(record["acceptance_digest"], earlier)
+        if not earlier:
+            return
         try:
-            compare(record, earlier)
+            if reply.type == "wwap.receipt":
+                _compare_receipts(record, self._matching_receipts(paper, earlier))
+            else:
+                acceptance = _read(paper["record"]) if paper["record"] is not None else None
+                for other in earlier:
+                    exchange.check_operation_change(other, record, acceptance=acceptance)
         except Contradiction as error:
-            self._report(reply.signer, record["acceptance_digest"], *error.records)
+            self._report(reply.signer, name, *error.records)
             raise
 
-    def _matching_receipts(self, name: str, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _matching_receipts(self, paper: Any, earlier: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Papers or an answer received later can rule out a saved receipt before comparing revisions."""
-        paper = self.store.row("SELECT quote, record FROM acceptances WHERE digest = ?", (name,))
         if paper["quote"] is None:
             return earlier
         quote, acceptance = _read(paper["quote"]), _read(paper["record"])
-        rows = self.store.rows("SELECT digest, record FROM replies WHERE acceptance = ? AND type = 'wwap.answer'", (name,))
-        answers = {row["digest"]: _read(row["record"]) for row in rows}
+        answers = self._named_answers(paper["digest"])
         matching = []
         for receipt in earlier:
             try:
@@ -1184,9 +1206,8 @@ class Wallet(Purse):
         """Keep a verified receipt of the record keeper that breaks its quote as evidence (WIR-036)."""
         if reply.type != "wwap.receipt":
             return
-        row = self.store.row("SELECT quote, record FROM acceptances WHERE digest = ? AND operation = ? "
-                             "AND quote IS NOT NULL", (reply.record["acceptance_digest"], operation))
-        if row is None:
+        row = self._acceptance_row(operation, reply.record["acceptance_digest"])
+        if row is None or row["quote"] is None:
             return
         quote = _read(row["quote"])
         if reply.signer == quote["record_keeper"]:
@@ -1197,7 +1218,7 @@ class Wallet(Purse):
                                         quote, reply.record)
                 self.store.evidence.remember(reply)
             else:
-                answer = self._answer_for(reply.record)
+                answer = self._answer_for(reply.record, row["digest"])
                 if answer and self._note_overcharge(quote, answer, reply.record):
                     self.store.evidence.remember(reply)
 
@@ -1258,7 +1279,7 @@ class Wallet(Purse):
             self._count_refunds(tx, seller, issuer)
         if answers:
             # The receipt can have come before its answer.
-            named = {encoding.digest(answer): answer for answer in answers}
+            named = {name: answer for answer in answers for name in exchange._names(answer)}
             for receipt in receipts:
                 if answer := named.get(receipt["answer_digest"]):
                     quote = None if row["adopted"] else by_digest.get(receipt["acceptance_digest"], pairs[0])[0]
@@ -1416,7 +1437,7 @@ class Wallet(Purse):
 
     def for_acceptance(self, digest: str) -> Operation | None:
         """Find a purchase by the digest of one of its acceptances."""
-        row = self.store.row("SELECT operation FROM acceptances WHERE digest = ?", (digest,))
+        row = self._acceptance_row(None, digest)
         return None if row is None else self._get(row["operation"])
 
     def open_operations(self) -> list[Operation]:
@@ -2483,11 +2504,6 @@ def _in_time(row: Any) -> bool:
 
 def _read(raw: bytes) -> dict[str, Any]:
     return encoding.parse(raw)
-
-
-def _compare_operations(record: Mapping[str, Any], others: Iterable[Mapping[str, Any]]) -> None:
-    for other in others:
-        exchange.check_operation_change(other, record)
 
 
 def _compare_receipts(receipt: Mapping[str, Any], others: Sequence[Mapping[str, Any]]) -> None:
