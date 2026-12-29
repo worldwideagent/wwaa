@@ -1,4 +1,4 @@
-"""Reproduction tests for unbounded thread leak and RuntimeError in _look_up()."""
+"""A slow resolver must leave the application able to report a connection failure."""
 import socket
 import threading
 
@@ -9,24 +9,30 @@ from wwaa.net import Internet
 
 
 def test_hanging_dns_does_not_leak_unbounded_lookup_threads(monkeypatch):
-    """At most 32 lookups run at once in the program; further calls fail with Unreachable saying so."""
+    """The same limit applies across clients, including after the callers timed out."""
     release = threading.Event()
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: release.wait(5.0))
 
+    def wait_for_release(*args, **kwargs):
+        # Keep the first lookups pending until the last caller has checked the limit.
+        release.wait()
+        return []
+
+    first, other = Internet(), Internet()
+    monkeypatch.setattr(socket, "getaddrinfo", wait_for_release)
     try:
         for _ in range(32):
             with pytest.raises(Unreachable):
-                Internet().send("https://hang.example", "manifest", {}, timeout=0.005)
+                first.send("https://hang.example", "manifest", {}, timeout=0.005)
         for _ in range(8):
             with pytest.raises(Unreachable, match="Too many name lookups"):
-                Internet().send("https://hang.example", "manifest", {}, timeout=0.05)
-        leaked = sum(t.name == "wwaa-look-up" for t in threading.enumerate())
-        assert leaked <= 32, f"Leaked {leaked} blocked wwaa-look-up threads"
+                other.send("https://hang.example", "manifest", {}, timeout=0.05)
     finally:
+        waiting = [t for t in threading.enumerate() if t.name == "wwaa-look-up"]
         release.set()
-        for thread in list(threading.enumerate()):
-            if thread.name == "wwaa-look-up":
-                thread.join(2.0)
+        for thread in waiting:
+            thread.join(2.0)
+    assert len(waiting) == 32
+    assert not any(t.is_alive() for t in waiting)
 
 
 def test_thread_exhaustion_during_lookup_raises_unreachable(monkeypatch):
