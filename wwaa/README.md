@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 79d28c7](https://github.com/worldwideagent/wwaa-spec/tree/79d28c7cb31ecad77d957119f95ec3a18a248fc5/standard).
+This checkout uses [WWAP draft fd32abe](https://github.com/worldwideagent/wwaa-spec/tree/fd32abe3b46630925c78e301e98879954cfca6e7/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
