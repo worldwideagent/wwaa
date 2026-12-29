@@ -429,11 +429,13 @@ class Working:
             return []
         ready = []
         for contact in self._sources_of_copies():
+            if self.meeting.patience.waits(contact.node, now):
+                continue
             region = max(own, contact.region, key=lambda r: r.bits)
             state = self._copied.get(contact.node, {})
             for part in ("ordinary", "notices"):
                 prior = state.get(part) if state.get("region") == str(region) else None
-                if not prior or (now - parse_time(prior["at"])).total_seconds() >= prior["wait"]:
+                if not prior or prior.get("unfinished") or (now - parse_time(prior["at"])).total_seconds() >= prior["wait"]:
                     ready.append((contact, region, part))
         return ready
 
@@ -457,18 +459,27 @@ class Working:
             state = self._copied[contact.node] = {"region": str(region)}
         order = (("wwap.notice",),) if notices else _COPY_ORDER
         progress = state.setdefault(part, {"after": [None] * len(order), "wait": 0})
-        progress.update(at=format_time(now), covered=False)
+        progress.update(at=format_time(now), covered=False, unfinished=True)
         self.base.keep(COPIED, contact.node, state)
         named, covered = self.meeting.named(contact), True
         before = self.keeping.holder.following
         for number, types in enumerate(order):
-            if not await self._copy_part(named, region, types, progress, number):
+            result = await self._copy_part(named, region, types, progress, number)
+            if result is None:
+                # No page. Retry after the contact wait (MSH-028), without
+                # starting a new hour-long wait for a finished copy (MSH-036).
+                if self._copied.get(contact.node) is state and self.keeping.holder.following != before:
+                    progress["wait"] = 0
+                    self.base.keep(COPIED, contact.node, state)
+                return
+            if not result:
                 covered = False
             if self.keeping.full:
                 covered = False
                 break
         if self._copied.get(contact.node) is not state:
             return  # An address or region changed while a page was in flight.
+        progress.pop("unfinished")
         progress["covered"] = covered
         progress["at"] = format_time(self.base.now())
         learned = self.keeping.holder.following != before
@@ -477,21 +488,23 @@ class Working:
         if all(state.get(k, {}).get("covered") for k in ("ordinary", "notices")):
             self.coverage.copied(region, contact.node, covers=True, more=False, at=self.base.now())
 
-    async def _copy_part(self, named: Named, own: Region, types: tuple[str, ...], state: Record, number: int) -> bool:
-        """Returns whether everything was copied from a node that answers for the whole region."""
+    async def _copy_part(self, named: Named, own: Region, types: tuple[str, ...], state: Record,
+                         number: int) -> bool | None:
+        """Return coverage for a complete copy, or None for an interrupted page."""
         covered = True
         while True:
             after = state["after"][number]
             # First the names alone. Of what this node has already, nothing is sent again.
             answer = await self.looking.ask(named, question(self.base, own, types, after=after))
             if answer is None:
-                return False
+                return None
             items = [item for item in answer.found["items"] if self._is_missing(item)]
             if len(items) * 4 <= len(answer.found["items"]):
                 for item in items:
-                    self._take(await self.looking.record(named, item["name"]), item["name"])
+                    if not await self._fetch(named, item["name"]):
+                        return None
             elif not await self._copy_page(named, own, types, after, answer.found["items"]):
-                return False
+                return None
             state["after"][number] = answer.found["next"]
             if named.node in self._copied:
                 self.base.keep(COPIED, named.node, self._copied[named.node])
@@ -520,14 +533,21 @@ class Working:
             for record in sorted(answer.records, key=upkeep.copy_first):
                 self._take(record, digest(record))
             for item in answer.found["items"][answer.shown:]:
-                if self._is_missing(item):
-                    self._take(await self.looking.record(named, item["name"]), item["name"])
+                if self._is_missing(item) and not await self._fetch(named, item["name"]):
+                    return False
             left -= len(answer.found["items"])
             after = answer.found["next"]
         return True
 
     def _is_missing(self, item: Mapping[str, Any]) -> bool:
         return item["name"] not in self.keeping.holder and item["name"] not in self._refused
+
+    async def _fetch(self, named: Named, name: str) -> bool:
+        record = await self.looking.record(named, name)
+        if record is None and self.meeting.patience.waits(named.node, self.base.now()):
+            return False  # A busy or unreachable peer says nothing about the record.
+        self._take(record, name)
+        return True
 
     def _take(self, record: Record | None, name: str) -> None:
         if record is None or self.keeping.take(record).status == "refused":

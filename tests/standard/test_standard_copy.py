@@ -1,7 +1,9 @@
 """The bundled copy of the standard and the script that makes it."""
 import importlib.util
 import json
+import re
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -50,6 +52,14 @@ def package(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "VECTORS", vectors)
     monkeypatch.setattr(sync.check_copy, "__defaults__", (data, vectors))
     return data, vectors
+
+
+def test_package_links_to_the_standard_in_the_guide():
+    package = ROOT / "wwaa"
+    project = tomllib.loads((package / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    url = project["urls"]["Specification"]
+    assert re.fullmatch(r"https://github[.]com/worldwideagent/wwaa-spec/tree/[0-9a-f]{40}/standard", url)
+    assert f"]({url})" in (package / "README.md").read_text(encoding="utf-8")
 
 
 def test_the_bundled_copy_is_complete():

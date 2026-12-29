@@ -3,6 +3,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import mesh_network as mn
+import pytest
 from mesh_network import _quick  # noqa: F401
 from wwaa.standard.encoding import digest
 from wwaa.standard.mesh import publishing, rules
@@ -139,6 +140,122 @@ def test_only_the_tenth_busy_copy_turn_fetches_notices_even_across_a_restart():
         assert queries[-1]["types"] == ["wwap.notice"] and queries[-1]["after"] == "after-28"
         net.run(3600)
         assert not core.working._ready_copies()
+
+
+def _copy_from(core, names, ask):
+    core.coverage.own = WHOLE_SPACE
+    peers = [SimpleNamespace(node=name, region=WHOLE_SPACE, live=lambda at: True) for name in names]
+    core.working._sources_of_copies = lambda: peers
+    core.meeting.named = lambda c: Named(c.node, c.region, "group")
+    core.looking.ask = ask
+
+
+def test_a_busy_contact_leaves_the_copy_turn_to_someone_else():
+    with mn.Network(seed=850) as net:
+        core = net.node("directory").make()
+        queries = []
+
+        async def ask(named, body):
+            queries.append((named.node, body["types"]))
+            return SimpleNamespace(found={"items": [], "next": None, "more": False, "covers": True})
+
+        _copy_from(core, ["a", "b"], ask)
+        core.meeting.patience.busy("a", net.now, 40)
+        net.do(core.working._copy())
+        assert len(queries) == 3 and all(node == "b" for node, _ in queries)
+        net.do(core.working._copy())
+        assert queries[3:] == [("b", ["wwap.notice"])]
+        assert not core.working._ready_copies()
+        net.run(40)
+        net.do(core.working._copy())
+        assert len(queries) == 7 and queries[4][0] == "a"
+
+
+def test_a_lost_page_retries_at_the_cursor_after_the_contact_wait():
+    with mn.Network(seed=851) as net:
+        holder = net.node("directory")
+        core = holder.make()
+        queries = []
+
+        async def ask(named, body):
+            queries.append(body["after"])
+            if len(queries) == 2:
+                core.meeting.patience.busy(named.node, net.now, 40)
+                return None
+            return SimpleNamespace(found={"items": [], "next": "first", "more": len(queries) == 1, "covers": True})
+
+        _copy_from(core, ["a"], ask)
+        net.do(core.working._copy())
+        assert queries == [None, "first"]
+        net.run(39)
+        assert not core.working._ready_copies()
+        net.run(1)
+        assert any(part == "ordinary" for _, _, part in core.working._ready_copies())
+        core.base.flush()
+        holder.stop()
+        core = holder.make()
+        _copy_from(core, ["a"], ask)
+        net.do(core.working._copy())
+        assert queries[2:] == ["first", None, None]
+        assert all(part == "notices" for _, _, part in core.working._ready_copies())
+
+
+@pytest.mark.parametrize("stop_at", ["page", "get", "single"])
+def test_a_busy_record_is_still_missing_on_retry(stop_at):
+    with mn.Network(seed=852) as net:
+        core = net.node("directory").make()
+        seen = []
+        item = {"name": "missing", "size": "5"}
+        items = [item]
+        if stop_at == "single":
+            for name in ("old1", "old2", "old3"):
+                core.working._refused[name] = net.now
+                items.append({"name": name, "size": "2"})
+
+        async def ask(named, body):
+            if body["bytes"] and stop_at == "page":
+                core.meeting.patience.busy(named.node, net.now, 40)
+                return None
+            seen.append(body["after"])
+            return SimpleNamespace(found={"items": items, "next": "past", "more": False, "covers": True},
+                                   records=[], shown=0)
+
+        async def missing(named, name):
+            assert name == "missing"
+            core.meeting.patience.busy(named.node, net.now, 40)
+
+        _copy_from(core, ["a"], ask)
+        core.looking.record = missing
+        for _ in range(2):
+            net.do(core.working._copy())
+            assert not core.working._ready_copies()
+            assert core.working._is_missing(item)
+            net.run(40)
+        assert seen == [None] * (4 if stop_at == "get" else 2)
+
+
+def test_a_retry_keeps_the_count_of_empty_copies():
+    with mn.Network(seed=853) as net:
+        core = net.node("directory").make()
+        turns = 0
+
+        async def ask(named, body):
+            nonlocal turns
+            if "wwap.identity" in body["types"]:
+                turns += 1
+                if turns == 3:
+                    core.meeting.patience.busy(named.node, net.now, 40)
+                    return None
+            return SimpleNamespace(found={"items": [], "next": None, "more": False, "covers": True})
+
+        _copy_from(core, ["a"], ask)
+        for wait in (3600, 7200, 40, 14400):
+            net.do(core.working._copy())
+            net.run(wait - 1)
+            assert not any(part == "ordinary" for _, _, part in core.working._ready_copies())
+            net.run(1)
+            assert any(part == "ordinary" for _, _, part in core.working._ready_copies())
+        assert turns == 4
 
 
 def test_a_renewal_is_drawn_from_the_lifetime_of_the_working_key():

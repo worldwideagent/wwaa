@@ -2,7 +2,7 @@
  "document": "WWAP-CORE",
  "document_version": 1,
  "group": "digests",
- "about": "Signed bytes and digests of records, digests of raw bytes and key names. The records here show bytes only and are not complete records.",
+ "about": "The records here show bytes only and are not complete records. Return an object. For record return digest and signed_bytes (lowercase hexadecimal). When algorithm is given, return only digest under that algorithm. For bytes (hexadecimal) return only the raw digest as digest. For public_key (base64url) and suite return only key_id.",
  "cases": [
   {"id": "record", "requirements": ["WIR-011", "WIR-012"], "record": {"type": "wwap.lookup", "version": 1, "nonce": "n", "value": "\u20ac"}, "expect": {"signed_bytes": "777761702e6c6f6f6b75702f31007b226e6f6e6365223a226e222c2274797065223a22777761702e6c6f6f6b7570222c2276616c7565223a22e282ac222c2276657273696f6e223a317d", "digest": "shake256-512:9f634a6f28bfd26f34f06e2a39821e255246550141450d8a90eb515aed7ceccc8a61778e38550c5faa650f75093d42fc7666f6df2d784d85055fc182b62096b3"}},
   {"id": "signatures-do-not-count", "requirements": ["WIR-011", "WIR-012"], "record": {"type": "wwap.lookup", "version": 1, "nonce": "n", "value": "\u20ac", "signatures": [{"suite": "x", "key_id": "y", "value": "z"}]}, "expect": {"signed_bytes": "777761702e6c6f6f6b75702f31007b226e6f6e6365223a226e222c2274797065223a22777761702e6c6f6f6b7570222c2276616c7565223a22e282ac222c2276657273696f6e223a317d", "digest": "shake256-512:9f634a6f28bfd26f34f06e2a39821e255246550141450d8a90eb515aed7ceccc8a61778e38550c5faa650f75093d42fc7666f6df2d784d85055fc182b62096b3"}},

@@ -2,7 +2,7 @@
  "document": "WWAP-CORE",
  "document_version": 1,
  "group": "frames",
- "about": "Whole frames in hexadecimal.",
+ "about": "Read bytes as one whole frame in hexadecimal. Return an object with operation (the numeric code), response (a boolean) and body (the decoded object), or with error (the refusal code). A valid frame carrying a problem still has a body.",
  "cases": [
   {"id": "request", "requirements": ["WIR-045"], "bytes": "57574150532100000000001c7b226e6f7465223a22e282ac222c227265636f7264223a6e756c6c7d", "expect": {"operation": 33, "response": false, "body": {"record": null, "note": "\u20ac"}}},
   {"id": "response", "requirements": ["WIR-045"], "bytes": "57574150532100010000001c7b226e6f7465223a22e282ac222c227265636f7264223a6e756c6c7d", "expect": {"operation": 33, "response": true, "body": {"record": null, "note": "\u20ac"}}},

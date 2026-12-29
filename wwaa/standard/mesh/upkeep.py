@@ -152,9 +152,11 @@ def asks_for_notices(since: int, others_wait: bool) -> bool:
 
 
 def copies_after(brought: Iterable[str]) -> int:
-    """The wait after copying turns that brought `new`, `nothing`, or `more`."""
+    """Copy wait after each turn. A contact's retry delay is separate (MSH-028)."""
     brought = list(brought)
-    return publishing.backoff(what != "nothing" for what in brought) if brought and brought[-1] != "more" else 0
+    if not brought or brought[-1] in ("more", "interrupted"):
+        return 0
+    return publishing.backoff(what != "nothing" for what in brought if what != "interrupted")
 
 
 def checks_after(checks: Iterable[tuple[int, int]]) -> int:
