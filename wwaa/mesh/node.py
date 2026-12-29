@@ -189,7 +189,7 @@ class MeshNode:
     def find(self, topic: str, *, wanted: int = 16, only: Mapping[str, Any] | None = None) -> Findings:
         """Offers under a topic such as `/ops/cryo`, the newest ones that several nodes show.
 
-        `only` narrows them down, for example `{"kinds": ["assistance"], "languages": ["is"]}`.
+        `only` narrows them down, for example `{"kinds": ["answer"], "languages": ["is"]}`.
         `Findings.report` says how many nodes answered. An empty result never proves that there
         is no such offer. Check `Findings.withdrawals` for signed withdrawals and
         `Findings.incomplete` for a lookup limit or a listed record the reader could not get.
@@ -299,7 +299,11 @@ class MeshNode:
     # Offering
 
     def offer(self, listing_id: str, *, topics: Sequence[str], title: str, summary: str = "", **members: Any) -> Record:
-        """Publish an offer, or change the one with this `listing_id`. Everybody can read it, and keep it."""
+        """Publish an offer or change the one with this `listing_id`. Anyone can read and keep it.
+
+        Match the service in your manifest. The default kind is `answer`. Pass `kind="action"`
+        for a service like a reservation or `kind="module"` for a reusable body of facts.
+        """
         return self._do(lambda core: core.offer(listing_id, topics=topics, title=title, summary=summary, **members))
 
     def withdraw(self, listing_id: str) -> Record | None:

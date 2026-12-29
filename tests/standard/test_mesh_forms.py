@@ -29,7 +29,7 @@ def test_another_version_and_a_too_large_record_are_refused():
 
 
 def test_values_of_a_filter_are_sorted():
-    for name, first, second in (("kinds", "assistance", "compute"), ("languages", "de", "en")):
+    for name, first, second in (("kinds", "answer", "module"), ("languages", "de", "en")):
         refused("MALFORMED", question, "/0", extensions={"filter/1": {name: [second, first]}})
         assert question("/0", extensions={"filter/1": {name: [first, second]}})
 

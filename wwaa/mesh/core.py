@@ -653,7 +653,7 @@ class Core:
     # Publishing
 
     async def offer(self, listing_id: str, *, topics: Sequence[str], title: str, summary: str = "",
-                    kind: str = "assistance", **members: Any) -> Record:
+                    kind: str = "answer", **members: Any) -> Record:
         """Publish or change a listing (MSH-010). Every other member has a sensible value."""
         self._may_publish()
         listing = {
