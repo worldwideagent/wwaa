@@ -2,7 +2,7 @@
  "document": "WWAP-CORE",
  "document_version": 1,
  "group": "encoding",
- "about": "Received bytes in hexadecimal, and their canonical bytes or the refusal.",
+ "about": "Read bytes as hexadecimal. Return an object with canonical (the canonical bytes in lowercase hexadecimal) or error (the refusal code).",
  "cases": [
   {"id": "order-and-space", "requirements": ["WIR-001", "WIR-002"], "bytes": "207b20226222203a2031202c20226122203a205b2074727565202c206e756c6c205d207d20", "expect": {"canonical": "7b2261223a5b747275652c6e756c6c5d2c2262223a317d"}},
   {"id": "order-by-utf16", "requirements": ["WIR-001", "WIR-002"], "bytes": "7b22efacb3223a312c22f09f9880223a322c22c3b6223a332c2231223a347d", "expect": {"canonical": "7b2231223a342c22c3b6223a332c22f09f9880223a322c22efacb3223a317d"}},
