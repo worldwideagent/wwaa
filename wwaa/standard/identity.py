@@ -735,7 +735,7 @@ class Memory:
         self.known_at = self.known_at or at
         if asked_at is not None:
             self.known_at = max(self.known_at, asked_at)
-            if self.lost_at is not None and asked_at >= self.lost_at:
+            if self.lost_at is not None and asked_at > self.lost_at:
                 self.lost_at = None
         if sequence is not None and int(sequence) > int(self.sequence or "-1"):
             self.sequence, self.keeps = sequence, tuple(keeps)

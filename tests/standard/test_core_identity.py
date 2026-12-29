@@ -539,6 +539,19 @@ def test_what_was_held_stays_valid_after_its_suite_was_retired():
 
 # What a check of a stored record may say (WIR-023)
 
+def test_after_a_loss_count_from_the_new_question_even_when_answers_cross():
+    memory = identity.Memory(room=1)
+    grant = {"delegation_id": "desk", "identity_sequence": "0", "expires_at": at(300)}
+    memory.receive(NOW, sequence="0", delegations=[grant])
+    memory.lose(after(10))
+    memory.receive(after(11), asked_at=after(10))
+    refused("BUSY", memory.use, "desk", after(11), recent_seconds=30, spend=True)
+    memory.receive(after(13), asked_at=after(12))
+    memory.receive(after(14), asked_at=after(9))
+    assert memory.use("desk", after(42), recent_seconds=30, spend=True) == {"report": "current"}
+    assert memory.use("desk", after(43), recent_seconds=30) == {"report": "as-of", "time": at(12)}
+
+
 def test_an_old_check_is_never_shown_as_current():
     def fail():
         records.require(False, "NOT_AUTHORIZED", "")
