@@ -225,6 +225,48 @@ def test_a_question_and_an_object_travel_with_the_key_that_was_checked(server):
     assert times == 1 and agreement == server.last_agreement
 
 
+def test_cancelling_while_connecting_closes_the_line_without_sending(server):
+    import asyncio
+    from threading import Event
+
+    way = Https()
+    place = {"binding": "https", "address": f"https://{HERE}:{server.port}{server.prefix}", "pins": []}
+    opened, release = asyncio.Event(), Event()
+    lines = []
+    connect = way._open
+
+    async def run():
+        loop = asyncio.get_running_loop()
+
+        def paused(*args):
+            key, agreement, line = connect(*args)
+            lines.append(line)
+            loop.call_soon_threadsafe(opened.set)
+            assert release.wait(15)
+            return key, agreement, line
+
+        way._open = paused
+        task = asyncio.create_task(way.carry(place, "find", {}, pins=[server.pin], seconds=10, check=lambda _: None))
+        await asyncio.wait_for(opened.wait(), 15)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(run())
+        # The worker can finish after the caller and its event loop have gone away.
+        way.close()
+        release.set()
+        way._threads.shutdown(wait=True)
+        assert len(lines) == 1 and lines[0]._socket.fileno() == -1
+        assert not server.heard
+    finally:
+        release.set()
+        way.close()
+        for line in lines:
+            line.close()
+
+
 def test_nothing_is_sent_to_somebody_with_another_key(server):
     with pytest.raises(WrongKey):
         carry(server, "put", {"private": True}, pins=["shake256-512:" + "00" * 64])
