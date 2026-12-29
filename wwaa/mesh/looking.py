@@ -64,7 +64,7 @@ class Findings:
     about a cached offer. A later revision can open the slot again.
     """
     incomplete: bool = False
-    """The node limit stopped the search, or a listed object could not be read."""
+    """The search hit the node limit, missed a listed object or could not save an update."""
 
     def __bool__(self) -> bool:
         return bool(self.records)
@@ -80,8 +80,10 @@ class Findings:
 class _Selection:
     """One choice per slot for both the stopping rule and the result."""
 
-    def __init__(self, sought: Sought):
+    def __init__(self, sought: Sought, keeping: Keeping | None = None):
         self.sought = sought
+        self.keeping = keeping
+        self.unsaved = False
         self.slots: dict[Slot | str, tuple[Record, ...]] = {}
         self.counted: set[Slot | str] = set()
         self.received: set[str] = set()
@@ -113,6 +115,46 @@ class _Selection:
             self.counted.discard(key)
         elif copies[0] is record or digest(copies[0]) == name:
             self.counted.add(key)
+        return len(self.counted) - before
+
+    def reconcile(self) -> int:
+        """An existing mark survives a move or eviction. Recheck it after the last reply."""
+        keeping = self.keeping
+        if keeping is None:
+            return 0
+        before = len(self.counted)
+        now = keeping.base.now()
+        changed = False
+        for slot, copies in list(self.slots.items()):
+            if copies[0]["type"] != LISTING or isinstance(slot, str):
+                continue
+            mark = keeping.holder.marks.get(slot)
+            if mark is None or now >= mark.until:
+                continue  # Looking up a topic should not fill storage with new slots.
+            revision = int(copies[0]["revision"])
+            if revision < mark.revision:
+                self.counted.discard(slot)
+                del self.slots[slot]
+                if (newer := keeping.holder.get(mark.name, now)) is not None:
+                    self.take(newer, local=True)
+                continue
+            if revision == mark.revision and all(digest(r) != mark.name for r in copies):
+                self.counted.discard(slot)
+                if (other := keeping.holder.get(mark.name, now)) is None:
+                    self.unsaved = True
+                    del self.slots[slot]
+                    continue
+                self.take(other, local=True)
+            for record in copies:
+                name = digest(record)
+                if name != mark.name and name not in keeping.holder:
+                    keeping.take(record)
+                    changed = True
+                    # A local refusal can save the mark without keeping the body.
+                    if name not in keeping.holder and keeping.holder.marks[slot].name != name:
+                        self.unsaved = True
+        if changed:
+            keeping.save()
         return len(self.counted) - before
 
     def hear(self, holder: Named, answer: Answer) -> int:
@@ -160,6 +202,7 @@ class Looking:
                 if not asking:
                     if selection is not None:
                         lookup.listings += await selection.read_more(self.record)
+                        lookup.listings += selection.reconcile()
                     # The last answer or a record read by name can take away a result.
                     if lookup.end == "done" and sought.wanted is not None and lookup.listings < sought.wanted:
                         lookup.end = None
@@ -271,12 +314,12 @@ class Looking:
         In a small network, the only copy that others have can be the one of this node. `look_up`
         leaves it out, because a node that publishes has to know what others hold.
         """
-        selection = _Selection(sought)
+        selection = _Selection(sought, self.keeping)
         for record in self.keeping.holder.under(sought.key, sought.types, self.base.now()):
             selection.take(record, local=True)
         lookup = await self.look_up(sought, selection=selection)
         unread = any(item["name"] not in selection.received for _, item in selection.omitted)
-        incomplete = unread or lookup.end == f"{rules.LOOKUP_NODES} asked"
+        incomplete = selection.unsaved or unread or lookup.end == f"{rules.LOOKUP_NODES} asked"
         records, pairs, withdrawals = [], [], []
         for copies in selection.slots.values():
             if not any(_matches(sought, record) for record in copies):

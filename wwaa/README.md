@@ -649,12 +649,19 @@ these steps twice.
 listing ID. A miss alone proves no withdrawal. Another copy of the same
 offer adds nothing. The reader leaves out expired records by its own clock.
 
+If the node already holds a listing, a search can update that slot. A
+withdrawal learned this way still applies after an offline restart. A move
+to a different topic also rules out an older offer under the previous topic,
+even when only the revision mark remains. Searching does not save unrelated
+offers. Applications that keep their own copies still need to update them.
+
 A reply may list names whose records did not fit. The reader asks the
 holders for those records, even when it already has enough offers.
 A withdrawal can send it on to the next directory. The reader attempts
 at most 64 extra reads per topic search. `incomplete` is true if the node
-limit stopped the lookup or a named record could not be retrieved and
-checked. A completed lookup still describes only what the reader found.
+limit stopped the lookup, a named record could not be retrieved and
+checked, or the node could not save an update to a known listing.
+A completed lookup still describes only what the reader found.
 
 The report counts the nodes and address groups that answered. This small
 test can run in one address group and proves no diversity. Before acting
