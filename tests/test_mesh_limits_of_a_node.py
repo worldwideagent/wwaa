@@ -51,7 +51,7 @@ def test_two_hundred_ports_of_a_host_bring_it_five_attempts_a_day():
         node = net.node("node")
         net.start(node)
         try_for(net, node, invented(net, 200), 23)
-        assert len(net.attempts["node", VICTIM]) == rules.HOST_ATTEMPTS == 5
+        assert net.attempts["node", VICTIM] == rules.HOST_ATTEMPTS == 5
 
 
 def test_a_node_that_lives_at_the_host_frees_only_itself():
@@ -65,7 +65,7 @@ def test_a_node_that_lives_at_the_host_frees_only_itself():
         failed = node.core.meeting.attempts.hosts._tried[VICTIM]
         assert len(failed) == rules.HOST_ATTEMPTS + rules.HOST_ATTEMPTS_FOR_A_PROOF == 8
         # The real one was asked all the time, and nobody waited for the others.
-        assert there.id in node.contacts and len(net.attempts["node", VICTIM]) > 100
+        assert there.id in node.contacts and net.attempts["node", VICTIM] > 100
 
 
 def test_ten_nodes_behind_one_address_are_all_reached():
@@ -87,7 +87,7 @@ def test_an_invented_name_at_the_address_of_a_real_node_does_not_become_that_nod
         names = [Choice(Keys(f"invented {number}").identity, (there.place,), frozenset({"a stranger"}))
                  for number in range(50)]
         try_for(net, node, names, 23)
-        assert len(net.attempts["node", VICTIM]) == rules.ADDRESS_ATTEMPTS == 3
+        assert net.attempts["node", VICTIM] == rules.ADDRESS_ATTEMPTS == 3
         assert not node.contacts
 
 
@@ -98,13 +98,13 @@ def test_a_person_frees_the_address_that_they_gave_and_no_other():
         net.run(HOUR)
         meeting = node.core.meeting
         assert meeting._given(there.id, there.place) and not meeting._given(there.id, place(9000))
-        assert len(net.attempts["node", there.ip]) > rules.ADDRESS_ATTEMPTS
+        assert net.attempts["node", there.ip] > rules.ADDRESS_ATTEMPTS
         net.run(24 * HOUR)
         assert not meeting._given(there.id, there.place)
         # From now on it counts like any other address, but the node does not forget it.
-        before = len(net.attempts["node", there.ip])
+        before = net.attempts["node", there.ip]
         net.run(48 * HOUR)
-        assert 1 <= len(net.attempts["node", there.ip]) - before <= 2 * rules.ADDRESS_ATTEMPTS
+        assert 1 <= net.attempts["node", there.ip] - before <= 2 * rules.ADDRESS_ATTEMPTS
         net.start(there)
         net.run(24 * HOUR)
         assert there.id in node.contacts

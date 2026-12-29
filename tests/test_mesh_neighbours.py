@@ -142,10 +142,10 @@ def test_stopping_while_waiting_for_a_peer_preserves_the_minimum_gap():
         core.working._remember()
         assert peer.id in node.contacts
         peer.silent = True
-        before = len(net.attempts[node.name, peer.ip])
+        before = net.attempts[node.name, peer.ip]
         question = net.soon(core.working._check())
         net.run(1)
-        assert len(net.attempts[node.name, peer.ip]) == before + 1
+        assert net.attempts[node.name, peer.ip] == before + 1
         assert not question.done()
         question.cancel()
         node.stop()

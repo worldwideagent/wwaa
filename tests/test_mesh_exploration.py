@@ -160,9 +160,9 @@ def test_after_a_restart_try_a_remembered_silent_peer_before_discovery_once():
         net.run(HOUR)
         work = node.make().working
         work.meeting.introduce(fresh.id, (fresh.place,), "card test")
-        before = len(net.attempts[node.name, peer.ip])
+        before = net.attempts[node.name, peer.ip]
         net.do(work._candidate())
-        assert len(net.attempts[node.name, peer.ip]) > before
+        assert net.attempts[node.name, peer.ip] > before
         assert not net.attempts[node.name, fresh.ip]
         net.run(31)
         net.do(work._candidate())

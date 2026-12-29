@@ -1,11 +1,21 @@
 """What the two MSH-062 recovery measurements count."""
 from mesh_coverage import extent
 from mesh_coverage import measure as lose_half
-from mesh_network import _quick  # noqa: F401
+from mesh_network import Network, _quick  # noqa: F401
 from mesh_reunion import measure as reunite
 
+from wwaa.standard.encoding import canonical
 from wwaa.standard.mesh.names import WHOLE_SPACE, Region
 from wwaa.standard.mesh.rules import MAX_BITS
+
+
+def test_size_estimates_stay_the_same_when_old_records_are_forgotten():
+    with Network() as net:
+        net._size_of.limit = 2
+        first = {"number": "1"}
+        for record in (first, {"number": "22"}, {"number": "333"}, first):
+            assert net.size({"records": [record]}) == 700 + len(canonical(record))
+            assert len(net._size_of._known) <= 2
 
 
 def test_all_keys_including_the_last_one():

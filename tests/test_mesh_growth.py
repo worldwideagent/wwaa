@@ -310,7 +310,7 @@ def test_every_turn_of_a_node_without_contacts_only_tries_candidates():
         net.run(300)
         assert {task for task, _ in done} == {CANDIDATE} and not core.working.timer.hurried
         # The person's address is tried again soon, and not only after 600 seconds.
-        assert 3 <= len(net.attempts["node", gone.ip]) <= 20
+        assert 3 <= net.attempts["node", gone.ip] <= 20
         net.start(gone)
         net.run(600)
         assert node.live == 1 and node.core.status().linked
