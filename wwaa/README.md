@@ -855,6 +855,30 @@ together name regions spanning the entire key space. Check
 `found_covers_true` separately. MSH-037 can still hold back a node's
 assurance that it has finished copying the records for a new region.
 
+### Repeat the loss with six HTTPS listeners
+
+Run this comparison from the checkout with the same dependencies. The
+live program uses six temporary stores, real signatures and the system
+clock. The listeners share one loopback address. The three stops run
+in parallel without a withdrawal. The program reports how long shutdown
+took. Each survivor begins with the upper half of the keys.
+
+```sh
+PYTHONPATH=. python tests/mesh_coverage.py --nodes 6 --bits 1
+PYTHONPATH=. python tests/mesh_live_coverage.py --seconds 180
+PYTHONPATH=. python tests/mesh_live_coverage.py
+```
+
+The middle command is a short check. The last waits twelve real hours
+after the listeners stop. Compare `before` and `stopped` first. The
+minimum should start at 3 and fall to 0, with half the keys uncovered.
+Compare each hourly sample to the simulation before looking at search
+results. Finally, all three survivors ask about both halves. Check
+`found_declared` against 6 and `readers_reaching_all_prefixes` against 3.
+Even if both match, `found_covers_true` can still be zero. This compares
+the timer experiment with HTTPS at one size. It cannot establish behavior
+across independent hosts or address groups.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.
