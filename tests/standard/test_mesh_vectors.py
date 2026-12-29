@@ -292,8 +292,9 @@ def run_finds(case):
         assert holder.offer(of("finds", name), now, signed_by({})).status == "kept"
 
     def evidence(record):
-        size = node.get("evidence", {}).get(record["issuer"])
-        return {} if size is None else {record["issuer"]: size}
+        signer = record["issuer"]
+        sizes = node.get("evidence", {})
+        return {signer: sizes[signer]} if signer in sizes and finding.counts_evidence(question, identity, signer) else {}
 
     page = holder.find(question, now, evidence)
     if "pages" in case:
