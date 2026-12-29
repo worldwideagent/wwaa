@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft a30ea22](https://github.com/worldwideagent/wwaa-spec/tree/a30ea229b3e3bdfa44c0087ccdce42d291dea15c/standard).
+This checkout uses [WWAP draft d5f001a](https://github.com/worldwideagent/wwaa-spec/tree/d5f001ac548da635465d724707313c742dae91db/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -619,6 +619,14 @@ holders take part. With seven stale copies the one fresh copy is at an
 ordinary holder that cannot claim full coverage. Every holder must learn
 the withdrawal and keep it through another restart. The test encodes and
 parses messages. It simulates time, network links and signatures.
+
+The last test leaves the publisher offline. One directory has the
+withdrawal. After five minutes in two groups of four, a single link
+opens between them. Both endpoints still have the old listing. A
+routine contact question can bring the next copy forward when the
+answer's `next` differs from the saved `after` (MSH-036). That alone
+cannot advance the saved position. Only the copy does. The time limit
+in this test applies to this schedule alone.
 
 ## What is not ready
 

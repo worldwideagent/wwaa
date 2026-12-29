@@ -648,6 +648,7 @@ class Working:
         if chosen is None:
             return False
         contact, region = chosen
+        state = prior = None
         if region is None:
             asked = question(self.base, None)
         elif list_of(self.coverage.own, contact.region) == -1:
@@ -656,7 +657,14 @@ class Working:
             asked = question(self.base, region, _FIRST, after=prior["after"][0] if prior else None)
         else:
             asked = question(self.base, region, ("wwap.node",), limit=1)
-        await self.looking.ask(self.meeting.named(contact), asked)
+        answer = await self.looking.ask(self.meeting.named(contact), asked)
+        if (answer and prior and not prior.get("unfinished") and asked["after"] is not None
+                and self._copied.get(contact.node) is state and prior["after"][0] == asked["after"]
+                and answer.found["next"] != asked["after"]):
+            # The contact's order moved. Let task 2 check all priorities from
+            # their saved positions. Task 6 did not copy even the first page.
+            prior["wait"] = 0
+            self.base.keep(COPIED, contact.node, state)
         return True
 
     def _background(self) -> str | None:

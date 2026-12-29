@@ -171,6 +171,58 @@ def test_a_busy_contact_leaves_the_copy_turn_to_someone_else():
         assert len(queries) == 7 and queries[4][0] == "a"
 
 
+@pytest.mark.parametrize("moved", [False, True], ids=["same-address", "new-address"])
+def test_a_contact_answer_does_not_move_the_saved_positions(moved):
+    with mn.Network(seed=854) as net:
+        holder = net.node("directory")
+        position, queries = "before", []
+
+        async def ask(named, body):
+            queries.append((named.node, body["types"], body["after"]))
+            if position is None:
+                return None
+            if moved and position == "changed":
+                await core.network_returned()
+            return SimpleNamespace(found={"items": [], "next": position, "more": False, "covers": True})
+
+        def start():
+            core = holder.make()
+            _copy_from(core, ["a", "b"], ask)
+            work = core.working
+            work._contact = lambda: (work._sources_of_copies()[0], WHOLE_SPACE)
+            return core, work
+
+        core, work = start()
+        for _ in range(4):
+            net.do(work._copy())
+        assert not work._ready_copies()
+        # An unchanged reply or silence cannot count as another copy.
+        for position in ("before", None):
+            net.do(work._ask_contact())
+            assert not work._ready_copies()
+        position = "changed"
+        queries.clear()
+        net.do(work._ask_contact())
+        assert queries == [("a", ["wwap.identity", "wwap.revocation"], "before")]
+        core.base.flush()
+        holder.stop()
+        core, work = start()
+        if moved:
+            # A reply from the old network must not restore discarded positions (MSH-058).
+            assert not work._copied
+            return
+        assert [(c.node, part) for c, _, part in work._ready_copies()] == [("a", "ordinary")]
+        net.do(work._copy())
+        # The question alone cannot move any of the three saved positions.
+        assert [(name, after) for name, _, after in queries[1:]] == [("a", "before")] * 3
+        assert not work._ready_copies()
+        net.run(3599)
+        net.do(work._ask_contact())
+        assert not work._ready_copies()
+        net.run(1)
+        assert len(work._ready_copies()) == 4
+
+
 def test_a_lost_page_retries_at_the_cursor_after_the_contact_wait():
     with mn.Network(seed=851) as net:
         holder = net.node("directory")

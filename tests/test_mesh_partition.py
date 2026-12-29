@@ -7,10 +7,22 @@ from mesh_network import Network, Settings, _quick, digest, listing  # noqa: F40
 @pytest.mark.parametrize("offline", [False, True], ids=["republish", "holders-only"])
 def test_one_newer_withdrawal_wins_over_older_copies(old, offline):
     """The transport and time are simulated. Each message is serialized and parsed."""
-    with Network(seed=106, exact=True) as net:
+    _withdrawal(old, offline)
+
+
+def test_only_one_link_can_bring_back_the_withdrawal():
+    """A lone directory has the withdrawal. The publisher stays offline."""
+    _withdrawal(7, True, bridge=True)
+
+
+def _withdrawal(old, offline, *, bridge=False):
+    with Network(seed=106, exact=True, logs=bridge) as net:
         owner = net.node("publisher")
         holders = [net.node(f"holder-{i}") for i in range(8)]
         left, right = holders[:old], holders[old:]
+        if bridge:
+            # Neither end of the bridge starts with the withdrawal.
+            left, right = holders[:6] + holders[7:], [holders[6]]
         topic = "/demo/sample"
         directories = holders[::2] if offline else holders
         for host in [owner, *holders]:
@@ -22,7 +34,7 @@ def test_one_newer_withdrawal_wins_over_older_copies(old, offline):
             assert net.do(owner.core.join(net.card(host))).reached
 
         def wait_for(record, nodes):
-            # Bound the wait in virtual time. Only eventual propagation is under test.
+            # Bound this scenario in virtual time. The protocol sets no recovery deadline.
             for _ in range(240):
                 if all(n.holds(record) for n in nodes):
                     return
@@ -79,7 +91,16 @@ def test_one_newer_withdrawal_wins_over_older_copies(old, offline):
 
         # Reading a mixed view did not repair the isolated stores.
         assert all(h.holds(offer) and not h.holds(withdrawn) for h in left)
-        if offline:
+        if bridge:
+            # The two halves can copy locally. The other side must retain
+            # the old offer until we open the single link 3 <-> 4.
+            net.split(holders[:4], holders[4:])
+            net.run(300)
+            assert all(h.holds(offer) and not h.holds(withdrawn) for h in holders[:4])
+            assert not holders[4].holds(withdrawn)
+            net.log.clear()
+            net.split(holders[:4], holders[4:], holders[3:5])
+        elif offline:
             # No reader or publisher can relay the withdrawal. In the 7:1
             # split only an ordinary holder has the new revision.
             net.split(holders)
@@ -90,6 +111,15 @@ def test_one_newer_withdrawal_wins_over_older_copies(old, offline):
             net.do(owner.core.network_returned())
         wait_for(withdrawn, holders)
         assert owner.up != offline
+        if bridge:
+            west = {h.name for h in holders[:4]}
+            participants = {h.name for h in holders}
+            crossings = set()
+            for source, target, _, _ in net.log:
+                assert {source, target} <= participants
+                if (source in west) != (target in west):
+                    crossings.add(frozenset([source, target]))
+            assert crossings == {frozenset([holders[3].name, holders[4].name])}
         reopen_holders()
         assert all(h.holds(withdrawn) and not h.holds(offer) for h in holders)
         read("recovered", holders, withdrawn)
