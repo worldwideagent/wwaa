@@ -19,6 +19,7 @@ from ..standard.errors import Refused
 from ..standard.identity import Evidence
 from ..standard.mesh import joining, rules, upkeep
 from ..standard.mesh.bundled import entries
+from ..standard.mesh.carrying import held_set
 from ..standard.mesh.contacts import node_state, read_back_from
 from ..standard.mesh.finding import LISTING, wants_only_listings
 from ..standard.mesh.forms import check, check_question
@@ -595,6 +596,39 @@ class Core:
         if report["class"] == "objection" and reply["state"] == "kept":
             self.working.objection_kept(node, report["about"])
         return reply
+
+    async def collect_parcel(self, mailbox: str, *, wait: int = 0) -> str | None:
+        """Ask one known mailbox. Store a new frame before confirming it, even across a lost reply."""
+        if type(wait) is not int or not 0 <= wait <= 50:
+            raise ValueError("A mailbox wait is between 0 and 50 seconds")
+        node = self.meeting.record_of(mailbox)
+        if node is None or "mailbox" not in node["roles"] or not any(
+                p["binding"] == "https" and p["pins"] for p in node["at"]):
+            raise MeshError("No pinned mailbox is known for this identity.", "Join the mailbox by its card first.")
+        self._look_at_clock()
+        base = self.base
+        asked = question(base, Region.of(key_of("to", base.me)), ("wwap.parcel",),
+                         limit=1, room=1_048_576, wait=wait, sign=True)
+        asked.update(issuer=base.me, audience=mailbox)
+        answer = await self.meeting.talk(mailbox, await self._sign(asked, "ask"))
+        group = self.meeting.proven_group(mailbox)
+        if answer is None or group is None:
+            raise MeshError("No verified mailbox answer arrived.", "Ask again with a fresh question.")
+        if not answer.records:
+            if answer.names:
+                raise MeshError("The mailbox listed a parcel without a current frame.",
+                                "Retry with a fresh question. This node takes only inline frames.")
+            return None
+        parcel = answer.records[0]
+        name = digest(parcel)
+        status = self.parcels.take(parcel, group)
+        base.flush()
+        # A duplicate can mean the previous confirmation was lost. Acknowledge it again.
+        self._look_at_clock()
+        receipt = await self._sign(held_set(base.me, [name], base.now(), state="delivered"), "mesh")
+        await self.meeting.put(mailbox, {"records": [receipt], "objects": [], "receipt": False,
+                                         "evidence": base.evidence.of([base.me]).body()}, private=True)
+        return name if status == "kept" else None
 
     # Looking things up
 

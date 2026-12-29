@@ -263,6 +263,39 @@ class MeshNode:
 
         self._look(leave)
 
+    # Parcels
+
+    def send_parcel(self, to: str, frame: bytes, *, ends: datetime | None = None, seal: str | None = None,
+                    via: str | None = None, readable: bool = False) -> str:
+        """Queue an inline frame and return its name. Delivery is asynchronous.
+
+        The default route is direct. Give `via` only for one agreed mailbox. Unsealed
+        messages require `readable=True` on that route. The caller supplies the complete
+        frame and its earliest expiry. A method name alone does not seal the bytes.
+        """
+        async def send(core: Core) -> str:
+            name = core.parcels.send(to, frame, ends=ends, seal=seal, via=via, readable=readable)
+            await core.parcels.hand_over()
+            return name
+
+        return self._do(send)
+
+    def parcel_receipt(self, name: str, *, carrier: bool = False) -> Record | None:
+        """The signed statement of the recipient or, with `carrier=True`, its mailbox. Neither proves an effect."""
+        return self._look(lambda core: core.parcels.taken(name, carrier=carrier))
+
+    def collect_parcel(self, mailbox: str, *, wait: int = 0) -> str | None:
+        """Wait up to 50 seconds for one new parcel. A duplicate or empty queue returns None."""
+        return self._do(lambda core: core.collect_parcel(mailbox, wait=wait))
+
+    def arrived(self) -> dict[str, bytes]:
+        """Frames awaiting local processing. Check each as untrusted network input."""
+        return self._look(lambda core: core.parcels.arrived())
+
+    def parcel_done(self, name: str) -> None:
+        """Forget the processed frame and keep its name until expiry."""
+        self._look(lambda core: core.parcels.done(name))
+
     # Offering
 
     def offer(self, listing_id: str, *, topics: Sequence[str], title: str, summary: str = "", **members: Any) -> Record:

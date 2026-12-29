@@ -45,7 +45,7 @@ def _time(row: Record, name: str) -> datetime:
 
 @dataclass(frozen=True)
 class Answer:
-    """A checked answer of another node, and the records in it whose signatures are good."""
+    """A checked answer and its verified records. A parcel still contains untrusted bytes."""
     node: str
     found: Record
     """The `wwap.found` record."""
@@ -350,8 +350,12 @@ class Meeting:
 
     async def _ask(self, node: str, record: Record, asked: Record, sources: frozenset[str]) -> Answer | None:
         with self._noting(node) as result:
-            place, carried = await self._send(node, self._usable(record["at"]), "find",
-                                              {"record": asked, "evidence": NO_EVIDENCE}, asked["wait"])
+            at, evidence = self._usable(record["at"]), NO_EVIDENCE
+            if asked["issuer"] is not None:
+                at = [place for place in at if place["pins"]]
+                evidence = self.base.evidence.of([self.base.me]).body()
+            place, carried = await self._send(node, at, "find", {"record": asked, "evidence": evidence},
+                                              asked["wait"])
             answer = self._check(node, asked, carried.body)
             await self._stands(node, place, carried, asked["sign"])
             if node not in self._proven:
@@ -437,6 +441,12 @@ class Meeting:
         good = []
         for item, record in zip(body["record"]["items"], body["with"]):
             if item["name"] not in unexpired:
+                continue
+            if record["type"] == "wwap.parcel":
+                # Only the signed, exact recipient query can return an unsigned parcel.
+                if (asked["sign"] and asked["issuer"] == record["to"] == base.me and asked["audience"] == node
+                        and asked["region"] == str(Region.of(key_of("to", base.me)))):
+                    good.append(record)
                 continue
             try:
                 base.verify(record)

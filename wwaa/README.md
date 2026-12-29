@@ -621,6 +621,62 @@ use per purchase across budgets. A return after the hold ends changes the
 account only. Keep member accounts private. These readers keep no durable
 state, reserve no funds and run no board.
 
+## Leave a public frame for an offline recipient
+
+The three-party [HTTPS test](../tests/test_mesh_delivery.py) uses temporary
+stores, fresh identities and loopback. Run it from the repository root.
+
+```sh
+python -m pytest -q tests/test_mesh_delivery.py tests/test_mesh_pickup.py
+```
+
+The office, sender and reader each have a `MeshNode` on the same private
+mesh. The reader can go offline after sharing its identity. The office
+operator agrees to keep at most four million bytes for that reader.
+Use a reachable HTTPS address and show the operator the participation
+notice before enabling the listener.
+
+```python
+office.take_part(host, listen=host, port=port, agreed=MeshNode.ABOUT_TAKING_PART,
+                 mailboxes={recipient: 4_000_000})
+via, card = office.agent.identity, office.card()
+```
+
+The sender knows the office and supplies one complete frame. In the test
+this is a signed public listing with its evidence. Set `ends` to the
+earliest expiry inside the frame. A readable frame is visible to the office.
+
+```python
+sender.join(card)
+name = sender.send_parcel(recipient, frame, ends=ends, via=via, readable=True)
+proof = sender.parcel_receipt(name, carrier=True)
+```
+
+The sender tries again in the background. A signed carrier receipt says
+only that the office took the parcel. A duplicate reply alone supplies no
+receipt. The sender keeps its own copy until expiry. Omitting `via` uses
+direct delivery. In that case `sender.parcel_receipt(name)` can return the
+recipient's signed statement.
+
+```python
+reader.join(card)
+reader.collect_parcel(via, wait=10)
+for name, raw in reader.arrived().items():
+    verify_and_process_once(name, raw)
+    reader.parcel_done(name)
+```
+
+The reader signs a fresh question and stores a frame before confirming
+receipt to the office. The application supplies `verify_and_process_once`.
+Validate the bytes as network input and commit the effect with the parcel
+name before marking it done. After a crash check `arrived()` even if the
+office has nothing left. A delivery receipt proves no application effect.
+
+This experiment uses a single pinned office and inline frames. It has no
+automatic mailbox selection, file transfer or claim to the full mailbox
+profile. Keep private messages out of the example. Passing a method name
+in `seal` describes bytes already sealed by the caller.
+
 ## Check a withdrawal on three hosts
 
 Run `python -m pytest -q tests/test_mesh_segment.py` for a loopback check.
