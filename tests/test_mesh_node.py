@@ -447,6 +447,23 @@ def test_only_a_signed_objection_can_prove_the_issuer_to_the_private_inbox(net):
             assert owner.report(node, objection, warned=True)["state"] == "kept"
 
 
+def test_a_signed_answer_can_share_its_evidence_with_a_listing(net):
+    with taking_part(net, "desk", directory=True) as desk, MeshNode(agent(net, "reader"), mesh=MESH) as reader:
+        listing = desk.offer("hours", topics=["/example/hours"], title="Open on Sundays")
+        assert reader.join(desk.card()).reached
+        size = len(canonical(listing))
+
+        async def compare(core):
+            for sign, room, enclosed in ((False, size, False), (True, size - 1, False), (True, size, True)):
+                record = question(core.base, Region.parse("/0"), ("wwap.listing",), sign=sign, room=room)
+                reply = await core.meeting.talk(desk.agent.identity, record)
+                assert reply is not None and ("signatures" in reply.found) == sign
+                assert [item["name"] for item in reply.found["items"]] == [digest(listing)]
+                assert reply.records == ((listing,) if enclosed else ())
+
+        reader._do(compare)
+
+
 def test_a_signed_question_names_the_answering_node(net):
     with taking_part(net, "desk") as desk, taking_part(net, "neighbour") as other:
         with MeshNode(agent(net, "reader"), mesh=MESH) as reader:

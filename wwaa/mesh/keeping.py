@@ -13,7 +13,7 @@ from ..standard.identity import Evidence
 from ..standard.mesh import addresses, signing
 from ..standard.mesh.bundled import require
 from ..standard.mesh.carrying import held_set
-from ..standard.mesh.finding import check_destination, found
+from ..standard.mesh.finding import check_destination, counts_evidence, found
 from ..standard.mesh.forms import check, check_question, object_names
 from ..standard.mesh.holding import LISTED, Holder, Page, Result
 from ..standard.mesh.limits import Allowance, AtOnce
@@ -346,10 +346,14 @@ class Keeping:
         mailbox = self.mailbox
         recipient = mailbox.box.recipient(question) if mailbox else None
 
+        def evidence_sizes(record: Record) -> Mapping[str, int]:
+            signer = signer_of(record)[0]
+            return base.evidence.sizes(signer) if counts_evidence(question, base.me, signer) else {}
+
         def read() -> Page:
             if mailbox and recipient:
                 return mailbox.find(question, delete=self.clock_state.delete)
-            return self.holder.page(question, base.now(), self._evidence_sizes)
+            return self.holder.page(question, base.now(), evidence_sizes)
 
         page = read()
         if question["issuer"] is not None:
@@ -382,9 +386,6 @@ class Keeping:
                 raise Refused("BUSY", "This node cannot sign now") from None
             signers.add(base.me)
         return {"record": answer, "with": page.records, "evidence": base.evidence.of(signers).body()}
-
-    def _evidence_sizes(self, record: Record) -> Mapping[str, int]:
-        return self.base.evidence.sizes(signer_of(record)[0])
 
     async def _wait_for_more(self, seconds: int, host: str, group: str, arrival: asyncio.Event) -> None:
         """Hold the question open until something new arrives (MSH-018)."""

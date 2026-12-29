@@ -128,10 +128,14 @@ def _in_region(region: Region, record: Mapping[str, Any], books: Mapping[str, st
     return any(region.contains(Region.of(key_of(*key))) for key in keys)
 
 
-def _bytes_of(body: Mapping[str, Any], asked: str) -> int:
-    """The bytes of the listed records and of their evidence, without that of the answer itself."""
+def counts_evidence(question: Mapping[str, Any], node: str, identity: str) -> bool:
+    """Only a signed answer carries the node's own evidence outside the allowance (MSH-022)."""
+    return not question["sign"] or identity != node
+
+
+def _bytes_of(body: Mapping[str, Any], question: Mapping[str, Any], asked: str) -> int:
     evidence = [record for records in body["evidence"].values() for record in records]
-    needed = [record for record in evidence if (record.get("identity") or digest(record)) != asked]
+    needed = [record for record in evidence if counts_evidence(question, asked, record.get("identity") or digest(record))]
     return sum(len(canonical(record)) for record in (*body["with"], *needed))
 
 
@@ -165,7 +169,7 @@ def check_found(question: Mapping[str, Any], asked: str, body: Any, at: datetime
     agrees(wanted is None or all(item["type"] in wanted for item in answer["items"]),
            "An item has a type that was not asked for")
     agrees(len(there) <= len(answer["items"]), "The answer has more records than items")
-    agrees(_bytes_of(body, asked) <= question["bytes"], "The answer has too many bytes")
+    agrees(_bytes_of(body, question, asked) <= question["bytes"], "The answer has too many bytes")
     known = {**_books_of(there), **(books or {})}
     used = []
     for item, record in zip(answer["items"], there):

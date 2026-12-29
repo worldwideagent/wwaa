@@ -290,10 +290,16 @@ def test_the_evidence_of_listed_records_counts_and_that_of_the_answer_does_not()
             assert finding.check_found(ask, who("host"), body, NOW) == [digest(record)]
         else:
             refused(code, finding.check_found, ask, who("host"), body, NOW)
-    ask, body = answered("host", [record], bytes=len(canonical(record)))
-    body["evidence"]["identity_records"] = [someone]
-    body["record"]["issuer"] = digest(someone)
-    finding.check_found(ask, digest(someone), body, NOW)
+    record["issuer"] = digest(someone)
+    for sign in (True, False):
+        ask, body = answered("host", [record], {"identity_records": [someone]},
+                             sign=sign, bytes=len(canonical(record)))
+        body["record"]["issuer"] = digest(someone)
+        if sign:
+            body["record"] = signed(body["record"])
+            assert finding.check_found(ask, digest(someone), body, NOW) == [digest(record)]
+        else:
+            refused("BINDING_MISMATCH", finding.check_found, ask, digest(someone), body, NOW)
 
 
 def test_a_listed_record_of_a_type_that_nobody_knows_yet_does_not_spoil_the_answer():
