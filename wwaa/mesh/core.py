@@ -126,7 +126,7 @@ class Core:
         self.working = Working(base, self.meeting, self.looking, self.keeping, self.owning,
                                capacity_bits=settings.capacity_bits)
         self.working.first_region_pending = lambda: self.first_region_pending
-        self.parcels = Parcels(base, self.meeting, self.looking)
+        self.parcels = Parcels(base, self.meeting, self.looking, check_clock=self._look_at_clock)
         self.keeping.take_parcel = self.parcels.take
         self.keeping.own_ahead = self._own_ahead
         self.working.before_action = self._look_at_clock
