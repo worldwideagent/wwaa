@@ -136,6 +136,11 @@ def supports_digest(algorithm: str) -> bool:
     return algorithm in _DIGEST_ALGORITHMS
 
 
+def other_digest_algorithms() -> tuple[str, ...]:
+    """Supported ways of naming a record besides the one used for new records."""
+    return tuple(sorted(_DIGEST_ALGORITHMS - {DIGEST_ALGORITHM}))
+
+
 def _digest(data: bytes, algorithm: str) -> str:
     if algorithm not in _DIGEST_ALGORITHMS:
         raise Refused("UNSUPPORTED_SUITE", f"The digest algorithm {algorithm} is not implemented here")

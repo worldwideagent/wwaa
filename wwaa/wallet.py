@@ -1012,8 +1012,7 @@ class Wallet(Purse):
         row = self.store.row("SELECT * FROM acceptances WHERE digest = ?", (name,))
         if row is not None:
             return row if operation is None or row["operation"] == operation else None
-        algorithm = name.partition(":")[0]
-        if algorithm == encoding.DIGEST_ALGORITHM or not encoding.supports_digest(algorithm):
+        if name.partition(":")[0] not in encoding.other_digest_algorithms():
             return None
         rows = (self.store.rows("SELECT * FROM acceptances WHERE record IS NOT NULL") if operation is None
                 else self._papers(operation))
@@ -1027,7 +1026,7 @@ class Wallet(Purse):
         held = self.store.row("SELECT record FROM replies WHERE digest = ? AND type = 'wwap.answer'", (name,))
         if held is not None:
             return _read(held["record"])
-        if name.partition(":")[0] == encoding.DIGEST_ALGORITHM:
+        if name.partition(":")[0] not in encoding.other_digest_algorithms():
             return None
         return self._named_answers(acceptance).get(name)
 

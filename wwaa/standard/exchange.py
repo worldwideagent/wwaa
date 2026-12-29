@@ -19,7 +19,7 @@ from typing import Any, Protocol
 
 from . import data, records
 from .encoding import (DIGEST_ALGORITHM, MAX_RECORD_BYTES, canonical, digest, format_time, parse_time,
-                       raw_digest, supports_digest)
+                       other_digest_algorithms, raw_digest, supports_digest)
 from .errors import Contradiction, Refused
 from .identity import Delegation, Evidence, Known, check_signer, check_statement, gather
 from .records import (CLOCK_DIFFERENCE, Record, asset_of, check_papers, check_period, check_start, counter,
@@ -59,8 +59,7 @@ def _named(name: str, record: Mapping[str, Any]) -> bool:
 
 
 def _names(record: Mapping[str, Any]) -> tuple[str, ...]:
-    return tuple(digest(record, algorithm) for algorithm in ("shake256-512", "test-shake256-512")
-                 if supports_digest(algorithm))
+    return (digest(record), *(digest(record, algorithm) for algorithm in other_digest_algorithms()))
 
 
 def check_content(content: Mapping[str, Any], received: bytes) -> None:
@@ -828,6 +827,10 @@ class Entry:
     shown_by: tuple[str, ...] = ()
     """After a loss: who gave back the records of this operation (WIR-053)."""
 
+    def matches_acceptance(self, name: str) -> bool:
+        """A name on file or one computed from the same acceptance (WIR-013)."""
+        return name == self.acceptance_digest or name in self.acceptance_names
+
     @property
     def price(self) -> int:
         return sum(self.agreed)
@@ -919,7 +922,8 @@ class MemoryBook:
         return self.entries.get((provider, caller, operation_key))
 
     def about(self, name: str) -> list[Entry]:
-        return [entry for entry in self.entries.values() if name in (entry.acceptance_digest, entry.order_digest)]
+        return [entry for entry in self.entries.values()
+                if name == entry.order_digest or entry.matches_acceptance(name)]
 
     def accepted(self, quote_digest: str) -> Entry | None:
         return next((entry for entry in self.entries.values()
@@ -944,7 +948,7 @@ class MemoryBook:
     def remember(self, entry: Entry, *issued: Record) -> None:
         """Keep the exact digests in the decision that issued these records (WIR-038)."""
         for record in issued:
-            _bound(record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+            _bound(entry.matches_acceptance(record["acceptance_digest"]),
                    "Record about a different acceptance")
             self._issued[entry.acceptance_digest, record["type"]] = digest(record)
 
@@ -952,8 +956,10 @@ class MemoryBook:
         return self._issued.get((entry.acceptance_digest, kind))
 
     def quote(self, quote_digest: str) -> Record | None:
-        return self.quotes.get(quote_digest) or next(
-            (quote for quote in self.quotes.values() if _named(quote_digest, quote)), None)
+        found = self.quotes.get(quote_digest)
+        if found is not None or quote_digest.partition(":")[0] not in other_digest_algorithms():
+            return found
+        return next((quote for quote in self.quotes.values() if _named(quote_digest, quote)), None)
 
     def last_quote_end(self, caller: str) -> datetime | None:
         return max((parse_time(quote["expires_at"]) for quote in self.quotes.values()
@@ -1010,8 +1016,17 @@ def _take(book: Book, quote: Mapping[str, Any], caller: str, delegation: Delegat
             "FUNDS_NOT_AVAILABLE", "The balance does not cover the price")
 
 
+def _check_keeper_record(entry: Entry, record: Mapping[str, Any], kind: str) -> None:
+    """Bind a verified receipt or refusal to this purchase (WIR-034, WIR-041)."""
+    _bound(record["type"] == kind and record["issuer"] == entry.record_keeper
+           and record["caller"] == entry.caller and record["operation_key"] == entry.operation_key
+           and (kind != "wwap.receipt" or record["provider"] == entry.provider)
+           and entry.matches_acceptance(record["acceptance_digest"]),
+           "The record does not belong to this reservation")
+
+
 def _same_acceptance(entry: Entry, name: str) -> None:
-    require(name in (entry.acceptance_digest, *entry.acceptance_names), "OPERATION_KEY_CONFLICT",
+    require(entry.matches_acceptance(name), "OPERATION_KEY_CONFLICT",
             "The operation key was used with another acceptance")
 
 
@@ -1258,7 +1273,7 @@ class _Rules(ABC):
         """Take over the amounts of an order from the receipt that goes with its hold (`trade.Hold.receipt`)."""
         entry = self._find(receipt["provider"], receipt["caller"], receipt["operation_key"], at)
         _bound(entry is not None and entry.order_digest is not None and receipt["issuer"] == self.issuer
-               and receipt["acceptance_digest"] == entry.acceptance_digest, "The receipt belongs to no order here")
+               and entry.matches_acceptance(receipt["acceptance_digest"]), "The receipt belongs to no order here")
         entry = _shown(entry, receipt)
         self.book.save(entry)
         return entry
@@ -1389,11 +1404,7 @@ class OperationRules(_Rules):
         if self.needs_keeper(entry) and newest is None:
             raise Refused("BUSY", "No reply yet from the record keeper", retry_after_seconds=60)
         if newest is not None:
-            _bound(newest["type"] == "wwap.receipt" and newest["issuer"] == entry.record_keeper
-                   and newest["provider"] == entry.provider and newest["caller"] == entry.caller
-                   and newest["operation_key"] == entry.operation_key
-                   and newest["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
-                   "The receipt belongs to another operation")
+            _check_keeper_record(entry, newest, "wwap.receipt")
 
     def _may_write(self, entry: Entry, at: datetime) -> None:
         if not self.may_change(entry, at):
@@ -1506,7 +1517,7 @@ class OperationRules(_Rules):
         entry = self.book.find(provider, record["caller" if record["type"] != "wwap.answer" else "audience"],
                                record["operation_key"])
         _bound(entry is not None and provider == self.provider and record["issuer"] == self.provider
-               and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+               and entry.matches_acceptance(record["acceptance_digest"]),
                "This is not a stored record of this provider")
         if record["type"] == "wwap.operation":
             _bound(record["state"] == entry.state and int(record["revision"]) == entry.revision,
@@ -1537,7 +1548,8 @@ class OperationRules(_Rules):
     def _with_answer(self, entry: Entry, answer: Mapping[str, Any] | None) -> Entry:
         if answer is None:
             return replace(entry, answer_stored=True)
-        _bound(answer["issuer"] == self.provider and answer["acceptance_digest"] == entry.acceptance_digest,
+        _bound(answer["issuer"] == self.provider and answer["audience"] == entry.caller
+               and answer["operation_key"] == entry.operation_key and entry.matches_acceptance(answer["acceptance_digest"]),
                "The answer belongs to another operation")
         return replace(entry, answer_stored=True, to_charge=asked_amounts(answer, entry.agreed))
 
@@ -1587,16 +1599,12 @@ class OperationRules(_Rules):
         Even after a delivery deadline an error alone decides nothing. A receipt
         showing a charge counts beside a contradictory refusal. Keep both as evidence.
         """
-        for record in (receipt, refusal):
-            if record is not None:
-                _bound(record["issuer"] == entry.record_keeper and record["caller"] == entry.caller
-                       and record["operation_key"] == entry.operation_key
-                       and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
-                       "The record does not belong to this reservation")
+        if receipt is not None:
+            _check_keeper_record(entry, receipt, "wwap.receipt")
         if refusal is None:
             return False
-        _bound(refusal["type"] == "wwap.operation" and refusal["state"] == "refused",
-               "The keeper has not refused the charge")
+        _check_keeper_record(entry, refusal, "wwap.operation")
+        _bound(refusal["state"] == "refused", "The keeper has not refused the charge")
         return not entry.charged and (receipt is None or not _amount(receipt["charged"]))
 
     @staticmethod
@@ -1609,8 +1617,7 @@ class OperationRules(_Rules):
             _bound(state == "unknown" or alone,
                    "The operation is unknown until the receipt of the record keeper is here")
             return entry
-        _bound(settled["issuer"] == entry.record_keeper and settled["acceptance_digest"] == entry.acceptance_digest,
-               "The record belongs to another operation")
+        _check_keeper_record(entry, settled, "wwap.operation" if receipt is None else "wwap.receipt")
         if receipt is None:
             _bound(settled["state"] == "refused" and state != "ready", "The record keeper has not freed the amount")
             return entry
@@ -1799,12 +1806,15 @@ class RecordKeeperRules(_Rules):
     def _end(self, provider: str, caller: str, about: Mapping[str, Any], at: datetime,
              ended: Mapping[str, Any] | None, code: str | None = None) -> Entry:
         name, operation_key = about["acceptance_digest"], about["operation_key"]
+        entry = self._found(provider, caller, operation_key, at)
         if ended is not None:
+            other = ended["acceptance_digest"]
+            same = name == other or (entry is not None and entry.matches_acceptance(name)
+                                     and entry.matches_acceptance(other))
             _bound(ended["issuer"] == provider and ended["caller"] == caller
-                   and ended["operation_key"] == operation_key and ended["acceptance_digest"] == name,
+                   and ended["operation_key"] == operation_key and same,
                    "The operation of the provider is another one")
             _bound(ended["state"] in ("failed", "refused"), "The provider has not ended the operation")
-        entry = self._found(provider, caller, operation_key, at)
         if entry is None:
             entry = Entry(provider, caller, operation_key, name, "refused", at, at, record_keeper=self.keeper,
                           code=code)
@@ -1850,7 +1860,7 @@ class RecordKeeperRules(_Rules):
         entry = self.book.find(record["provider"] if record["type"] == "wwap.receipt" else record["issuer"],
                                record["caller"], record["operation_key"])
         _bound(entry is not None and record["issuer"] == self.keeper
-               and record["acceptance_digest"] in (entry.acceptance_digest, *entry.acceptance_names),
+               and entry.matches_acceptance(record["acceptance_digest"]),
                "This is not a stored record of this record keeper")
         if record["type"] == "wwap.receipt":
             _bound(entry.receipt_revision > 0

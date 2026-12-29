@@ -788,6 +788,42 @@ def test_a_close_after_the_decision_shows_the_state_and_no_answer(seller, buyer)
     assert (closed["answer"], closed["content"]) == (None, None)
 
 
+def test_an_ordinary_miss_does_not_read_every_sale_or_quote(seller, buyer, monkeypatch):
+    place = seller(checks())
+    quote, acceptance, _ = buyer.buy(place.desk)
+    book = service_module._Book(place.desk)
+    rows = place.store.rows
+
+    def bounded(sql, parameters=()):
+        if any(table in sql for table in ("sales_operations", "sales_quotes")):
+            assert parameters, sql
+        return rows(sql, parameters)
+
+    monkeypatch.setattr(place.store, "rows", bounded)
+    missing = raw_digest(b"No purchase")
+    assert digest(book.quote(digest(quote))) == digest(quote)
+    assert book.quote(missing) is None
+    assert book.about(digest(acceptance))[0].operation_key == acceptance["operation_key"]
+    assert book.about(missing) == []
+
+
+def test_lookup_after_restart_accepts_a_newly_supported_name_for_the_stored_paper(seller, buyer, request):
+    calls = []
+    place = seller(checks(calls=calls))
+    quote, acceptance, first = buyer.buy(place.desk)
+    place.restart()
+    another_name = request.getfixturevalue("another_name")
+    other = another_name(acceptance)
+    found = buyer.lookup(place.desk, acceptance, acceptance_digest=other)
+    assert (found["answer"], found["receipt"]) == (first["answer"], first["receipt"])
+    book = service_module._Book(place.desk)
+    assert book.about(other) == book.about(digest(acceptance))
+    assert digest(book.quote(another_name(quote))) == digest(quote)
+    refused("OPERATION_KEY_CONFLICT", buyer.lookup, place.desk, acceptance,
+            acceptance_digest=another_name(dict(acceptance, operation_key="different")))
+    assert calls == [1] and place.desk.accounts.balance(buyer.id, "test:credit").free == credit("98.00")
+
+
 def test_a_lookup_is_new_fresh_and_by_the_caller(seller, buyer, net):
     place = seller(checks())
     _, acceptance, _ = buyer.buy(place.desk)

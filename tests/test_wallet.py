@@ -12,8 +12,7 @@ import pytest
 
 from test_store import (NOTE, DyingLog, DyingNote, FakeClock, Party, at, crash_everywhere, dying_store, key, limit,
                         needs_fork, published, quick_signatures, refused, reopened, restore, sign)  # noqa: F401
-from wwaa.standard import encoding, exchange, identity, records
-from wwaa.standard.data import schema as record_schema
+from wwaa.standard import exchange, identity, records
 from wwaa.standard.encoding import canonical, digest, parse_time, raw_digest
 from wwaa.standard.errors import Contradiction, Refused
 from wwaa.store import _SEAL, BUYING, FileOwnerLog, Restart, Store, StoreError, Verified
@@ -704,15 +703,6 @@ def test_a_charged_receipt_can_name_the_answer_across_replies(wallet, me, desk, 
     done = apply(wallet, answer, content=b"The north wall.")
     assert done.refused == () and amounts(done.operation) == (200, 0, 0)
     assert wallet.answer(operation) == (answer, b"The north wall.")
-
-
-@pytest.fixture
-def another_name(monkeypatch):
-    """Enable the second name used only in the Core vectors."""
-    name = "test-shake256-512"
-    monkeypatch.setattr(encoding, "_DIGEST_ALGORITHMS", encoding._DIGEST_ALGORITHMS | {name})
-    monkeypatch.setattr(record_schema, "_DIGEST_SIZES", {**record_schema._DIGEST_SIZES, name: 64})
-    return lambda record: digest(record, name)
 
 
 @pytest.mark.parametrize("alternate", ["answer", "receipt", "both"])

@@ -779,6 +779,51 @@ def test_another_party_that_keeps_the_payment_record():
     assert free.finish("ready").state == "ready", "without a price nobody waits for a receipt"
 
 
+def test_answer_under_a_second_name_charges_once(another_name):
+    shop = Shop()
+    shop.accept()
+    accepted = shop.accepted[0]
+    wrong = another_name(dict(accepted, operation_key="other"))
+    refused("BINDING_MISMATCH", shop.finish, "ready", answer=answer(accepted, acceptance_digest=wrong))
+    done = shop.finish("ready", answer=answer(accepted, acceptance_digest=another_name(accepted)))
+    assert done.charged == 100 and shop.free() == 900
+    assert shop.accept() == done and shop.free() == 900
+
+
+@pytest.mark.parametrize("wrong", [{"operation_key": "other"}, {"audience": SOURCE}])
+def test_answer_must_still_name_the_operation_and_caller(wrong):
+    shop = Shop()
+    before = shop.accept()
+    other = answer(shop.accepted[0], **wrong)
+    refused("BINDING_MISMATCH", shop.rules.store_answer, CALLER, "operation-1", NOW, other)
+    refused("BINDING_MISMATCH", shop.finish, "ready", answer=other)
+    assert shop.accept() == before and not before.answer_stored
+
+
+@pytest.mark.parametrize("wrong", [{"operation_key": "other"}, {"caller": SOURCE}, {"provider": SOURCE}])
+def test_the_keepers_receipt_must_still_name_the_operation_and_parties(wrong):
+    shop = Shop(quote(**APART), balance=0)
+    before = shop.accept()
+    other = receipt(shop.accepted[0], issuer=KEEPER, rail="clearing", **wrong)
+    refused("BINDING_MISMATCH", shop.finish, "ready", receipt=other)
+    assert shop.accept() == before and not before.charged
+
+
+@pytest.mark.parametrize("charged", [False, True])
+def test_settle_with_the_keepers_second_name_for_the_acceptance(another_name, charged):
+    shop = Shop(quote(**APART), balance=0)
+    shop.accept()
+    accepted = shop.accepted[0]
+    shop.rules.store_answer(CALLER, "operation-1", NOW)
+    state, field = ("ready", "receipt") if charged else ("failed", "refusal")
+    record = (receipt(accepted, issuer=KEEPER, rail="clearing") if charged else
+              operation(accepted, "refused", issuer=KEEPER))
+    wrong = another_name(dict(accepted, operation_key="other"))
+    refused("BINDING_MISMATCH", shop.finish, state, **{field: dict(record, acceptance_digest=wrong)})
+    settled = shop.finish(state, **{field: dict(record, acceptance_digest=another_name(accepted))})
+    assert settled.state == state and settled.charged == (100 if charged else 0)
+
+
 def test_a_refusal_of_the_record_keeper_lets_the_provider_end_the_operation():
     shop = Shop(quote(**APART), balance=0)
     shop.accept()
@@ -1349,6 +1394,19 @@ def test_a_record_keeper_frees_what_the_provider_gave_up():
     assert (ended.state, ended.code) == ("refused", None), "the caller has closed nothing"
     assert early.reserve() == ended
     assert Bank().close().code == "CLOSED_BY_CALLER"
+
+
+def test_close_can_only_link_different_names_with_the_acceptance_in_hand(another_name):
+    bank = Bank()
+    accepted = bank.accepted[0]
+    ended = operation(accepted, "failed", acceptance_digest=another_name(accepted))
+    refused("BINDING_MISMATCH", bank.close, ended=ended)
+    bank.reserve()
+    wrong = another_name(dict(accepted, operation_key="other"))
+    refused("BINDING_MISMATCH", bank.close, ended=dict(ended, acceptance_digest=wrong))
+    assert bank.free() == 900
+    assert bank.close(ended=ended).state == "refused" and bank.free() == 1000
+    assert bank.close(ended=ended).state == "refused" and bank.free() == 1000
 
 
 def test_a_close_after_the_charge_and_after_the_delivery_time():
