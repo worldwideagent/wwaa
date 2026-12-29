@@ -826,6 +826,8 @@ class Entry:
     """Only for a refusal: it may be deleted after this instant."""
     shown_by: tuple[str, ...] = ()
     """After a loss: who gave back the records of this operation (WIR-053)."""
+    answer_names: tuple[str, ...] = ()
+    """Names of the signed answer stored before a charge (WIR-013, 035)."""
 
     def matches_acceptance(self, name: str) -> bool:
         """A name on file or one computed from the same acceptance (WIR-013)."""
@@ -1534,7 +1536,8 @@ class OperationRules(_Rules):
                      answer: Mapping[str, Any] | None = None) -> Entry:
         """Note that the answer is durable. Call it before any charge begins (WIR-035).
 
-        Pass the signed `answer` when it carries `charge/1`, so that `finish` charges less.
+        Pass the signed `answer` to check its name and each payee's share even if the
+        receipt comes later and `finish` gets only that receipt.
         """
         entry = self._now(self._existing(caller, operation_key, at), at)
         if entry.state in FINAL_STATES:
@@ -1551,7 +1554,8 @@ class OperationRules(_Rules):
         _bound(answer["issuer"] == self.provider and answer["audience"] == entry.caller
                and answer["operation_key"] == entry.operation_key and entry.matches_acceptance(answer["acceptance_digest"]),
                "The answer belongs to another operation")
-        return replace(entry, answer_stored=True, to_charge=asked_amounts(answer, entry.agreed))
+        return replace(entry, answer_stored=True, to_charge=asked_amounts(answer, entry.agreed),
+                       answer_names=_names(answer))
 
     def finish(self, caller: str, operation_key: str, state: str, at: datetime, *, code: str | None = None,
                answer: Mapping[str, Any] | None = None, receipt: Mapping[str, Any] | None = None,
@@ -1574,9 +1578,14 @@ class OperationRules(_Rules):
             entry = self._with_answer(entry, answer)
             entry = replace(entry, answer_in_time=entry.answer_in_time
                             or entry.deliver_until is not None and at < entry.deliver_until)
+        amounts = entry.agreed if entry.to_charge is None else entry.to_charge
         if entry.price and not entry.kept_here:
             entry = self._charged_elsewhere(entry, state, receipt, refusal)
-        amounts = entry.agreed if entry.to_charge is None else entry.to_charge
+            if state == "ready" and entry.answer_names and receipt is not None:
+                _bound(receipt.get("answer_digest") in entry.answer_names, "The receipt belongs to another answer")
+                quote = self.book.quote(entry.quote_digest)
+                _bound(quote is not None, "The stored quote is needed to check the charge")
+                _check_payees(receipt, quote["terms"]["payees"], amounts)
         require(state != "ready" or entry.deliver_until is None or at < entry.deliver_until
                 or entry.answer_in_time or sum(amounts) <= entry.charged, "NOT_AUTHORIZED",
                 "The answer was not stored before the delivery time ended")
@@ -1585,7 +1594,6 @@ class OperationRules(_Rules):
             _bound(state not in FINAL_STATES or (state == "ready") == (entry.charged > 0),
                    "An order is ready when something was released, and has failed otherwise (TRD-008)")
         elif entry.kept_here and state == "ready" and entry.still_chargeable:
-            amounts = entry.agreed if entry.to_charge is None else entry.to_charge
             _bound(entry.charged <= sum(amounts) <= entry.charged + entry.still_chargeable,
                    "The answer charges more than can still be charged")
             entry = replace(entry, charged=sum(amounts), charged_to=amounts, still_chargeable=0)

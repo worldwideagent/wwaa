@@ -824,6 +824,45 @@ def test_settle_with_the_keepers_second_name_for_the_acceptance(another_name, ch
     assert settled.state == state and settled.charged == (100 if charged else 0)
 
 
+def test_a_released_hold_does_not_confirm_an_answer_for_zero(another_name):
+    shop = Shop(quote(payees=BOTH, **APART), balance=0)
+    shop.accept()
+    accepted = shop.accepted[0]
+    stored = answer(accepted, **charging(0, 0))
+    shop.rules.store_answer(CALLER, "operation-1", after(30), stored)
+    before = shop.finish("unknown")
+    closed = receipt(accepted, 0, issuer=KEEPER, rail="clearing")
+    refused("BINDING_MISMATCH", shop.finish, "ready", receipt=closed)
+    other = answer(accepted, data=b"another result", **charging(0, 0))
+    refused("BINDING_MISMATCH", shop.finish, "ready", receipt=dict(closed, answer_digest=another_name(other)))
+    assert shop.accept() == before
+    final = shop.finish("ready", receipt=dict(closed, answer_digest=another_name(stored)))
+    assert (final.state, final.charged, final.still_chargeable) == ("ready", 0, 0)
+
+
+@pytest.mark.parametrize("wrong", ["answer", "payee"])
+@pytest.mark.parametrize("second", [False, True])
+def test_finish_checks_the_answer_stored_before_waiting(another_name, second, wrong):
+    shop = Shop(quote(payees=BOTH, **APART), balance=0)
+    shop.accept()
+    accepted = shop.accepted[0]
+    stored = answer(accepted, **charging(70, 0))
+    name = another_name if second else digest
+    shop.rules.store_answer(CALLER, "operation-1", after(30), stored)
+    before = shop.finish("unknown")
+    # A later call gets just the keeper's receipt. The seller has already stored the answer.
+    shop.rules = OperationRules(PROVIDER, shop.book)
+    right = receipt(accepted, 70, issuer=KEEPER, rail="clearing", answer_digest=name(stored))
+    if wrong == "answer":
+        other = answer(accepted, data=b"another result", **charging(70, 0))
+        bad = dict(right, answer_digest=name(other))
+    else:
+        bad = dict(right, payees=[dict(BOTH[0], amount="69"), dict(BOTH[1], amount="1")])
+    refused("BINDING_MISMATCH", shop.finish, "ready", receipt=bad)
+    assert shop.accept() == before
+    assert shop.finish("ready", receipt=right).charged == 70
+
+
 def test_a_refusal_of_the_record_keeper_lets_the_provider_end_the_operation():
     shop = Shop(quote(**APART), balance=0)
     shop.accept()

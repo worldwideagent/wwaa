@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core_support import GROUPS, cases, named, outcome
+from core_support import GROUPS, VECTORS, cases, named, outcome
 from wwaa.standard import bodies, encoding, exchange, frames, identity, records, restart, suites
 from wwaa.standard.data import schema as record_schema
 from wwaa.standard.errors import Refused
@@ -37,8 +37,10 @@ def signatures(request):
 
 def test_every_group_has_a_test():
     source = Path(__file__).read_text(encoding="utf-8")
-    assert len(GROUPS) == 21 and all(f'cases("{group}")' in source for group in GROUPS)
-    assert sum(len(group["cases"]) for group in GROUPS.values()) == 889
+    index = json.loads((VECTORS.parent / "index.json").read_bytes())
+    expected = {row["file"]: row["cases"] for row in index["files"] if row["file"].startswith("core/")}
+    assert expected and {f"core/{key}.json": len(doc["cases"]) for key, doc in GROUPS.items()} == expected
+    assert all(f'cases("{group}")' in source for group in GROUPS)
     for group in GROUPS.values():
         assert len({case["id"] for case in group["cases"]}) == len(group["cases"])
     assert all(document["document"] == "WWAP-CORE" and document["cases"] for document in GROUPS.values())
@@ -327,7 +329,8 @@ class Provider(Steps):
 
     def store(self, step, at):
         record = self.stored[step.get("of", "acceptance")]
-        entry = self.rules.store_answer(record["caller"], record["operation_key"], at)
+        answer = records.check(self.stored[step["answer"]], "wwap.answer") if "answer" in step else None
+        entry = self.rules.store_answer(record["caller"], record["operation_key"], at, answer)
         return {"state": entry.state}
 
     def finish(self, step, at):
