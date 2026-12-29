@@ -124,6 +124,13 @@ asks the keeper for its decision and keeps the content private in the
 meantime. After a loss of records the seller still has to check with
 the keeper.
 
+If only the buyer can reach the keeper, call `buyer.recover()`. For a
+waiting seller, the buyer can forward a single verified receipt naming
+the answer, with the keeper’s public evidence. It then asks the seller
+for the result of the original purchase. A hold stays pending. If a
+message is lost, call `recover()` again, even after a restart.
+`refresh_payment()` still sends only a lookup.
+
 ## Reading a book
 
 The functions in `wwaa.standard.ledger` are for callers. They do not run a

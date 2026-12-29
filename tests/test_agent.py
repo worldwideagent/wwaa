@@ -1827,6 +1827,28 @@ def test_an_earlier_acceptance_that_was_decided_is_found(net, me, desk):
     assert sums(me) == (200, 0) and len(desk.jobs) == 1
 
 
+def test_a_second_name_must_match_the_requested_attempt(net, me, desk, another_name):
+    operation = taken_late(net, me, desk)
+    first, = operation.earlier_acceptances
+    attempt = operation.acceptance_digest
+
+    def change(method, reply):
+        if method == "lookup":
+            fields = {k: v for k, v in reply["operation"].items() if k not in ("type", "version", "signatures")}
+            fields["acceptance_digest"] = another_name(me._paper(attempt))
+            reply["operation"] = desk.party.sign("wwap.operation", **fields)
+        return reply
+
+    desk.change = change
+    with pytest.raises(NoReply, match="different acceptance"):
+        me._look_up_one(operation, desk.id, first)
+    assert not me.wallet.replies(operation) and sums(me) == (0, 200)
+    attempt = first
+    me._look_up_one(operation, desk.id, first)
+    assert me.result(operation).text == ANSWER.decode()
+    assert sums(me) == (200, 0) and len(desk.jobs) == 1
+
+
 def test_an_earlier_acceptance_that_was_decided_is_closed_as_well(net, me, desk):
     desk.works = False
     closed = me.close_operation(taken_late(net, me, desk))

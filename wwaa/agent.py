@@ -1155,8 +1155,10 @@ class Agent:
         """The quote and the acceptance that took effect (WIR-041), or the newest ones while nobody has said which."""
         for reply in reversed(self.wallet.replies(operation)):
             if reply.get("state") != "refused":
-                row = self.store.row("SELECT record, quote FROM acceptances WHERE digest = ?",
-                                     (reply["acceptance_digest"],))
+                # The wallet already matched this signed reply to one stored acceptance (WIR-013).
+                row = self.store.row("SELECT a.record, a.quote FROM replies r JOIN acceptances a "
+                                     "ON r.acceptance = a.digest WHERE r.digest = ? AND a.operation = ?",
+                                     (digest(reply), operation.id))
                 return {name: None if row[column] is None else encoding.parse(row[column])
                         for name, column in (("quote", "quote"), ("acceptance", "record"))}
         return self.wallet.papers(operation)
@@ -1346,7 +1348,10 @@ class Agent:
         for kind in ("operation", "receipt", "answer"):
             record = reply.get(kind)
             if record is not None and record.get("acceptance_digest") != name:
-                raise NoReply("The lookup returned records for a different acceptance.")
+                # Two attempts can share the operation key. Compare with this exact attempt (WIR-013).
+                paper = self._paper(name)
+                if paper is None or record.get("acceptance_digest") not in exchange._names(paper):
+                    raise NoReply("The lookup returned records for a different acceptance.")
         self._take("lookup", reply)
 
     def _take(self, operation: str, reply: Mapping[str, Any]) -> Operation:
@@ -1692,7 +1697,8 @@ class Agent:
         """Find out what became of every open purchase, and return them as they are now.
 
         Call it after a crash, or when an error names it. It repeats stored messages with the same
-        bytes and buys nothing new.
+        bytes and buys nothing new. If a seller lost the keeper's answer, recovery can
+        show the seller the signed receipt and ask for the original result again.
 
         After a loss of records, or when the agent starts from a backup, it first ends every
         working key that the lost copy had, and for that it needs the passphrase. Then it asks each
@@ -1712,6 +1718,28 @@ class Agent:
             report[:] = [self._now(operation) for operation in report]
             return report
 
+    def _forward_receipt(self, operation: Operation) -> bool:
+        """Help a waiting seller after it lost the keeper's reply (WIR-034, 038, 041)."""
+        keeper, seller = operation.record_keeper, operation.provider
+        if not operation.settled or operation.adopted or seller is None or keeper is None or keeper == seller:
+            return False
+        latest = exchange.newest_receipts(self.wallet.replies(operation, "wwap.receipt"))
+        if len(latest) != 1:
+            return False  # No receipt, or the keeper contradicted itself.
+        receipt = latest[0]
+        if (receipt["issuer"] != keeper or receipt["provider"] != seller or not receipt["answer_digest"]
+                or int(receipt["still_chargeable"]["amount"])):
+            return False
+        try:
+            evidence = self.store.evidence.evidence_of(keeper).body()
+            self._send(seller, "submit", {"record": receipt, "with": [], "objects": [], "evidence": evidence})
+        except (Refused, Unreachable):
+            return False
+        except NoReply:
+            pass
+        # Submit cannot carry the content. Ask for the seller's signed outcome even if its reply was lost.
+        return True
+
     def _recover_one(self, operation: Operation, wait: float) -> Operation:
         with self._alone(operation.need or operation.acceptance_digest):
             operation = self._now(operation)
@@ -1722,6 +1750,13 @@ class Agent:
                 if self._has_all(operation):
                     return operation
             operation, problem = self._pursue(operation, wait)
+            if operation.state == "unknown":
+                # An action can already be unknown before the seller asks for payment.
+                if not operation.settled:
+                    self._ask_record_keeper(operation)
+                    operation = self._now(operation)
+                if self._forward_receipt(operation):
+                    operation, problem = self._pursue(operation, 0)
             ends = self.wallet.charge_ends(operation)
             if problem is not None and not isinstance(problem, _KEEP_OPEN) or \
                     not operation.settled and (ends is None or ends <= self.clock.now()):
