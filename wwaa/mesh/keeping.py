@@ -113,6 +113,7 @@ class Keeping:
         if inbox := base.state("reports"):
             self.inbox.restore(inbox, base.now())
         self._guests_of: Region | None = None
+        self.room_to_copy()  # The operator may have changed the storage limit while the node was off.
 
     # Memory
 
@@ -152,6 +153,7 @@ class Keeping:
             self.base.keep(MARK, canonical(list(slot)).decode(), mark)
         if records:
             self.base.set_state("following", self.holder.following)
+            self.room_to_copy()
 
     def save(self) -> None:
         """Commit local decisions together with all record and mark changes."""
@@ -246,6 +248,17 @@ class Keeping:
         self._sort_guests()
         return self.holder.bytes - self.holder.guest_bytes > self.room
 
+    def room_to_copy(self) -> bool:
+        """Begin a new wait on filling up. Count time with room only from when it returns (MSH-037)."""
+        room = not self.full
+        if room != self.coverage.has_room:
+            if room:
+                self.coverage.store_has_room(self.base.now())
+            else:
+                self.coverage.store_full(self.base.now())
+            self.base.set_state("coverage", self.coverage.state())
+        return room
+
     def _sort_guests(self) -> None:
         """Records of others without a key in the own region go first when the store needs room (MSH-038).
 
@@ -326,6 +339,7 @@ class Keeping:
         region = region_or_none(question["region"])
         names = [contact.node for contact in meeting.contacts]
         base.draw.shuffle(names)
+        self.room_to_copy()
         answer = found(
             question, base.me, format_time(now), items=page.items, following=page.following, more=page.more,
             covers=covers(self.coverage, question, now, directory=self.directory), region=self.coverage.own,

@@ -4,6 +4,7 @@
 of the event loop.
 """
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -13,13 +14,13 @@ from typing import Any
 
 from ..errors import WWAPError
 from ..signing import IdentitySigner, KeysError, Signer, SignerUnreachable, WorkingKeySigner, revoked_from, standing
-from ..standard.encoding import canonical, digest, format_time, new_identifier, parse, parse_time, raw_digest
+from ..standard.encoding import canonical, digest, format_time, new_identifier, parse_time, raw_digest
 from ..standard.errors import Refused
 from ..standard.identity import Evidence
 from ..standard.mesh import joining, rules, upkeep
 from ..standard.mesh.bundled import entries
 from ..standard.mesh.contacts import node_state, read_back_from
-from ..standard.mesh.finding import LISTING
+from ..standard.mesh.finding import LISTING, wants_only_listings
 from ..standard.mesh.forms import check, check_question
 from ..standard.mesh.lookup import Lookup
 from ..standard.mesh.names import Region, check_topic, key_of, region_or_none
@@ -105,10 +106,14 @@ class Core:
         self._watch = upkeep.ClockWatch(_instant(base.state("last")), base.now(), forward())
         region = self._region_now()
         self.meeting = Meeting(base, carrier, region)
-        answered = [contact.answered for contact in self.meeting.contacts]
-        held_back = base.state("held_back")
-        self.coverage = upkeep.Coverage(region, max(answered, default=None), held_back=None if held_back is None else
-                                        [Region.parse(text) for text in held_back])
+        if (saved := base.state("coverage")) is not None:
+            self.coverage = upkeep.Coverage.resume(region, saved)
+        else:
+            # Older stores remember the gaps but have no separate clock for each one.
+            last = max((contact.answered for contact in self.meeting.contacts), default=None)
+            gaps = base.state("held_back")
+            self.coverage = upkeep.Coverage(region, last, held_back=None if gaps is None else
+                                            [Region.parse(text) for text in gaps])
         self.keeping = Keeping(base, self.meeting, self.coverage, self._sign, settings.shares,
                                directory=settings.directory)
         base.evidence.changed = self.keeping.keys_changed
@@ -293,10 +298,22 @@ class Core:
         self._key_problem = None
         return result
 
-    def _contact_answered(self, node: str) -> None:
+    def _contact_answered(self, node: str, asked: Record | None, found: Record | None) -> None:
         now = self.base.now()
-        self.coverage.contact(now)
-        if node in self.meeting.as_of:
+
+        def live(source: str) -> bool:
+            contact = self.meeting.contacts.get(source)
+            return contact is not None and contact.live(now)
+
+        if asked is not None and found is not None and found["covers"] and not wants_only_listings(asked):
+            # Only Working knows when every page and kind is here.
+            self.coverage.copied(Region.parse(asked["region"]), node, more=True, at=now, live=live)
+        else:
+            self.coverage.contact(now, live=live)
+        if self.coverage.copy_due:
+            # The first reply after a long absence can itself be a copy page.
+            self.working.remember_coverage()
+        if found is not None and node in self.meeting.as_of:
             as_of, forward = self.meeting.as_of[node]
             self._watch.heard_from(node, as_of, now, forward)
 
@@ -317,18 +334,23 @@ class Core:
         slot = slot_of(record)
         if slot is None or not self.owning.ahead(record):
             return
-        ahead = {**self.base.state("ahead", {}), canonical(list(slot)).decode(): record["revision"]}
-        self.base.set_state("ahead", ahead)
-        self._from_a_copy()
+        ahead = self.base.state("ahead", {})
+        name = canonical(list(slot)).decode()
+        if int(record["revision"]) <= int(ahead.get(name, 0)):
+            return
+        self.base.set_state("ahead", {**ahead, name: record["revision"]})
+        if not ahead:
+            self._from_a_copy()
 
     def _from_a_copy(self) -> None:
-        self.coverage.hold_back_all()
+        self.coverage.hold_back_all(self.base.now())
+        self.working.remember_coverage()
         self.keeping.new_order()
 
     def confirm_only_copy(self) -> None:
         """The operator has made sure that no second copy of this node runs (MSH-064)."""
         ahead = self.base.state("ahead", {})
-        self.owning.accept_ahead({tuple(parse(name.encode())): int(revision) for name, revision in ahead.items()})
+        self.owning.accept_ahead({tuple(json.loads(name)): int(revision) for name, revision in ahead.items()})
         self.base.set_state("ahead", {})
         self.base.flush()
 
@@ -434,8 +456,10 @@ class Core:
 
     async def _set_region(self, region: Region) -> None:
         self.base.set_state("region", str(region))
-        self.base.flush()
         self.coverage.region_changed(region, self.base.now())
+        self.keeping.room_to_copy()
+        self.working.remember_coverage()
+        self.base.flush()
         self.meeting.region_changed(region)
         await self._publish_node()
 
