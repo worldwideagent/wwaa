@@ -1269,6 +1269,23 @@ def test_a_move_from_a_lost_host_finds_every_purchase(net, make, desk, tmp_path)
         assert ask(me, desk, "Which roof?").paid == credit(200)
 
 
+def test_a_later_lookup_restores_the_documents_missing_from_the_first_reply(net, make, desk, tmp_path):
+    log = FileOwnerLog(tmp_path / "log")
+    original = make(owner_log=log)
+    original.keys.export(tmp_path / EXPORT)
+    desk.documents = [b"Terms of use"]
+    ask(original, desk, approve=lambda quote: True)
+    original.close()
+    desk.documents = []
+    with move(net, tmp_path, owner_log=log) as me:
+        purchase, = me.history()
+        assert not purchase.adopted and me.result(purchase).documents == ()
+        desk.documents = [b"Terms of use"]
+        updated = me.refresh_payment(purchase)
+        assert [doc.text for doc in me.result(updated).documents] == ["Terms of use"]
+        assert len(desk.jobs) == 1 and sums(me) == (200, 0)
+
+
 def test_a_long_list_of_a_partner_is_read_to_its_end(net, make, desk, tmp_path):
     desk.room = 1
     lost, log = lost_host(net, make, desk, tmp_path)
@@ -1277,6 +1294,36 @@ def test_a_long_list_of_a_partner_is_read_to_its_end(net, make, desk, tmp_path):
     shutil.rmtree(tmp_path / "new")
     with move(net, tmp_path, partners=[desk.manifest()]) as me:
         assert me.missing() == [] and len(me.history()) == 2 and sums(me) == (400, 0)
+
+
+@pytest.mark.parametrize("owner_log", [False, True])
+def test_a_lost_host_recovers_a_purchase_listed_under_another_name(
+        net, make, desk, tmp_path, another_name, owner_log):
+    """The seller's list and subsequent lookup use different names for the same signed paper."""
+    _, log = lost_host(net, make, desk, tmp_path)
+    listed = desk.on_open_operations
+    seen = set()
+
+    def list_by_another_name(question, body):
+        reply = listed(question, body)
+        record = reply["record"]
+        fields = {k: v for k, v in record.items() if k not in ("type", "version", "signatures")}
+        for row in fields["operations"]:
+            paper = desk.kept[row["operation_key"]]["acceptance"]
+            row["acceptance_digest"] = another_name(paper)
+            seen.add(row["acceptance_digest"])
+        fields["operations"].sort(key=lambda row: row["acceptance_digest"])
+        return dict(reply, record=desk.party.sign(record["type"], **fields))
+
+    desk.on_open_operations = list_by_another_name
+    options = {"owner_log": log} if owner_log else {"partners": [desk.manifest()]}
+    with move(net, tmp_path, **options) as me:
+        assert len(seen) == len(me.history()) == 2 and sums(me) == (400, 0)
+        for name in seen:
+            purchase = me.wallet.for_acceptance(name)
+            assert not purchase.adopted and not purchase.earlier_acceptances
+            assert me.result(purchase).text == ANSWER.decode()
+        assert not me.missing() and not me.open_operations() and len(desk.jobs) == 2
 
 
 def test_a_partner_that_does_not_apply_the_new_keys_yet_is_asked_again(net, make, desk, tmp_path):

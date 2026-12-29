@@ -1345,16 +1345,23 @@ class Agent:
                                 issued_at=format_time(at))
             return self._send(party, "lookup", {"record": record, "evidence": self._evidence()})
         reply = self._ask_now(send)
+        # A later reply may supply documents missing from the first one (WIR-038).
+        recovered = self._beside(reply, "wwap.acceptance", name)
         for kind in ("operation", "receipt", "answer"):
             record = reply.get(kind)
             if record is not None and record.get("acceptance_digest") != name:
                 # Two attempts can share the operation key. Compare with this exact attempt (WIR-013).
-                paper = self._paper(name)
+                paper = self._paper(name) or recovered
                 if paper is None or record.get("acceptance_digest") not in exchange._names(paper):
                     raise NoReply("The lookup returned records for a different acceptance.")
-        self._take("lookup", reply)
+        self._take("lookup", reply, recovered=recovered)
 
-    def _take(self, operation: str, reply: Mapping[str, Any]) -> Operation:
+    @staticmethod
+    def _beside(reply: Mapping[str, Any], kind: str, name: str) -> dict[str, Any] | None:
+        return next((r for r in reply["with"] if r.get("type") == kind and exchange._named(name, r)), None)
+
+    def _take(self, operation: str, reply: Mapping[str, Any], *,
+              recovered: Mapping[str, Any] | None = None) -> Operation:
         """Verify every record of a reply, and give it to the wallet. Nothing else changes an amount."""
         if operation == "submit":
             items = [record for record in reply["records"] if record.get("type") in ("wwap.operation", "wwap.receipt")]
@@ -1365,8 +1372,11 @@ class Agent:
         verified, refused = [], []
         try:
             self.store.evidence.learn(reply["evidence"])
-            if operation == "lookup":
-                self._take_papers(items, reply)
+            if recovered is not None and items:
+                quote = self._beside(reply, "wwap.quote", str(recovered.get("quote_digest")))
+                if quote is not None:
+                    self.wallet.take_papers(quote, recovered, files=bodies.read_objects(dict(reply)).values(),
+                                            known_extensions=_KNOWN_TERMS)
         except Refused as error:
             raise NoReply(f"The reply cannot be used. {error.detail}.") from error
         for record in items:
@@ -1382,19 +1392,6 @@ class Agent:
             raise NoReply("A part of the reply cannot be used. " +
                           " ".join(f"{one.detail}." for one in (*refused, *applied.refused)))
         return applied.operation
-
-    def _take_papers(self, items: Sequence[Mapping[str, Any]], reply: Mapping[str, Any]) -> None:
-        """The quote and the acceptance of a purchase that came back after a loss (WIR-038)."""
-        for name in {str(item.get("acceptance_digest")) for item in items}:
-            operation = self.wallet.for_acceptance(name)
-            if operation is None or not operation.adopted:
-                continue
-            papers = {digest(record): record for record in reply["with"]}
-            acceptance = papers.get(name)
-            quote = papers.get(str((acceptance or {}).get("quote_digest")))
-            if acceptance is not None and quote is not None:
-                self.wallet.take_papers(quote, acceptance, files=bodies.read_objects(dict(reply)).values(),
-                                        known_extensions=_KNOWN_TERMS)
 
     def _tell_signer(self, operation: Operation, replies: Sequence[Verified], evidence: Mapping[str, Any]) -> None:
         """A signer that counts for itself has to see what the record keeper signed."""
