@@ -32,6 +32,17 @@ _STORED_AGAIN = timedelta(minutes=5)     # How old the stored instant of an answ
 _REMEMBERED = 16_384
 
 
+def _times(**instants: datetime) -> Record:
+    """Keep the old whole-second fields readable. Fractions stay in local memory."""
+    row: Record = {name: format_time(at) for name, at in instants.items()}
+    row.update({name + "_us": at.microsecond for name, at in instants.items() if at.microsecond})
+    return row
+
+
+def _time(row: Record, name: str) -> datetime:
+    return parse_time(row[name]).replace(microsecond=row.get(name + "_us", 0))
+
+
 @dataclass(frozen=True)
 class Answer:
     """A checked answer of another node, and the records in it whose signatures are good."""
@@ -90,8 +101,8 @@ class Meeting:
     def _remembered(self, own: Region | None) -> Contacts:
         there = []
         for node, row in self.base.memory.read(CONTACT):
-            contact = Contact(node, row["group"], region_or_none(row["region"]), parse_time(row["since"]),
-                              parse_time(row["answered"]), frozenset(row["sources"]), row["pinned"],
+            contact = Contact(node, row["group"], region_or_none(row["region"]), _time(row, "since"),
+                              _time(row, "answered"), frozenset(row["sources"]), row["pinned"],
                               tuple(row["at"]))
             self.base.evidence.restore(row["evidence"])
             self.records[node] = row["record"]
@@ -102,10 +113,10 @@ class Meeting:
             there.append(contact)
         former = []
         for node, row in self.base.memory.read(FORMER):
-            former.append(FormerContact(node, row["address"], parse_time(row["since"]), parse_time(row["answered"]),
+            former.append(FormerContact(node, row["address"], _time(row, "since"), _time(row, "answered"),
                                         frozenset(row["sources"])))
         for node, row in self.base.memory.read(PERSON):
-            self.people[node] = Introduction(node, tuple(row["at"]), row["source"], parse_time(row["accepted"]))
+            self.people[node] = Introduction(node, tuple(row["at"]), row["source"], _time(row, "accepted"))
             learn_of(INTRODUCED, self.candidates, node=node, source=row["source"], at=row["at"])
         self._former = {item.node: item for item in former}
         contacts = Contacts(own, there, former)
@@ -113,12 +124,13 @@ class Meeting:
             self.candidates.remove(contact.node)
         return contacts
 
-    def remember(self) -> None:
-        """Hand every change of the contacts to the memory. `Base.flush` writes it."""
+    def remember(self, *, stopping: bool = False) -> None:
+        """Batch changes to the last answer while running. Save the final one on a clean stop."""
         base, there = self.base, {contact.node: contact for contact in self.contacts}
         for node, contact in there.items():
             before = self._stored.get(node)
-            if before is not None and contact.answered - before.answered < _STORED_AGAIN \
+            if before is not None and (not stopping or contact.answered == before.answered) \
+                    and contact.answered - before.answered < _STORED_AGAIN \
                     and replace(before, answered=contact.answered, failures=contact.failures,
                                 unanswered=contact.unanswered) == contact:
                 continue
@@ -126,7 +138,7 @@ class Meeting:
             self._stored[node] = contact
             base.keep(CONTACT, node, {
                 "group": contact.group, "region": None if contact.region is None else str(contact.region),
-                "since": format_time(contact.since), "answered": format_time(contact.answered),
+                **_times(since=contact.since, answered=contact.answered),
                 "sources": sorted(contact.sources), "pinned": contact.pinned, "at": list(contact.at),
                 "address": proven.address, "record": proven.record,
                 "evidence": [*known.identity_records, *known.delegations, *known.revocations]})
@@ -139,8 +151,8 @@ class Meeting:
         for node, item in former.items():
             if self._former.get(node) != item:
                 base.keep(FORMER, node, {
-                    "address": None if item.address is None else dict(item.address), "since": format_time(item.since),
-                    "answered": format_time(item.answered), "sources": sorted(item.sources)})
+                    "address": None if item.address is None else dict(item.address), "sources": sorted(item.sources),
+                    **_times(since=item.since, answered=item.answered)})
         for node in self._former.keys() - former.keys():
             base.keep(FORMER, node, None)
         self._former = former
@@ -192,13 +204,20 @@ class Meeting:
             return
         item = Introduction(node, tuple(dict(place) for place in at), source, self.base.now())
         self.people[node] = item
-        self.base.keep(PERSON, node, {"at": list(item.at), "source": source, "accepted": format_time(item.accepted)})
+        self.base.keep(PERSON, node, {"at": list(item.at), "source": source, **_times(accepted=item.accepted)})
         contact = self.contacts.get(node)
         if contact is not None:
             self.contacts.offer(replace(contact, sources=contact.sources | {source}))
         else:
             self._take(INTRODUCED, node=node, source=source, at=item.at)
         self.patience.answered(node)
+
+    def other_addresses(self, node: str, known: Sequence[Mapping[str, Any]]) -> tuple[Mapping[str, Any], ...]:
+        """A fresh introduction is a place to try. It still needs proof there."""
+        person = self.people.get(node)
+        if person is None or not person.fresh(self.base.now()):
+            return ()
+        return tuple(place for place in person.at if not any(_same(place, old) for old in known))
 
     def forget_people(self) -> None:
         """Drop introductions that led to nobody for a month."""
@@ -309,9 +328,15 @@ class Meeting:
 
         `at` and `sources` are for a node that was only named so far.
         """
-        if self.patience.waits(node, self.base.now()):
+        now = self.base.now()
+        if self.patience.waits(node, now):
             return None
         record = self.record_of(node)
+        contact = self.contacts.get(node)
+        if (contact is not None and (contact.failures or not contact.live(now))
+                and (other := self.other_addresses(node, contact.at))):
+            # Prove the new route before sending the original question. Keep the old fallback.
+            at, record = other + contact.at, None
         if record is None or not self._can_prove_by_pin(node, record):
             if not await self.meet(Choice(node, tuple(at), sources)):
                 return None
@@ -460,9 +485,10 @@ class Meeting:
         node, base = who.node, self.base
         if self.patience.waits(node, base.now(), busy_only=who.former) or node == base.me:
             return False
+        at = self.other_addresses(node, who.at) + who.at if who.former else who.at
         asked = question(base, Region.of(key_of("id", node)), ("wwap.node",), room=rules.ACTION_BYTES)
         with self._noting(node, who.candidate) as result:
-            place, carried = await self._send(node, self._usable({**place, "pins": ()} for place in who.at), "find",
+            place, carried = await self._send(node, self._usable({**place, "pins": ()} for place in at), "find",
                                               {"record": asked, "evidence": NO_EVIDENCE})
             answer = self._check(node, asked, carried.body)
             record = self._introduced_by(answer, node, place)

@@ -210,8 +210,8 @@ class Working:
             there.add(EXPLORE)
         return there
 
-    def _remember(self) -> None:
-        self.meeting.remember()
+    def _remember(self, *, stopping: bool = False) -> None:
+        self.meeting.remember(stopping=stopping)
         self.keeping.remember()
         self.remember_coverage()
         self.base.flush()
@@ -250,7 +250,7 @@ class Working:
     async def stop(self) -> None:
         for task in self._tasks.values():
             await task.stop()
-        self._remember()
+        self._remember(stopping=True)
 
     # Publishing and reading back, MSH-035
 

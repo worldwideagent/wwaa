@@ -1,10 +1,47 @@
-"""The observations that count for keeping a contact (MSH-032, MSH-036)."""
+"""The observations that count for keeping a contact (MSH-027, MSH-029, MSH-032, MSH-036)."""
+from datetime import timedelta
 
 import pytest
 from mesh_network import Network, _quick  # noqa: F401
 from wwaa.mesh.base import question
+from wwaa.mesh.memory import CONTACT, PERSON
 from wwaa.standard.encoding import digest
 from wwaa.standard.errors import Refused
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_stopping_keeps_the_last_reply_until_the_same_instant(later):
+    with Network(seed=132) as net:
+        node, peer = net.node("reader", reader=True), net.node("source")
+        net.start(peer)
+        net.run(0.25)
+        core = node.make()
+        core.meeting.introduce(peer.id, (peer.place,), "card one")
+        assert net.do(core._try(peer.id, (peer.place,), "card one"))
+        core.working._remember()
+        if later:
+            net.run(90)  # Within the five minutes between ordinary writes.
+            assert net.do(core.meeting.talk(peer.id, question(core.base, None)))
+        contact = core.meeting.contacts.get(peer.id)
+        given = core.meeting.people[peer.id]
+        net.do(core.stop())
+
+        restored = node.make().meeting
+        after = restored.contacts.get(peer.id)
+        end = contact.answered + timedelta(minutes=30)
+        assert after.live(end - timedelta(microseconds=1))
+        assert not after.live(end)
+        assert after.since == contact.since
+        assert restored.people[peer.id].accepted == given.accepted
+
+        # Earlier stores have only the whole seconds. They still reopen.
+        for kind in (CONTACT, PERSON):
+            row = node.memory.entries[kind, peer.id]
+            for name in ("since_us", "answered_us", "accepted_us"):
+                row.pop(name, None)
+        earlier = node.make().meeting
+        assert earlier.contacts.get(peer.id).answered == contact.answered.replace(microsecond=0)
+        assert earlier.people[peer.id].accepted == given.accepted.replace(microsecond=0)
 
 
 @pytest.mark.parametrize("code", ["BUSY", "NOT_HELD", "NOT_WANTED"])
@@ -77,14 +114,13 @@ def test_a_busy_named_node_keeps_its_place_and_can_be_reached_after_the_wait():
 
 
 def test_former_contacts_keep_their_order_and_age_when_reopened(monkeypatch):
-    from datetime import timedelta
-
     from wwaa.standard.mesh import rules
     from wwaa.standard.mesh.contacts import Contact
 
     monkeypatch.setattr(rules, "FORMER_CONTACTS", 4)
     with Network(seed=133) as net:
         node = net.node("reader")
+        net.run(0.125)
         for i, days in enumerate((50, 40, 40, 1, 0, 0)):
             work = node.make().working
             old = Contact(str(i), "group", None, net.now - timedelta(days=days), net.now, at=(node.place,))
@@ -94,5 +130,6 @@ def test_former_contacts_keep_their_order_and_age_when_reopened(monkeypatch):
             net.run(1)
         known = node.make().meeting.contacts
         assert [item.node for item in known.former] == ["0", "2", "4", "5"]
+        assert known.former[0].since.microsecond == 125000
         assert known.former[0].address == node.place
         assert known.former[0].answered - known.former[0].since == timedelta(days=50)
