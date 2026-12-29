@@ -644,7 +644,8 @@ def test_balances(case):
         balance.advance(at)
         if action == "taken_back":
             item = step["paper"]
-            balance.take_back(item["name"], item["digest"], item["for"], int(item["amount"]), at)
+            issued = parse_time(item["issued_at"]) if "issued_at" in item else at
+            balance.take_back(item["name"], item["digest"], item["for"], int(item["amount"]), issued)
         elif action == "spend":
             balance.spend(int(step["amount"]))
         elif action == "let_use":
