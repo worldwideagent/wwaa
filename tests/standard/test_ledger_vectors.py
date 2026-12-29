@@ -406,6 +406,8 @@ def restart(case):
                 self.value = json.loads(text)
                 return True
 
+        if case["accepted"] is None:
+            assert case["wanted"] == notes.initial({"term": case["wanted"]["term"]})
         place = Place()
         released = notes.publish(place, case["accepted"], case["wanted"])
         return {"leaves": released, "place": place.value}

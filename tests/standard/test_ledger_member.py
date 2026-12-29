@@ -121,6 +121,18 @@ def test_signed_rescue_requires_one_exact_approval_and_both_groups(tmp_path):
         assert notes.publish(places[voter.identity], initial, voter.note())
         seen.append(sign(voter.identity, kind))
     before = group[2].note()
+    # This backup predates the first vote. A newer note requires the same
+    # record in this round and another review before a new signature.
+    observed = json.loads(places[group[2].identity].read())
+    assert notes.may_sign(initial, initial, observed) == ("rescue", "rescue-seen")
+    reread = rescue.Standby.from_note(group[2].identity, halted, observed, verify=verify)
+    assert reread.lock_proof is None and reread.note() == before
+    with pytest.raises(rescue.LaterRound):
+        reread.propose(other, number, proposer, start, at, stops=[], ready=[], consents=[])
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        reread.lock(term, number, start, at, seen)
+    assert reread.propose(term, number, proposer, start, at, stops=stops, **papers) == "rescue-seen"
+    group[2] = reread
     partial = deepcopy(seen[:2])
     with pytest.raises(Refused, match="EVIDENCE_MISSING"):
         group[2].lock(term, number, start, at, [*partial, partial[0]])
@@ -134,6 +146,51 @@ def test_signed_rescue_requires_one_exact_approval_and_both_groups(tmp_path):
         locked.append(sign(voter.identity, kind))
         assert json.loads(joining[voter.identity].read()) == notes.initial(term)
         assert not notes.publish(places[voter.identity], None, initial)
+
+    # Restore the lock after the standby consented to join the proposed
+    # term. That term's empty note says nothing about votes in this one.
+    name = group[0].identity
+    saved = json.loads(places[name].read())
+    evidence = group[0].lock_proof
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        rescue.Standby.from_note(name, halted, None, verify=verify)
+    with pytest.raises(Refused, match="BINDING_MISMATCH"):
+        rescue.Standby.from_note(name, halted, json.loads(joining[name].read()), verify=verify)
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        rescue.Standby.from_note(name, halted, saved, verify=verify)
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        rescue.Standby.from_note(name, halted, saved, verify=verify,
+                                 proof=dict(evidence, cosigns=[seen[1], seen[2], seen[1]]))
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        rescue.Standby.from_note(name, halted, saved, verify=lambda vote: None if vote == seen[0] else verify(vote),
+                                 proof=evidence)
+    with pytest.raises(Refused, match="BINDING_MISMATCH"):
+        rescue.Standby.from_note(name, halted, saved, verify=verify, proof=dict(evidence, record=other))
+    again = rescue.Standby.from_note(name, halted, saved, verify=verify, proof=evidence)
+    evidence["cosigns"].clear()
+    assert again.note() == saved and again.lock_proof == group[0].lock_proof
+    with pytest.raises(rescue.LaterRound):
+        again.propose(other, number, proposer, start, at, stops=[], **papers)
+    with pytest.raises(rescue.LaterRound):
+        again.propose(term, number - 1, proposer, start, at, stops=[], **papers)
+    later = at + timedelta(seconds=halted["silent_seconds"])
+    leader = standby[(number + 1) % len(standby)]
+    with pytest.raises(member.Behind) as blocked:
+        again.propose(other, number + 1, leader, start, later, stops=[], ready=[], consents=[])
+    assert blocked.value.reply == group[0].lock_proof
+    # The note is a constraint. It does not replace local review or give
+    # a fresh vote for this round, even with a signed quorum.
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        again.lock(term, number, start, at, seen)
+    with pytest.raises(Refused, match="BUSY"):
+        again.propose(term, number, proposer, start, at, stops=stops, ready=ready, consents=consents)
+    assert again.propose(term, number, proposer, start, at, stops=[], ready=[], consents=[],
+                         approval=approved) == "rescue-seen"
+    with pytest.raises(Refused, match="EVIDENCE_MISSING"):
+        again.lock(term, number, start, at, seen[1:])
+    assert again.lock(term, number, start, at, seen[:1]) == "rescue"
+    assert again.note() == saved
+
     proof = dict(entry=None, tiles=None, old_cosigns=stops, standby_cosigns=locked)
     with pytest.raises(Refused, match="NOT_AUTHORIZED"):
         rescue.accept(votes[3], term, consents, dict(proof, standby_cosigns=locked[:2]))
