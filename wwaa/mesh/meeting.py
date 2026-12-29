@@ -402,7 +402,7 @@ class Meeting:
     def _check(self, node: str, asked: Record, body: Any) -> Answer:
         """Check an answer, learn the evidence in it, and leave out the records that do not verify."""
         base = self.base
-        check_found(asked, node, body, base.now())
+        unexpired = set(check_found(asked, node, body, base.now()))
         there = [record for record in body["with"] if record["type"] in _IDENTITY]
         parts = [Evidence.from_body(body["evidence"])]
         if there:
@@ -410,7 +410,9 @@ class Meeting:
                                     ("wwap.identity", "wwap.delegation", "wwap.revocation"))))
         base.evidence.learn(joined(*parts) if len(parts) > 1 else parts[0])
         good = []
-        for record in body["with"]:
+        for item, record in zip(body["record"]["items"], body["with"]):
+            if item["name"] not in unexpired:
+                continue
             try:
                 base.verify(record)
             except (Refused, ValueError):

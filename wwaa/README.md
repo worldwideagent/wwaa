@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 6a8b47d](https://github.com/worldwideagent/wwaa-spec/tree/6a8b47d2c14c895be3274897a96b001b736b9349/standard).
+This checkout uses [WWAP draft 92ad855](https://github.com/worldwideagent/wwaa-spec/tree/92ad85565131b0fc909a2143241bc92106a73831/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -40,7 +40,7 @@ not imply that this SDK implements the corresponding service.
 | --- | ---: | --- |
 | Core | 878 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
-| Mesh | 1,301 | Publication, copying, discovery, withdrawals, reports and local choices |
+| Mesh | 1,303 | Publication, copying, discovery, withdrawals, reports and local choices |
 | Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 | Liquidity | 230 | Groups, balance lots, coverage, work, prices, unmet demand, reporting periods and revisions |
 | Market | 675 | Calls, offers, results, draws, budgets, postings and evidence |
@@ -56,7 +56,7 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,282 inputs once.
+also run after serialization. The table counts each of the 5,284 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
@@ -646,10 +646,19 @@ these steps twice.
 
 `find(topic).records` lists active offers. A signed higher revision in
 `find(topic).withdrawals` retires a cached offer of the same issuer and
-listing ID. A miss alone proves no withdrawal. Check the report for how
-many nodes and address groups answered. This small test can run in one
-address group and proves no diversity. Before acting on a listing, check
-with its issuer as MSH-033 requires.
+listing ID. A miss alone proves no withdrawal. Another copy of the same
+offer adds nothing. The reader leaves out expired records by its own clock.
+
+A reply may list names whose records did not fit. The reader asks the
+holders for those records, even when it already has enough offers.
+A withdrawal can send it on to the next directory. The reader attempts
+at most 64 extra reads per topic search. `incomplete` is true if the node
+limit stopped the lookup or a named record could not be retrieved and
+checked. A completed lookup still describes only what the reader found.
+
+The report counts the nodes and address groups that answered. This small
+test can run in one address group and proves no diversity. Before acting
+on a listing, check with its issuer as MSH-033 requires.
 
 To reproduce a split, run `python -m pytest -q tests/test_mesh_partition.py`.
 Eight holders in eight address groups keep the offer. Cut off three or
