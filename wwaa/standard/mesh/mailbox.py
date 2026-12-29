@@ -53,6 +53,7 @@ class _Parcel:
 @dataclass
 class _Box:
     space: int
+    following: int = 0   # Positions belong to one recipient. Other deliveries leave no gaps here.
     parcels: dict[str, _Parcel] = field(default_factory=dict)                   # by name, in the order of arrival
     delivered: dict[str, dict[str, datetime]] = field(default_factory=dict)     # names and their ends, by group
 
@@ -72,17 +73,10 @@ class _Box:
         self.delivered = {group: names for group, names in left.items() if names}
 
     def deliver(self, name: str) -> bool:
-        """The recipient has this parcel. Its name stays, so that it is not taken again.
-
-        Names cost a sender nearly nothing. When there are too many, the oldest one of the
-        address group with the most goes, so nobody can block the box or push out others.
-        """
+        """The recipient has this parcel. Keep its name until expiry (MSH-046)."""
         parcel = self.parcels.pop(name, None)
         if parcel is None:
             return False
-        if sum(map(len, self.delivered.values())) >= rules.PARCELS_REMEMBERED:
-            most = max(self.delivered, key=lambda group: len(self.delivered[group]))
-            del self.delivered[most][next(iter(self.delivered[most]))]
         self.delivered.setdefault(parcel.group, {})[name] = parcel.ends
         return True
 
@@ -108,7 +102,6 @@ class Mailbox:
         self.order, self.mesh = order, mesh
         self._boxes = {name: _Box(size) for name, size in space.items()}
         self._regions = {Region.of(key_of("to", name)): name for name in space}
-        self._next = 0
 
     def deliver(self, parcel: Record, group: str, at: datetime) -> str:
         """Take a parcel that came from this address group. Returns `kept` or `known`.
@@ -123,12 +116,14 @@ class Mailbox:
         name, size = digest(parcel), len(canonical(parcel))
         if box.took(name):
             return "known"
-        fits = (box.used() + size <= box.space
+        # Reserve the name on arrival. A confirmation must never evict an earlier name.
+        names = len(box.parcels) + sum(map(len, box.delivered.values()))
+        fits = (names < rules.PARCELS_REMEMBERED and box.used() + size <= box.space
                 and (box.used(group) + size) * rules.MAILBOX_PART_OF_ONE_GROUP <= box.space)
         require(fits, "BUSY", "There is no space for this parcel")
-        box.parcels[name] = _Parcel(parcel, group, size, self._next, parse_time(parcel["expires_at"]),
+        box.parcels[name] = _Parcel(parcel, group, size, box.following, parse_time(parcel["expires_at"]),
                                     first_parts(parcel["file"]))
-        self._next += 1
+        box.following += 1
         return "kept"
 
     def deliver_object(self, raw: bytes, at: datetime) -> str:
@@ -187,7 +182,7 @@ class Mailbox:
             if room < 0:
                 break
             fitting.append(parcel.record)
-        after = chosen[-1].position + 1 if more else max(start, self._next)
+        after = chosen[-1].position + 1 if more else max(start, box.following)
         return Page([item_of(parcel.record) for parcel in chosen], fitting,
                     next_of(self.order, after, question), more)
 

@@ -207,6 +207,17 @@ def test_a_mailbox_gives_parcels_to_their_recipient_in_pages():
     refused("NOT_WANTED", box.deliver, parcel(to="carol"), "g", NOW)
 
 
+def test_each_recipient_has_its_own_positions():
+    box = mailbox.Mailbox({who("bob"): 100_000, who("carol"): 100_000}, order="o1")
+    assert box.deliver(parcel(1), "a", NOW) == "kept"
+    after = box.find(box_question(), NOW).following
+    assert box.deliver(parcel(2, to="carol"), "a", NOW) == "kept"
+    empty = box.find(box_question(after=after), NOW)
+    assert empty.items == [] and empty.following == after
+    assert box.deliver(parcel(3), "b", NOW) == "kept"
+    assert box.find(box_question(after=after), NOW).records == [parcel(3)]
+
+
 def test_a_received_parcel_goes_and_does_not_come_back():
     box, sent = mailbox.Mailbox({who("bob"): 100_000}, order="o1"), [parcel(number) for number in range(4)]
     for number, item in enumerate(sent):
