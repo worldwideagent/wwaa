@@ -259,7 +259,7 @@ class _Papers(NamedTuple):
 # Storage
 
 _TUPLES = frozenset({"parties", "asset", "agreed", "charged_to", "to_charge", "shown_by", "acceptance_names",
-                     "working_keys"})
+                     "answer_names", "working_keys"})
 _DATES = frozenset({"decided_at", "recorded_at", "booked_at", "deliver_until", "keep_until", "pause_ended",
                     "pause_hour"})
 
@@ -327,7 +327,12 @@ class _Book:
 
     def find(self, provider: str, caller: str, operation_key: str) -> Entry | None:
         row = self.row(provider, caller, operation_key)
-        return None if row is None else self._with_names(row)
+        if row is None:
+            return None
+        entry = self._with_names(row)
+        if row["answer"] is not None and (not entry.answer_names or other_digest_algorithms()):
+            return replace(entry, answer_names=exchange._names(_load(row["answer"])))
+        return entry
 
     def stored_digest(self, entry: Entry, kind: str) -> str | None:
         row = self.row(entry.provider, entry.caller, entry.operation_key)
@@ -356,6 +361,10 @@ class _Book:
 
     def quote(self, quote_digest: str) -> Record | None:
         row = self.store.row("SELECT record FROM sales_quotes WHERE digest = ?", (quote_digest,))
+        if row is None:
+            # A sale keeps its terms after the offer expires. A late receipt must still match its payees.
+            row = self.store.row("SELECT quote AS record FROM sales_operations WHERE quote_digest = ? "
+                                 "AND state != 'refused' AND quote IS NOT NULL LIMIT 1", (quote_digest,))
         if row is not None:
             return _load(row["record"])
         if quote_digest.partition(":")[0] not in other_digest_algorithms():
@@ -480,13 +489,16 @@ class _Book:
         if until is not None and status == "booked" and (charged or entry.still_chargeable):
             # Also while the money is only set aside: whoever begins the work now has to know it.
             extensions["reversible-until/1"] = format_time(until)
-        answered = row["answer"] is not None and (charged or entry.state == "ready" or entry.provider != self.owner)
+        # A keeper can recover a receipt without recovering the answer itself.
+        answer_digest = held["answer_digest"] if held else None
+        if row["answer"] is not None and (charged or entry.state == "ready" or entry.provider != self.owner):
+            answer_digest = digest(_load(row["answer"]))
         booked_at = max(entry.booked_at, parse_time(held["recorded_at"]) if held else entry.booked_at)
         return records.build(
             "wwap.receipt", receipt_id=held["receipt_id"] if held else row["receipt_id"],
             revision=counter(entry.receipt_revision), previous=digest(held) if held else None, issuer=self.owner,
             caller=entry.caller, provider=entry.provider, operation_key=entry.operation_key,
-            acceptance_digest=entry.acceptance_digest, answer_digest=digest(_load(row["answer"])) if answered else None,
+            acceptance_digest=entry.acceptance_digest, answer_digest=answer_digest,
             rail=quote["rail"], charged=amount(entry.charged), returned=amount(entry.returned),
             still_chargeable=amount(entry.still_chargeable),
             payees=[{**payee, "amount": counter(value)} for payee, value in
@@ -1618,7 +1630,8 @@ class Service(_Party):
         """Verify a receipt of the record keeper and keep the newest revision. Returns that one."""
         record = self._verify(receipt, "wwap.receipt").record
         row = self._row(entry)
-        exchange.check_reply(_load(row["quote"]), _load(row["acceptance"]), record, at=self._at())
+        answer = _load(row["answer"]) if record["answer_digest"] or int(record["charged"]["amount"]) else None
+        exchange.check_reply(_load(row["quote"]), _load(row["acceptance"]), record, at=self._at(), answer=answer)
         try:
             with self.store.transaction() as tx:
                 row = self._row(entry)
@@ -1677,12 +1690,16 @@ class Service(_Party):
                                (entry.acceptance_digest, digest(refusal), canonical(refusal)))
         booked = _load(self._row(entry)["receipt"])
         if booked is not None and int(booked["charged"]["amount"]):
-            stated = self.store.row("SELECT record FROM sales_signed WHERE about = ? AND kind = 'keeper-refusal'",
-                                    (entry.acceptance_digest,))
+            stated = self._keeper_refusal(entry)
             if stated is not None:
                 # Nobody can refuse what they have charged (WIR-041).
-                self._report(entry, _load(stated["record"]), booked)
+                self._report(entry, stated, booked)
         return receipt, refusal
+
+    def _keeper_refusal(self, entry: Entry) -> Record | None:
+        row = self.store.row("SELECT record FROM sales_signed WHERE about = ? AND kind = 'keeper-refusal'",
+                             (entry.acceptance_digest,))
+        return _load(row["record"]) if row else None
 
     def _learn_keeper(self, keeper: str) -> None:
         """Make sure that a current manifest of the record keeper is here. Its identity decides, not its address."""
@@ -1728,19 +1745,29 @@ class Service(_Party):
         return [message for message in self.store.outbox.about(entry.acceptance_digest)
                 if message.name.startswith(f"{kind}:")]
 
+    def _release_only(self, entry: Entry, receipt: Record | None, refusal: Record | None) -> bool:
+        """A released hold and an accepted zero charge have the same amounts (WIR-034, 054)."""
+        return (refusal is None and receipt is not None and not int(receipt["still_chargeable"]["amount"])
+                and receipt["answer_digest"] is None and not any(self._asked(entry)))
+
     def _charge_elsewhere(self, entry: Entry) -> Entry:
         """Send the signed answer, without its content, and take the receipt for the charge (WIR-041).
 
         One that was stored in time is sent also later, because the time can have moved there (WIR-057).
         """
-        if self._can_be_older(entry):
-            try:
+        refresh = self._can_be_older(entry)
+        try:
+            if not refresh:
+                # A signed decision may have arrived by Submit or just before a restart (WIR-034).
+                receipt, refusal = _load(self._row(entry)["receipt"]), self._keeper_refusal(entry)
+            if refresh or self._release_only(entry, receipt, refusal):
                 receipt, refusal = self._ask_keeper(entry)
-                if refusal is not None or receipt is not None and not int(receipt["still_chargeable"]["amount"]):
-                    return self._after_charge(entry, receipt, refusal)
+            if refusal is not None or receipt is not None and not int(receipt["still_chargeable"]["amount"]):
+                return self._after_charge(entry, receipt, refusal)
+            if refresh:
                 self._rules().before_money(entry, self._at(), receipt)
-            except (Refused, Unreachable, NoReply):
-                return self._wait(entry)
+        except (Refused, Unreachable, NoReply):
+            return self._wait(entry)
         try:
             self._learn_keeper(entry.record_keeper)
             reply = self._post(self._with_current_keys(entry))
@@ -1762,6 +1789,8 @@ class Service(_Party):
         if refusal is not None:
             receipt = _load(self._row(entry)["receipt"]) or receipt
         refused = exchange.OperationRules.charge_refused(entry, receipt, refusal)
+        if self._release_only(entry, receipt, refusal):
+            return self._wait(entry)
         if receipt is not None and int(receipt["still_chargeable"]["amount"]) == 0:
             paid = not refused and int(receipt["charged"]["amount"]) >= sum(self._asked(entry))
             entry = self._finish(entry, "ready" if paid else "failed", code=None if paid else "CHARGE_REFUSED",
@@ -2028,10 +2057,9 @@ class Service(_Party):
         record = body["record"]
         if record.get("issuer") == self.identity:
             return self._take_back(body)
-        row = self.store.row("SELECT * FROM sales_operations WHERE acceptance_digest = ? AND quote IS NOT NULL",
-                             (str(record.get("acceptance_digest")),))
-        entry = row and _read_entry(row)
-        if entry is None or entry.kept_here or entry.record_keeper != record.get("issuer"):
+        entry = _Book(self).find(self.identity, str(record.get("caller")), str(record.get("operation_key")))
+        if (entry is None or entry.quote_digest is None or entry.kept_here or entry.record_keeper != record.get("issuer")
+                or not entry.matches_acceptance(record.get("acceptance_digest"))):
             raise Refused("BINDING_MISMATCH", "This record belongs to no operation here")
         self._read_keeper(entry, [record], body["evidence"])
         return self._statements(self._go_on(entry))

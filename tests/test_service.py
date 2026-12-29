@@ -2045,6 +2045,88 @@ def test_a_charge_with_a_lost_reply_is_found_again(trio, buyer, net):
     assert three.kept(three.seller.party) == credit("2.00")
 
 
+@pytest.mark.parametrize("alternate", [False, True])
+def test_a_buyer_can_forward_the_missing_keeper_reply_after_restart(trio, buyer, net, request, alternate):
+    three = trio(checks())
+    keeper = three.keeper.party
+    net.drop_reply(sender="desk", to="keeper", operation="submit")
+    quote, acceptance, reply = three.buy()
+    second = buyer.accept(quote)
+    assert reply["operation"]["state"] == "unknown"
+    receipt = buyer.lookup(three.keeper.desk, acceptance)["receipt"]
+    assert amounts(receipt) == (200, 0, 0)
+    net.stop("keeper")
+    net.advance(1_800)
+    assert not three.seller.store.rows("SELECT * FROM sales_quotes")
+    three.seller.restart()
+    refused("OPERATION_KEY_CONFLICT", buyer.hand_in, three.desk, second)
+
+    # The restarted seller can now use a second name for the acceptance and the stored answer.
+    name = request.getfixturevalue("another_name") if alternate else digest
+    stored = encoding.parse(three.seller.store.row("SELECT answer FROM sales_operations")["answer"])
+    forwarded = changed(keeper, receipt, acceptance_digest=name(acceptance), answer_digest=name(stored))
+    for wrong in (changed(keeper, forwarded, acceptance_digest=name(dict(acceptance, operation_key="other"))),
+                  changed(keeper, forwarded, answer_digest=raw_digest(b"another answer"))):
+        refused("BINDING_MISMATCH", buyer.submit, three.desk, wrong, evidence=three.evidence())
+    assert three.desk.sales()[0].state == "unknown"
+    before = net.count("submit", sender="desk")
+    for _ in range(2):
+        [operation] = buyer.submit(three.desk, forwarded, evidence=three.evidence())
+        assert operation["state"] == "ready"
+    assert net.count("submit", sender="desk") == before
+    found = buyer.lookup(three.desk, acceptance)
+    assert found["receipt"] == forwarded and found["content"]
+    assert three.kept(three.seller.party) == credit("2.00")
+    assert not three.seller.store.faults()
+
+
+def test_a_forwarded_refusal_ends_the_wait_for_the_keeper(trio, buyer, net, request):
+    three = trio(checks())
+    net.drop_request(sender="desk", to="keeper", operation="submit")
+    _, acceptance, reply = three.buy()
+    assert reply["operation"]["state"] == "unknown"
+    net.stop("keeper")
+    three.seller.restart()
+    name = request.getfixturevalue("another_name")(acceptance)
+    refusal = refusal_of(three, acceptance, acceptance_digest=name)
+    [failed] = buyer.submit(three.desk, refusal, evidence=three.evidence())
+    assert (failed["state"], failed["code"], failed["receipt_digest"]) == ("failed", "CHARGE_REFUSED", None)
+    three.seller.restart()
+    assert buyer.lookup(three.desk, acceptance)["answer"] is None
+    assert three.kept(three.seller.party) == credit("0")
+
+
+@pytest.mark.parametrize("charged", [True, False])
+def test_a_keeper_decision_survives_an_interrupted_submit(trio, buyer, net, charged):
+    three = trio(checks())
+    lose = net.drop_reply if charged else net.drop_request
+    lose(sender="desk", to="keeper", operation="submit")
+    _, acceptance, reply = three.buy()
+    assert reply["operation"]["state"] == "unknown"
+    decision = (buyer.lookup(three.keeper.desk, acceptance)["receipt"] if charged
+                else refusal_of(three, acceptance))
+    net.stop("keeper")
+
+    def forward():
+        buyer.submit(three.desk, decision, evidence=three.evidence())
+
+    def check(point):
+        if charged:
+            row = three.seller.store.row("SELECT receipt FROM sales_operations")
+            saved = encoding.parse(row["receipt"]) == decision
+        else:
+            saved = three.seller.store.row("SELECT 1 FROM sales_signed WHERE kind = 'keeper-refusal'")
+        if not saved:
+            forward()
+        found = buyer.lookup(three.desk, acceptance)
+        assert found["operation"]["state"] == ("ready" if charged else "failed"), point
+        assert bool(found["answer"]) == charged
+        assert three.kept(three.seller.party) == credit("2.00" if charged else "0")
+        assert three.seller.desk.problems() == []
+
+    assert three.seller.crash_everywhere(forward, check) > 2
+
+
 def test_a_record_keeper_that_contradicts_itself_is_shown_to_the_owner(trio, buyer, net):
     """Both records are kept as evidence, and the one that came first still counts (WIR-036, WIR-041)."""
     three = trio(failing(RuntimeError("The line broke"), "action"))
@@ -2608,7 +2690,11 @@ def test_a_record_keeper_takes_its_records_back_from_both_sides(trio, buyer, net
                           nonce=encoding.new_identifier(), issued_at=soon(net))
     net.transport("desk").send(net.locator("keeper"), "lookup", {"record": question, "evidence": three.evidence()})
     net.advance(30)
+    revised = buyer.lookup(keeper, acceptance)["receipt"]
+    assert revised["answer_digest"] == reply["receipt"]["answer_digest"] == digest(reply["answer"])
+    assert revised["previous"] == digest(reply["receipt"])
     assert three.desk.sales()[0].returned == credit("2.00") and three.kept(buyer) == credit("20.00")
+    assert three.kept(three.seller.party) == credit("0")
 
 
 @pytest.mark.parametrize("newest_first", [True, False])

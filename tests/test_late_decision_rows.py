@@ -8,13 +8,17 @@ own time has passed as well, that late action ends `failed` and the content is n
 """
 from contextlib import suppress
 
+import test_service as fixtures
 from test_late_charge_and_refund import costs_nothing, slow_action, time_passes
-from test_service import amounts, buyer, checks, credit, failing, net, seller, trio  # noqa: F401
+from test_service import amounts, credit, failing
 from test_store import quick_signatures  # noqa: F401
 
 from wwaa.standard.encoding import unb64
 from wwaa.standard.errors import Refused
 from wwaa.store import StoreError
+
+buyer, checks, net = fixtures.buyer, fixtures.checks, fixtures.net
+seller, trio = fixtures.seller, fixtures.trio
 
 
 def test_a_late_action_is_delivered_for_nothing(trio, buyer, net):
@@ -100,6 +104,45 @@ def test_a_late_action_is_not_thrown_away_while_the_record_keeper_can_still_take
     found = buyer.lookup(three.desk, acceptance)
     assert found["operation"]["state"] == "ready" and unb64(found["content"]) == b"It took place"
     assert amounts(found["receipt"]) == (0, 0, 0)
+
+
+def test_the_buyer_can_show_the_accepted_zero_charge_after_a_restart(trio, buyer, net):
+    three = trio(failing(RuntimeError("The line broke"), "action", deliver_within=60))
+    _, acceptance, _ = three.buy()
+    time_passes(net, 61)
+    net.drop_reply(sender="desk", to="keeper", operation="submit")
+    assert three.desk.deliver(buyer.id, acceptance["operation_key"], "It took place").state == "unknown"
+    receipt = buyer.lookup(three.keeper.desk, acceptance)["receipt"]
+    assert amounts(receipt) == (0, 0, 0) and receipt["answer_digest"]
+    net.stop("keeper")
+    three.seller.restart()
+    [closed] = buyer.submit(three.desk, receipt, evidence=three.evidence())
+    assert closed["state"] == "ready"
+    found = buyer.lookup(three.desk, acceptance)
+    assert unb64(found["content"]) == b"It took place" and found["receipt"] == receipt
+    assert three.kept(buyer) == credit("20.00")
+
+
+def test_freed_money_is_not_a_decision_on_the_late_answer(trio, buyer, net):
+    """The caller can show the keeper's receipt before its signed refusal (WIR-034)."""
+    three = trio(failing(RuntimeError("The line broke"), "action", deliver_within=60))
+    _, acceptance, _ = three.buy()
+    time_passes(net, 420)
+    net.drop_reply(sender="desk", to="keeper", operation="lookup")
+    assert three.desk.deliver(buyer.id, acceptance["operation_key"], "It took place").state == "unknown"
+    decision = buyer.lookup(three.keeper.desk, acceptance)
+    receipt, refusal = decision["receipt"], decision["operation"]
+    assert amounts(receipt) == (0, 0, 0) and receipt["answer_digest"] is None
+    assert refusal["state"] == "refused"
+    net.stop("keeper")
+    [pending] = buyer.submit(three.desk, receipt, evidence=three.evidence())
+    assert pending["state"] == "unknown"
+    three.seller.restart()
+    found = buyer.lookup(three.desk, acceptance)
+    assert found["operation"]["state"] == "unknown" and found["content"] is None
+    [closed] = buyer.submit(three.desk, refusal, evidence=three.evidence())
+    assert (closed["state"], closed["code"]) == ("failed", "CHARGE_REFUSED")
+    assert buyer.lookup(three.desk, acceptance)["answer"] is None
 
 
 def test_a_late_action_ends_once_after_a_crash_at_every_step(trio, buyer, net):
