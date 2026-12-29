@@ -1,14 +1,10 @@
-"""Parcels between two nodes that reach each other (MSH-036, MSH-045 to MSH-048).
-
-A node hands its parcels to the recipient itself, and takes those that are for it. It keeps none
-for others, because that is the work of a mailbox.
-"""
+"""Direct delivery or one explicit mailbox hop for an inline parcel (MSH-036, MSH-045 to MSH-048)."""
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
 from ..standard.encoding import canonical, digest, format_time, parse_time, unb64
-from ..standard.mesh.addresses import group_of_named
+from ..standard.mesh.addresses import check_locator, group_of_named
 from ..standard.mesh.lookup import Named
 from ..standard.mesh.mailbox import check_parcel, new_parcel
 from ..standard.mesh.names import key_of, region_or_none
@@ -59,17 +55,28 @@ class Parcels:
 
     # Sending
 
-    def send(self, to: str, frame: bytes, *, seal: str | None = None, ends: datetime | None = None) -> str:
+    def send(self, to: str, frame: bytes, *, seal: str | None = None, ends: datetime | None = None,
+             via: str | None = None, readable: bool = False) -> str:
         """Let one complete frame travel to an identity. Returns the name of the parcel.
 
-        Without `seal`, everybody who carries it can read it. This node carries it itself, over a
-        connection whose key was checked.
+        By default only the recipient is contacted. For an unsealed frame give `readable=True`
+        only if it is public or both sides agree that the named mailbox can read it (MSH-047).
+        Naming a sealing method describes a message the caller has already sealed.
         """
+        if via is not None:
+            check_locator("mailbox", via)
+            if via in (self.base.me, to):
+                raise ValueError("Choose a separate mailbox or send directly")
+            if seal is None and readable is not True:
+                raise ValueError("The mailbox could read this frame")
         parcel = new_parcel(to, self.base.now(), frame=frame, seal=seal, inside_ends=ends)
         name = digest(parcel)
         if name in self._rows:
+            if via != self._rows[name].get("via"):
+                raise ValueError("This parcel is already queued on another route")
             return name
-        self._keep(name, {"way": "out", "record": parcel, "ends": parcel["expires_at"], "tried": None, "held": None})
+        self._keep(name, {"way": "out", "record": parcel, "ends": parcel["expires_at"], "tried": None,
+                          "held": None, "via": via})
         self.base.flush()
         return name
 
@@ -78,13 +85,16 @@ class Parcels:
         self._forget_old()
         return any(row["way"] == "out" and row["held"] is None for row in self._rows.values())
 
-    def taken(self, name: str) -> Record | None:
-        """The signed statement of the recipient that it has this parcel, or None (MSH-048)."""
+    def taken(self, name: str, *, carrier: bool = False) -> Record | None:
+        """The recipient's statement, or with `carrier=True` the separate mailbox receipt (MSH-048)."""
         self._forget_old()
         row = self._rows.get(name)
-        held = row["held"] if row is not None and row["way"] == "out" else None
+        if row is None or row["way"] != "out":
+            return None
+        signer = row.get("via") if carrier else row["record"]["to"]
+        held = row["held"]
         # A known reply ends retransmission. Only a signed receipt can be shown to another party.
-        return held if held is not None and held.get("type") == "wwap.held" else None
+        return held if held and held.get("type") == "wwap.held" and held.get("issuer") == signer else None
 
     async def hand_over(self) -> None:
         """Hand over one parcel, the one that was tried the longest time ago."""
@@ -96,15 +106,20 @@ class Parcels:
         row = {**there[name], "tried": format_time(self.base.now())}
         self._keep(name, row)
         parcel = row["record"]
-        named = await self._recipient(parcel["to"])
+        via = row.get("via")
+        named = await self._recipient(via or parcel["to"])
         if named is None:
             return
+        if via:
+            node = self.meeting.record_of(via)
+            if node is None or "mailbox" not in node["roles"]:
+                return
         reply = await self.looking.put(named, {"evidence": NO_EVIDENCE, "records": [parcel], "objects": [],
-                                               "receipt": True}, private=parcel["seal"] is None)
+                                               "receipt": True}, private=via is not None or parcel["seal"] is None)
         if reply is None or reply["results"][0]["status"] == "refused":
             return
         held = reply["held"]
-        if held is not None and held["issuer"] == parcel["to"]:
+        if held is not None and held["issuer"] == named.node:
             self.base.verify(held)
             row = {**row, "held": held}
         elif reply["results"][0]["status"] == "known":
