@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft d5f001a](https://github.com/worldwideagent/wwaa-spec/tree/d5f001ac548da635465d724707313c742dae91db/standard).
+This checkout uses [WWAP draft 3209304](https://github.com/worldwideagent/wwaa-spec/tree/3209304a97c8c4d0ea3d70eb78e7276d79597200/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -41,7 +41,7 @@ not imply that this SDK implements the corresponding service.
 | Core | 851 | Records, authority, money, signed decisions, recovery after reply loss |
 | Trade | 898 | Orders, pauses, deadlines, balances, debt, claims and settlement decisions |
 | Mesh | 1,301 | Publication, copying, discovery, withdrawals, reports and local choices |
-| Ledger | 1,297 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
+| Ledger | 1,300 | Halted terms, member decisions, writer retries, restart notes, transfers, clearing, outside payments, entry rules, daily limits, debt, checkpoint starts, rebuilding, retention, membership, certificates, reads, proofs, conflicts, routes and quotes |
 | Liquidity | 230 | Groups, balance lots, coverage, work, prices, unmet demand, reporting periods and revisions |
 | Market | 675 | Calls, offers, results, draws, budgets, postings and evidence |
 
@@ -56,7 +56,7 @@ python -m pytest -q tests/standard/test_*_vectors.py
 ```
 
 Core runs once in Python and again with liboqs when available. Some histories
-also run after serialization. The table counts each of the 5,252 inputs once.
+also run after serialization. The table counts each of the 5,255 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
@@ -359,6 +359,14 @@ signed statement leaves. Never pass the digest as approval by default.
 - `lock` needs a quorum in the same round including this member's own
   statement. Evidence is checked again on each call. To back a different
   record after locking, show a quorum for it in one later round.
+- Save `voter.lock_proof` with a lock. If a standby's external note is
+  ahead of its backup, follow LDG-011 first. Then use
+  `rescue.Standby.from_note(name, term, note, verify=verify, held=entries,
+  covered=last_covered, proof=proof)` with that term's confirmed note.
+  Retrieve any missing proof before continuing. This restores the round
+  and lock. Run `propose` again with the review and evidence before
+  calling `lock`. A vote for a pending membership change whose history
+  was lost may have to wait for the next round.
 - A returning member uses `rescue.accept` to verify the certificate and the
   history. A conflict with a covered checkpoint needs investigation.
 

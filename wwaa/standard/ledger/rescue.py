@@ -183,6 +183,48 @@ class Standby(Member):
         return dict(super().note(), rescue_round=None if self._round is None else str(self._round),
                     rescue_seen=self._seen, rescue_locked=deepcopy(self._locked))
 
+    @property
+    def lock_proof(self) -> Record | None:
+        """Save this proof with the decision. A later refusal must include it."""
+        return deepcopy(self._evidence_for_lock)
+
+    @classmethod
+    def from_note(cls, identity: str, term: Record, note: Record | None, *, verify: CheckSignature,
+                  held: Sequence[Record] = (), covered: str | None = None,
+                  proof: Record | None = None) -> "Standby":
+        """Resume a rescue from this standby's confirmed LDG-011 note.
+
+        First follow notes.may_sign and make any required replacement.
+        Supply the checked history, latest coverage and proof of the lock.
+        Recover voting restrictions only. A new vote needs a new review.
+        """
+        missing(note is not None)
+        bound(note["term"] == term["term"])
+        _ended(note["stopped"] is not None)
+        voter = cls(identity, term, verify=verify, held=held, covered=covered)
+        missing(extends(held, note["confirmed"]) and extends(held, note["seen"]))
+        number, locked = note["rescue_round"], note["rescue_locked"]
+        bound((number is None) == (note["rescue_seen"] is None))
+        if number is not None:
+            voter._round, voter._seen = int(number), note["rescue_seen"]
+            voter._subject = note["subject"]
+        if locked is not None:
+            bound(number is not None and int(locked["round"]) <= int(number))
+            missing(proof is not None and bool(proof["cosigns"]))
+            record = check(proof["record"], "wwap.book")
+            groups.successor(term, record)
+            bound(digest(record) == locked["book_record"])
+            votes = proof["cosigns"]
+            start = _point(check(votes[0], "wwap.cosign"))
+            if record["rescue"]:
+                bound(record["rescue"]["from"] == start)
+            if locked["round"] == number:
+                bound(locked["book_record"] == voter._seen)
+                voter._start = start
+            voter._remember_lock(record, int(locked["round"]), start, votes)
+            voter._votes = []
+        return voter
+
     def _begun(self, record: Record, number: int, at: datetime) -> None:
         _ended(self._rescued is not None)
         check(record, "wwap.book")
@@ -219,7 +261,7 @@ class Standby(Member):
             votes = groups.votes("rescue-seen", record, start, self.term, later, self.verify)
             if not any(len(v) >= self.term["standby_quorum"] for v in votes.values()):
                 self._proposals[key] = deepcopy(parts)
-                raise Behind(deepcopy(self._evidence_for_lock))
+                raise Behind(self.lock_proof)
         self._proposals[key] = deepcopy(parts)
         return parts
 
@@ -229,7 +271,11 @@ class Standby(Member):
         """Check the proposer, lock, history and every required statement before rescue-seen."""
         self._begun(record, number, at)
         if self._round == number:
-            bound(start == self._start)
+            if self._start is None:
+                # Only an explicit rescue binds its history in the signed book.
+                missing(record["rescue"] is not None)
+            else:
+                bound(start == self._start)
         standby = self.term["standby"]
         authorized(proposer == standby[number % len(standby)])
         _time(self, record, at, record["rescue"] and record["rescue"]["last_covered"])
@@ -256,8 +302,12 @@ class Standby(Member):
     def lock(self, record: Record, number: int, start: Record, at: datetime, seen: list[Record]) -> str:
         """Give rescue only for the history seen by this standby in this round."""
         self._begun(record, number, at)
-        missing(self._round == number)
+        missing(self._round == number and ("rescue-seen", digest(record)) in self._voted)
         bound(start == self._start)
+        self._remember_lock(record, number, start, seen)
+        return self._say("rescue", record)
+
+    def _remember_lock(self, record: Record, number: int, start: Record, seen: list[Record]) -> None:
         # A later copy can complete the proof. Recheck saved votes too, since
         # an authority may have ended between messages (LDG-036, LDG-061).
         valid = groups.checked_votes("rescue-seen", record, start, self.term, [*self._votes, *seen], self.verify)
@@ -266,4 +316,3 @@ class Standby(Member):
         missing(self.identity in current and len(current) >= self.term["standby_quorum"])
         self._locked = {"round": str(number), "book_record": digest(record)}
         self._evidence_for_lock = {"record": deepcopy(record), "cosigns": self._votes}
-        return self._say("rescue", record)

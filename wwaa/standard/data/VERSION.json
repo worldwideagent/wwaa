@@ -4,13 +4,13 @@
       "version": "1, draft 1",
       "status": "Proposed",
       "date": "22 December 2026",
-      "sha256": "cdbd4faa9233e1d4ced1412f9db2e84183ba9b5dd86a69881c82ed998ff32c4a"
+      "sha256": "2ae55d0174fc2702b74a178d1c3ea411c7c30da4713e64d9df0fcb1d8cc46fba"
     },
     "WWAP-LEDGER": {
       "version": "1, draft 1",
       "status": "Proposed",
       "date": "23 December 2026",
-      "sha256": "a05062977f563b6c2fe508c7ed11c351cf7c162efac4fa1cd5b5a245cc6b1876"
+      "sha256": "b4bca6be99f0e74db2fc494ab5338ee2c8bd86f25c16722d623c3e46260d1e94"
     },
     "WWAP-LIQUIDITY": {
       "version": "1, draft 1",
