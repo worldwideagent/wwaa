@@ -213,16 +213,23 @@ class Working:
     def _remember(self) -> None:
         self.meeting.remember()
         self.keeping.remember()
-        held_back = [str(region) for region in self.coverage.held_back]
-        if set(held_back) - set(self.base.state("held_back") or ()):
+        self.remember_coverage()
+        self.base.flush()
+
+    def remember_coverage(self) -> None:
+        """Save the waits in the same write as any change of region or restoration of the store."""
+        if self.coverage.copy_due:
             # A new gap in coverage makes all copy sources due (MSH-036).
             for node, state in self._copied.items():
                 for part in ("ordinary", "notices"):
                     if part in state:
-                        state[part].update(wait=0, covered=False)
+                        state[part]["wait"] = 0
+                        if self.coverage.forget_offers:
+                            state[part]["covered"] = False
                 self.base.keep(COPIED, node, state)
-        self.base.set_state("held_back", held_back)
-        self.base.flush()
+            self.coverage.copy_due = self.coverage.forget_offers = False
+        self.base.set_state("held_back", [str(region) for region in self.coverage.held_back])
+        self.base.set_state("coverage", self.coverage.state())
 
     def _tidy(self, now: datetime) -> None:
         self._tidied = now
@@ -425,8 +432,10 @@ class Working:
     def _ready_copies(self) -> list[tuple[Contact, Region, str]]:
         """Separate waits for notice pages and the other records, per overlapping contact."""
         own, now = self.coverage.own, self.base.now()
-        if own is None or self.keeping.full:
+        if own is None or not self.keeping.room_to_copy():
             return []
+        if self.coverage.copy_due:
+            self.remember_coverage()
         ready = []
         for contact in self._sources_of_copies():
             if self.meeting.patience.waits(contact.node, now):
@@ -474,7 +483,7 @@ class Working:
                 return
             if not result:
                 covered = False
-            if self.keeping.full:
+            if not self.keeping.room_to_copy():
                 covered = False
                 break
         if self._copied.get(contact.node) is not state:

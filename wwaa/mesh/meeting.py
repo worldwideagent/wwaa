@@ -74,8 +74,8 @@ class Meeting:
         """Verified `wwap.node` records by node, the newest revision of each."""
         self.as_of: dict[str, tuple[datetime, float]] = {}
         """The clock of each contact in its newest answer, and when that came by the clock that runs forward."""
-        self.answered: list[Callable[[str], Any]] = []
-        """These are called with the name of each node that gave a well-formed answer."""
+        self.answered: list[Callable[[str, Record | None, Record | None], Any]] = []
+        """Tell of a contact's well-formed answer, including the question and result for a find."""
         self.met: list[Callable[[], Any]] = []
         """These are called when a candidate or a contact is there after there was none."""
         self.lost: list[Callable[[Contact], Any]] = []
@@ -331,7 +331,7 @@ class Meeting:
             await self._stands(node, place, carried, asked["sign"])
             if node not in self._proven:
                 self._prove(node, record, place, carried, bool(place["pins"]), sources)
-            self._answered(node, answer.found)
+            self._answered(node, asked, answer.found)
             result.append(answer)
         return result[0] if result else None
 
@@ -344,7 +344,7 @@ class Meeting:
         except NotNow:
             pass
         except _Reply as error:
-            self.contacts.answered(node, self.base.now())
+            self._answered(node)
             if error.code == "BUSY":
                 self.patience.busy(node, self.base.now(), error.members.get("retry_after_seconds"))
                 if candidate is not None:
@@ -364,7 +364,7 @@ class Meeting:
             found = check_get_reply(name, carried.body)
             await self._stands(node, place, carried, False)
             self.patience.answered(node)
-            self.contacts.answered(node, self.base.now())
+            self._answered(node)
             result.append(found)
         return result[0] if result else None
 
@@ -395,7 +395,7 @@ class Meeting:
             reply = check_put_reply(body, carried.body)
             await self._stands(node, place, carried, False)
             self.patience.answered(node)
-            self.contacts.answered(node, self.base.now())
+            self._answered(node)
             result.append(reply)
         return result[0] if result else None
 
@@ -424,23 +424,25 @@ class Meeting:
             base.verify(body["record"])
         return Answer(node, body["record"], tuple(good), len(body["with"]))
 
-    def _answered(self, node: str, found: Record) -> None:
+    def _answered(self, node: str, asked: Record | None = None, found: Record | None = None) -> None:
         now = self.base.now()
-        self.patience.answered(node)
         self.contacts.answered(node, now)
-        contact = self.contacts.get(node)
-        if contact is not None:
-            region = region_or_none(found["region"])
-            if region != contact.region:
-                self.contacts.offer(replace(contact, region=region))
-            self.as_of[node] = parse_time(found["as_of"]), self.base.forward()
-        proven = self._proven.get(node)
-        if proven is not None:
-            self._proven[node] = replace(proven, since=now)
-            self._proven.move_to_end(node)
-        self._learn_near(node, found["near"])
-        for tell in self.answered:
-            tell(node)
+        if found is not None:
+            self.patience.answered(node)
+            contact = self.contacts.get(node)
+            if contact is not None:
+                region = region_or_none(found["region"])
+                if region != contact.region:
+                    self.contacts.offer(replace(contact, region=region))
+                self.as_of[node] = parse_time(found["as_of"]), self.base.forward()
+            proven = self._proven.get(node)
+            if proven is not None:
+                self._proven[node] = replace(proven, since=now)
+                self._proven.move_to_end(node)
+            self._learn_near(node, found["near"])
+        if self.contacts.get(node) is not None:
+            for tell in self.answered:
+                tell(node, asked, found)
 
     def _failed(self, node: str) -> None:
         now = self.base.now()
@@ -471,7 +473,7 @@ class Meeting:
             require(proof.contact, "BINDING_MISMATCH", "Another key answers at this address")
             await self._stands(node, place, carried, True)
             self._prove(node, record, place, carried, proof.private, who.sources | self.sources(node))
-            self._answered(node, answer.found)
+            self._answered(node, asked, answer.found)
             result.append(record)
         return bool(result)
 
