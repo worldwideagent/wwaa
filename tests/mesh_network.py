@@ -517,10 +517,7 @@ class Network:
         readers = readers or self.real
 
         async def look(reader, record, kind, value, row):
-            names = set()
-            sought = Sought(key_of(kind, value), types=(record["type"],), room=rules.ACTION_BYTES)
-            await reader.core.looking.look_up(sought, lambda peer, answer: names.update(map(digest, answer.records)))
-            row[kind, value] = digest(record) in names
+            row[kind, value] = await returned(reader.core, record, kind, value)
 
         asked, results = [], []
         for number, record in enumerate(records_):
@@ -545,6 +542,14 @@ class Network:
 
 async def _all(coroutines):
     return await asyncio.gather(*coroutines)
+
+
+async def returned(core, record, kind, value):
+    """Only a checked reply from another node containing this revision counts."""
+    names = set()
+    sought = Sought(key_of(kind, value), types=(record["type"],), room=rules.ACTION_BYTES)
+    await core.looking.look_up(sought, lambda peer, answer: names.update(map(digest, answer.records)))
+    return digest(record) in names
 
 
 def _keys(record):
