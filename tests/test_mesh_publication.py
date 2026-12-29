@@ -544,3 +544,121 @@ def test_a_topic_limits_reads_by_name_and_reports_the_gap(monkeypatch):
         result = net.do(reader.find(topic, wanted=1))
         assert result.records == (offer,) and result.incomplete
         assert len(tried) == len(set(tried)) == 64
+
+
+def test_a_withdrawal_replaces_a_stored_listing_even_when_the_reader_restarts_offline():
+    """Only one directory has the withdrawal. No background copy or contact with the issuer."""
+    with mn.Network(seed=73) as net:
+        seller = net.node("seller")
+        net.start(seller)
+        topic = "/demo/ride"
+        old = net.do(seller.core.offer(**mn.listing(topic)))
+        other = net.do(seller.core.offer(**mn.listing(topic, 1)))
+        net.run(2)
+        gone = net.do(seller.core.withdraw(old["listing_id"]))
+        seller.stop()
+        reader = net.node("reader", reader=True)
+        stale, fresh = net.node("stale"), net.node("fresh")
+        for node, records in ((reader, [old]), (stale, [old, other]), (fresh, [gone])):
+            core = net.start(node)
+            net.run()
+            core.base.evidence.learn(seller.keys.evidence())
+            for record in records:
+                assert core.keeping.take(record).status == "kept"
+            core.keeping.save()
+        assert net.do(reader.core.find(topic)).records == (old,)
+        assert net.do(reader.core.join(net.card(stale, fresh))).reached
+        assert reader.holds(old) and not reader.holds(gone)
+        online = net.do(reader.core.find(topic))
+        assert not online.incomplete
+        assert online.records == (other,) and online.withdrawals == (gone,)
+        assert not reader.holds(other)
+        for node in (stale, fresh, reader):
+            node.stop()
+        reader.make()
+        offline = net.do(reader.core.find(topic))
+        assert not offline.records and offline.withdrawals == (gone,)
+
+
+@pytest.mark.parametrize("when", ["before", "evicted", "during"])
+def test_a_move_out_of_the_topic_beats_a_stale_reply(monkeypatch, when):
+    with mn.Network(seed=74) as net:
+        seller = net.node("seller")
+        net.start(seller)
+        topic = "/demo/old"
+        old = net.do(seller.core.offer(**mn.listing(topic)))
+        net.run(2)
+        moved = net.do(seller.core.offer(**mn.listing("/demo/new")))
+        seller.stop()
+        reader = _reader(net, monkeypatch, ([old], []))
+        reader.base.evidence.learn(seller.keys.evidence())
+        store = reader.keeping
+        if when == "during":
+            assert store.take(old).status == "kept"
+            ask = reader.looking._ask
+
+            async def delayed(*args, **kwargs):
+                reply = await ask(*args, **kwargs)
+                assert store.take(moved).status == "kept"
+                return reply
+
+            monkeypatch.setattr(reader.looking, "_ask", delayed)
+        else:
+            assert store.take(moved).status == "kept"
+            if when == "evicted":
+                store.holder.remove(digest(moved))
+        result = net.do(reader.find(topic, wanted=1))
+        assert not (result.records or result.withdrawals or result.contradictions)
+        assert digest(old) not in store.holder
+
+
+def test_a_conflict_found_in_search_stays_until_a_higher_revision_reopens_the_slot(monkeypatch):
+    with mn.Network(seed=75) as net:
+        seller = net.node("seller")
+        net.start(seller)
+        topic = "/demo/ride"
+        first = net.do(seller.core.offer(**mn.listing(topic)))
+        fields = {k: v for k, v in first.items() if k != "signatures"}
+        second = seller.keys.sign(dict(fields, title="Another ride"), "offer")
+        net.run(2)
+        newer = net.do(seller.core.offer(**mn.listing(topic, title="Reopened")))
+        seller.stop()
+        reader = _reader(net, monkeypatch, ([second], []))
+        reader.base.evidence.learn(seller.keys.evidence())
+        assert reader.keeping.take(first).status == "kept"
+        reader.keeping.save()
+        online = net.do(reader.find(topic))
+        assert not (online.records or online.incomplete)
+        assert online.contradictions == ((first, second),)
+        node = net.nodes["reader"]
+        node.stop()
+        reader = node.make()
+        offline = net.do(reader.find(topic))
+        assert not offline.records and offline.contradictions == online.contradictions
+        assert reader.keeping.take(newer).status == "kept"
+        result = net.do(reader.find(topic))
+        assert result.records == (newer,) and not result.contradictions
+
+
+def test_a_refused_update_still_leaves_its_new_mark_after_search(monkeypatch):
+    with mn.Network(seed=76) as net:
+        seller = net.node("seller")
+        net.start(seller)
+        topic = "/demo/ride"
+        old = net.do(seller.core.offer(**mn.listing(topic)))
+        net.run(2)
+        gone = net.do(seller.core.withdraw(old["listing_id"]))
+        seller.stop()
+        reader = _reader(net, monkeypatch, ([gone], []))
+        reader.base.evidence.learn(seller.keys.evidence())
+        assert reader.keeping.take(old).status == "kept"
+        reader.keeping.holder.choices.decide({"object": digest(gone)}, True, net.now)
+        reader.keeping.save()
+        result = net.do(reader.find(topic))
+        assert not result.records and result.withdrawals == (gone,)
+        assert not result.incomplete
+        node = net.nodes["reader"]
+        node.stop()
+        reader = node.make()
+        assert not node.holds(old) and not node.holds(gone)
+        assert reader.keeping.take(old).code == "NOT_CURRENT"
