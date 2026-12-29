@@ -286,6 +286,8 @@ def run_finds(case):
     if "after" in case:
         return {"from": finding.start_of({**question, "after": case["after"]}, case["order"])}
     holder, now, node = new_holder(), parse_time(case["at"]), case["node"]
+    identity = node.get("id", raw_digest(b"node"))
+    finding.check_destination(question, holder.mesh, identity)
     for name in case["received"]:
         assert holder.offer(of("finds", name), now, signed_by({})).status == "kept"
 
@@ -302,7 +304,7 @@ def run_finds(case):
         return {"pages": pages}
     region = region_or_none(question["region"])
     covers = upkeep.covers(coverage_of(node), question, now, directory=node.get("directory", False))
-    answer = finding.found(question, raw_digest(b"node"), case["at"], items=page.items,
+    answer = finding.found(question, identity, case["at"], items=page.items,
                            following=page.following, more=page.more, covers=covers, near=[], region=region_or_none(node["own"]))
     assert region is not None or not answer["covers"]
     return {"items": answer["items"], "with": [digest(record) for record in page.records],

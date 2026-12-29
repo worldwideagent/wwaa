@@ -13,7 +13,7 @@ from ..standard.identity import Evidence
 from ..standard.mesh import addresses, signing
 from ..standard.mesh.bundled import require
 from ..standard.mesh.carrying import held_set
-from ..standard.mesh.finding import found
+from ..standard.mesh.finding import check_destination, found
 from ..standard.mesh.forms import check, check_question, object_names
 from ..standard.mesh.holding import LISTED, Holder, Page, Result
 from ..standard.mesh.limits import Allowance, AtOnce
@@ -335,9 +335,9 @@ class Keeping:
     async def _find(self, body: Record, host: str, group: str) -> Record:
         base = self.base
         question = check(body["record"], "wwap.find")
+        check_destination(question, base.mesh, base.me)
         self.clock_state.check_question(question)
         if question["issuer"] is not None:
-            require(question["audience"] == base.me, "NOT_WANTED", "The question is for another node")
             self._checks.spend(host, group, base.now(), len(question["signatures"]))
             self.offered(body["evidence"]).verify(question)
         if question["sign"]:
