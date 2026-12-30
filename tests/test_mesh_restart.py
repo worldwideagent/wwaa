@@ -1,4 +1,5 @@
 """What the node remembers after a restart, a clock correction or a restore."""
+import asyncio
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -141,6 +142,29 @@ def test_a_new_offer_does_not_end_the_first_wait(monkeypatch, boot):
         net.run(1)
         net.do(node.core.offer("work", topics=["/office/hours"], title="Today"))
         net.run(28)
+        assert not node.asked
+        net.run(2)
+        assert node.asked
+
+
+@pytest.mark.parametrize("work", [8, 35])
+def test_signing_and_the_machine_wait_can_run_together(monkeypatch, work):
+    with Network() as net:
+        desk, node = net.node("desk"), net.node("publisher")
+        net.start(desk)
+        net.start(node, card=net.card(desk))
+        net.run(180)
+        monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", lambda _: 30.0)
+        core = net.again(node, with_machine=True)
+        refresh = core._refresh_own
+
+        async def slow(*, publish=False):
+            await asyncio.sleep(work)
+            await refresh(publish=publish)
+
+        monkeypatch.setattr(core, "_refresh_own", slow)
+        node.asked.clear()
+        net.run(max(30, work) - 1)
         assert not node.asked
         net.run(2)
         assert node.asked

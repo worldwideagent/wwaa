@@ -6,12 +6,14 @@ import threading
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
+from random import SystemRandom
+from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from ..signing import KeysError, Signer
 from ..standard.errors import Refused
 from ..standard.identity import Evidence
-from ..standard.mesh import rules
+from ..standard.mesh import joining, rules
 from ..standard.records import Record
 from .asking import Carrier
 from .core import Core, Joined, MeshError, Settings
@@ -115,8 +117,8 @@ class MeshNode:
                 if with_machine:
                     self._wait(self._core.network_returned())
             else:
-                self._open(part)
-                self._wait(self._core.start(with_machine=with_machine))
+                self._open(part, with_machine=with_machine)
+                self._wait(self._core.start())
         except BaseException:
             self.close()
             raise
@@ -359,7 +361,9 @@ class MeshNode:
         self._wait(self._core.start())
         return self.status()
 
-    def _open(self, part: Mapping[str, Any]) -> None:
+    def _open(self, part: Mapping[str, Any], *, with_machine: bool = False) -> None:
+        # Count local TLS and store setup toward the single machine wait.
+        due = joining.first_attempt_wait(SystemRandom().random()) + monotonic() if with_machine else None
         folder = Path(self.agent.store.folder)
         shown = certificate(folder / "mesh-tls.pem", part["hosts"])
         self._server = MeshServer(self._answer, part["listen"], part["listen_port"], tls=shown.context)
@@ -369,6 +373,8 @@ class MeshNode:
                      for host in part["hosts"]),
             keeps_records=part["keep_records"], directory=part["directory"], log_days=part["log_days"],
             place=part["place"], mesh=self.mesh, mailboxes=tuple(part.get("mailboxes", {}).items())))
+        if due is not None:
+            self._look(lambda core: core.meeting.attempts.first_after(max(0.0, due - monotonic())))
         self._server.start()
 
     def _answer(self, operation: str, body: dict[str, Any], address: str) -> dict[str, Any]:

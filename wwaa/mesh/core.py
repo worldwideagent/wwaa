@@ -388,12 +388,13 @@ class Core:
         if self.on:
             return
         self.on, self._since = True, self.base.now()
+        # Local renewal and signing can use the wait before the first attempt.
+        if with_machine:
+            self.meeting.attempts.first_after(joining.first_attempt_wait(self.base.draw.random()))
         self._look_at_clock()
         self._hold_own()
         await self._refresh_own(publish=True)
         self.base.flush()
-        if with_machine:
-            self.meeting.attempts.first_after(joining.first_attempt_wait(self.base.draw.random()))
         self._run = asyncio.ensure_future(self.working.run())
 
     async def stop(self) -> None:

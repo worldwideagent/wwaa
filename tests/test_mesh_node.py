@@ -4,13 +4,14 @@ import secrets
 import socket
 import ssl
 import time
+from contextlib import ExitStack
 
 import pytest
 from standard.core_support import use_marks
 from wwaa import LocalNetwork
 from wwaa.errors import Unreachable
 from wwaa.mesh import MeshError, MeshNode
-from wwaa.mesh.asking import WrongKey
+from wwaa.mesh.asking import Attempts, WrongKey
 from wwaa.mesh.base import question
 from wwaa.mesh.https import Https, MeshServer, _group_in, certificate, secret_prefix
 from wwaa.mesh.memory import STATE
@@ -19,7 +20,7 @@ from wwaa.mesh.words import ABOUT_TAKING_PART
 from wwaa.standard import suites
 from wwaa.standard.encoding import b64, canonical, digest
 from wwaa.standard.errors import Refused
-from wwaa.standard.mesh.names import Region
+from wwaa.standard.mesh.names import Region, key_of
 
 HERE = "127.0.0.1"
 MESH = "cHJpdmF0ZS13b3Jrc2hvcA"
@@ -172,6 +173,35 @@ def test_only_a_machine_start_requests_the_first_wait(net, monkeypatch):
         assert not draws
     with MeshNode(me, mesh=MESH, with_machine=True):
         assert len(draws) == 1 and 0 <= draws[0] < 1
+
+
+@pytest.mark.parametrize("setup, remaining", [(8, 22), (35, 0)])
+def test_the_listener_opens_during_the_first_wait(net, monkeypatch, setup, remaining):
+    with taking_part(net, "participant") as first:
+        me = first.agent
+    elapsed = 0
+    draws, waits = [], []
+    arm = Attempts.first_after
+
+    def choose(_):
+        draws.append(elapsed)
+        return 30.0
+
+    def prepare(*args):
+        nonlocal elapsed
+        elapsed += setup
+        return certificate(*args)
+
+    def start(attempts, seconds):
+        waits.append(seconds)
+        arm(attempts, seconds)
+
+    monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", choose)
+    monkeypatch.setattr("wwaa.mesh.node.monotonic", lambda: elapsed)
+    monkeypatch.setattr("wwaa.mesh.node.certificate", prepare)
+    monkeypatch.setattr(Attempts, "first_after", start)
+    with MeshNode(me, mesh=MESH, with_machine=True):
+        assert draws == [0] and waits == [remaining]
 
 
 def test_a_returning_reader_waits_without_starting_work(net, monkeypatch):
@@ -576,6 +606,51 @@ def test_signed_omission_count_is_public_but_names_reports_and_reasons_are_priva
             for private in (digest(listed), listed["issuer"], listed["title"], report["report_id"], report["reason"]):
                 assert private.encode() not in raw
             assert owner.find("/ops/beams").report.leave_out == 1
+
+
+def test_one_refusal_and_eight_copies_a_day_later(net):
+    """MSH-062 with local HTTPS and one day on the test clock."""
+    topic = "/ops/beams"
+    with taking_part(net, "writer") as writer:
+        listing = writer.offer("beam", topics=[topic], title="Storage rack")
+        pack = writer.write_pack([listing])
+    name = digest(listing)
+    about = {"issuer": listing["issuer"], "listing_id": "beam"}
+
+    with ExitStack() as opening:
+        holders = [opening.enter_context(taking_part(net, f"desk{i}")) for i in range(9)]
+        for node in holders:
+            assert node.read_pack(pack).state == "complete"
+            assert node._answer("get", {"name": name}, HERE)["name"] == name
+        holders[0].decide(about, refuse=True)
+
+    net.advance(days=1)
+    with ExitStack() as reopened:
+        desk, *others = [reopened.enter_context(MeshNode(n.agent, mesh=MESH)) for n in holders]
+        # An offline interval longer than one day needs confirmation before signing (MSH-031).
+        for node in (desk, *others):
+            node.confirm_clock()
+        reader = reopened.enter_context(MeshNode(agent(net, "reader"), mesh=MESH))
+        assert reader.join(desk.card()).reached == 1
+
+        async def ask(core):
+            body = question(core.base, Region.of(key_of("topic", topic)), ("wwap.listing",), sign=True)
+            return await core.meeting.talk(desk.agent.identity, body)
+
+        reply = reader._do(ask)
+        assert reply and reply.found["signatures"] and not reply.found["items"]
+        assert reply.found["extensions"] == {"left-out/1": {"count": "1", "lists": []}}
+        before = reader.find(topic)
+        assert not before.records and before.report.leave_out == 1
+        assert (name, "NOT_WANTED") in desk.read_pack(pack).refused
+        with pytest.raises(Refused) as refused:
+            desk._answer("get", {"name": name}, HERE)
+        assert refused.value.code == "NOT_WANTED"
+
+        for node in others:
+            assert node._answer("get", {"name": name}, HERE)["name"] == name
+        assert reader.join(others[0].card()).reached == 1
+        assert [digest(r) for r in reader.find(topic).records] == [name]
 
 
 def test_leave_remains_off_even_if_sending_the_withdrawals_fails(net, monkeypatch):
