@@ -1041,6 +1041,29 @@ Even if both match, `found_covers_true` can still be zero. This compares
 the timer experiment with HTTPS at one size. It cannot establish behavior
 across independent hosts or address groups.
 
+### Did the listings survive?
+
+The questions above ask which regions other nodes declare. To check
+actual records, repeat both runs with `--listings`.
+
+```sh
+PYTHONPATH=. python tests/mesh_coverage.py --nodes 6 --bits 1 --listings
+PYTHONPATH=. python tests/mesh_live_coverage.py --listings
+```
+
+Every newcomer publishes one listing. The starter publishes none.
+Under `listings`, `running` counts three publishers and `stopped` two.
+For each group, compare `copied_at_stop` with `copied_before_search`.
+Each counts listings held by at least one surviving node other than
+the publisher. These are local observations, taken just after the stop
+and just before the first search.
+
+After the region checks, a reader other than the issuer asks for each
+listing by issuer and by topic. Full retrieval takes six successful
+lookups for the running group and four for the stopped group. A checked
+peer reply must contain the exact record captured before the stop.
+Even a listing with no surviving copy stays in the count.
+
 ## What is not ready
 
 - Independent qualification remains open. Trade includes decision rules for a keeper. An operator still needs to verify authority, persist the records and coordinate external effects.

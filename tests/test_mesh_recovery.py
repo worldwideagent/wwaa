@@ -2,7 +2,7 @@
 from fractions import Fraction
 from itertools import product
 
-from mesh_coverage import counts, extent, keys
+from mesh_coverage import by_issuer, counts, extent, keys
 from mesh_coverage import measure as lose_half
 from mesh_network import Network, _quick  # noqa: F401
 from mesh_reunion import measure as reunite
@@ -69,6 +69,31 @@ def test_the_gap_is_real_and_the_source_of_an_answer_is_another_node():
     assert report["readers_reaching_all_prefixes"] == 3
     assert report["found_declared"] == report["lookups"] == 6
     assert report["found_covers_true"] == 0  # MSH-037 still holds the new region back.
+    assert "listings" not in report
+
+
+def test_missing_copies_and_missed_keys_still_count():
+    both = {"id": True, "topic": True}
+    one = {"id": True, "topic": False}
+    neither = {"id": False, "topic": False}
+    counts = by_issuer([both, neither, both, one, one], {0, 3}, {0, 2, 3, 4})
+    assert counts["running"] == dict(records=3, copied_at_stop=1, copied_before_search=3, lookups=6,
+                                     successful_lookups=5, found_by_any_key=3, found_by_every_key=2)
+    assert counts["stopped"] == dict(records=2, copied_at_stop=1, copied_before_search=1, lookups=4,
+                                     successful_lookups=1, found_by_any_key=1, found_by_every_key=0)
+
+
+def test_look_up_the_issued_records_separately_from_the_declarations():
+    report = lose_half(6, 72, bits=1, hours=1, offers=True)
+    assert report["found_covers_true"] == 0
+    assert report["found_declared"] == report["lookups"] == 6
+    for group, number in (("running", 3), ("stopped", 2)):
+        found = report["listings"][group]
+        assert found["records"] == number
+        assert found["lookups"] == 2 * number
+        assert 0 <= found["copied_at_stop"] <= number
+        assert 0 <= found["copied_before_search"] <= number
+        assert found["found_by_every_key"] == number
 
 
 def test_after_a_short_split_both_sides_find_the_replacement_and_the_withdrawal():

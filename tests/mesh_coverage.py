@@ -6,8 +6,8 @@ import sys
 from collections import Counter
 from fractions import Fraction
 
-from mesh_network import Network, quick_signatures
-from test_mesh_growth import grow
+from mesh_network import Network, copied, quick_signatures
+from test_mesh_growth import count_results, grow
 
 from wwaa.mesh.looking import Sought
 from wwaa.standard.mesh.names import Region, region_or_none
@@ -98,10 +98,32 @@ async def probes(nodes, bits):
     return dict(totals)
 
 
-def measure(count, seed, *, bits, hours=12, progress=lambda step: None):
+def listings(nodes, read):
+    """One listing per newcomer, in start order. The starter offers nothing."""
+    def own(core):
+        record, = [r for r in core.owning.records if r["type"] == "wwap.listing"]
+        assert record["issuer"] == core.base.me
+        return record
+
+    return [read(n, own) for n in nodes[1:]]
+
+
+def by_issuer(rows, at_stop, before_search):
+    """Keep all targets, even those with no observed surviving copy at the cut."""
+    groups = {}
+    # Node 0 stops. Row 0 belongs to node 1, which keeps running.
+    for parity, name in enumerate(("running", "stopped")):
+        indices = range(parity, len(rows), 2)
+        groups[name] = dict(copied_at_stop=len(at_stop.intersection(indices)),
+                            copied_before_search=len(before_search.intersection(indices)),
+                            **count_results(rows[parity::2]))
+    return groups
+
+
+def measure(count, seed, *, bits, hours=12, offers=False, progress=lambda step: None):
     """Set the starting regions once, then let the ordinary timers do all the work."""
     with Network(seed=seed) as net:
-        nodes = grow(net, count, gap=60 / count, offers=False)
+        nodes = grow(net, count, gap=60 / count, offers=offers)
         net.run(60)
         lost, kept = nodes[::2], nodes[1::2]
 
@@ -114,6 +136,11 @@ def measure(count, seed, *, bits, hours=12, progress=lambda step: None):
         net.do(assign())
         start = observe(nodes)
         assert start["minimum"] > 0
+
+        def read(node, local):
+            return local(node.core)
+
+        records = listings(nodes, read) if offers else []
         when = net.loop.time()
         for node in lost:
             node.stop()
@@ -121,14 +148,19 @@ def measure(count, seed, *, bits, hours=12, progress=lambda step: None):
         assert net.real == kept
         stopped = observe(kept)
         assert stopped["uncovered"] == "1/2"
+        at_stop = copied(kept, records, read)
         progress({"before": start, "stopped": stopped})
         steps = []
         for hour in range(1, hours + 1):
             net.run(hours=1)
             steps.append(dict(hour=hour, **observe(kept)))
             progress(steps[-1])
-        return dict(started=count, survivors=len(kept), seed=seed, initial_bits=bits, before=start,
-                    stopped=stopped, hours=steps, **net.do(probes(kept, bits)))
+        final = copied(kept, records, read)
+        result = dict(started=count, survivors=len(kept), seed=seed, initial_bits=bits, before=start,
+                      stopped=stopped, hours=steps, **net.do(probes(kept, bits)))
+        if offers:
+            result["listings"] = by_issuer(net.found_by_key(records, kept), at_stop, final)
+        return result
 
 
 if __name__ == "__main__":
@@ -137,12 +169,13 @@ if __name__ == "__main__":
     parser.add_argument("--bits", type=int, default=5)
     parser.add_argument("--seed", type=int, default=72)
     parser.add_argument("--hours", type=int, default=12)
+    parser.add_argument("--listings", action="store_true", help="Also publish and look for one listing per newcomer")
     args = parser.parse_args()
     if args.nodes % 2 or args.nodes < 6 or not 1 <= args.bits <= MAX_BITS or 2 ** args.bits > args.nodes:
         parser.error("Use an even number of nodes and at least one for each initial prefix")
     if args.hours < 1:
         parser.error("Run for at least an hour")
     with quick_signatures():
-        result = measure(args.nodes, args.seed, bits=args.bits, hours=args.hours,
+        result = measure(args.nodes, args.seed, bits=args.bits, hours=args.hours, offers=args.listings,
                          progress=lambda step: print(json.dumps(step), file=sys.stderr, flush=True))
     print(json.dumps(result, sort_keys=True))
