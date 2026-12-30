@@ -265,6 +265,11 @@ class ClockWatch:
         """The instant that the node keeps while its clock is in doubt."""
         return self._stored
 
+    @property
+    def in_doubt(self) -> bool:
+        """The wall clock still needs confirmation (MSH-031)."""
+        return self._doubt
+
     def heard_from(self, name: str, as_of: datetime, wall: datetime, forward: float) -> None:
         """Remember only the last answer of each contact and carry its clock forward."""
         self._answers[name] = as_of.timestamp(), wall.timestamp() - forward, forward

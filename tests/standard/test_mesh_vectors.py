@@ -483,8 +483,13 @@ def run_contacts(case):
 
 
 def run_states(case):
-    state = contacts.node_state(case["on"], map(contact, case["contacts"]), case["own_record"], case["read_back"],
-                                START, case.get("confirmed", 0))
+    if "returned" in case:
+        returned = {node: after(-age if age >= 0 else -case["confirmed"]) for node, age in case["returned"].items()}
+        read_back = contacts.read_back_from(returned, START)
+    else:
+        read_back = case["read_back"]
+    state = contacts.node_state(case["on"], map(contact, case["contacts"]), case["own_record"], read_back, START,
+                                case.get("confirmed", 0))
     return {"state": state.state, "reasons": list(state.reasons)}
 
 
