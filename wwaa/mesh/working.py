@@ -124,9 +124,9 @@ class Working:
         start, forward = self._start
         return start + timedelta(seconds=self.base.forward() - forward)
 
-    async def run(self, first_wait: float) -> None:
-        """Work until the task is cancelled. `first_wait` are the seconds before the first action."""
-        await self._pause(first_wait)
+    async def run(self) -> None:
+        """Wait for the first allowed attempt, then work until cancelled."""
+        await self.meeting.attempts.ready()
         while True:
             if self.meeting.alone:
                 # The first node of a network, or one without a card, does nothing.

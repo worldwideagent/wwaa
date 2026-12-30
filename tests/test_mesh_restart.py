@@ -41,6 +41,48 @@ def _restart(node):
     node.make()
 
 
+@pytest.mark.parametrize("boot", [True, False], ids=["machine", "network"])
+def test_a_new_offer_does_not_end_the_first_wait(monkeypatch, boot):
+    with Network() as net:
+        desk, node = net.node("desk"), net.node("publisher")
+        net.start(desk)
+        net.start(node, card=net.card(desk))
+        net.run(180)
+        assert node.core.meeting.live() == 1
+        monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", lambda _: 30.0)
+        if boot:
+            net.again(node, with_machine=True)
+        else:
+            net.do(node.core.network_returned())
+        node.asked.clear()
+        net.run(1)
+        net.do(node.core.offer("work", topics=["/office/hours"], title="Today"))
+        net.run(28)
+        assert not node.asked
+        net.run(2)
+        assert node.asked
+
+
+def test_a_lookup_waits_for_the_machine_and_a_later_network_return(monkeypatch):
+    with Network() as net:
+        desk, node = net.node("desk"), net.node("reader")
+        net.start(desk)
+        net.start(node, card=net.card(desk))
+        net.run(180)
+        monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", lambda _: 30.0)
+        net.again(node, with_machine=True)
+        node.asked.clear()
+        net.run(1)
+        lookup = net.soon(node.core.find_node(desk.id))
+        net.run(14)
+        assert not node.asked
+        net.do(node.core.network_returned())
+        net.run(29)
+        assert not node.asked
+        net.run(2)
+        assert node.asked and lookup.result()["issuer"] == desk.id
+
+
 def test_an_ordinary_restart_preserves_both_waits():
     with Network() as net:
         node = _start(net, LEFT)

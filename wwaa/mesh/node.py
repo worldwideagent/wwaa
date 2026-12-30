@@ -87,8 +87,13 @@ class MeshNode:
     ABOUT_TAKING_PART = ABOUT_TAKING_PART
 
     def __init__(self, agent: "Agent", *, mesh: str = rules.PUBLIC_MESH, settings: Settings | None = None,
-                 carrier: Carrier | None = None):
-        """Nothing is sent before `join`, `find` or `take_part`.
+                 carrier: Carrier | None = None, with_machine: bool = False):
+        """A participant resumes when opened. Otherwise nothing is sent before `join`, `find` or `take_part`.
+
+        When the computer or its network has just started, pass `with_machine=True`.
+        A participant or a reader with remembered contacts then waits up to one minute
+        before the first outgoing attempt, including a search you start yourself.
+        An ordinary application restart needs no wait.
 
         `mesh` is the name of a private mesh, whose nodes know each other from an own card.
         `carrier` replaces HTTPS. Over `asking.Through` a node can use any `Transport`.
@@ -105,10 +110,13 @@ class MeshNode:
         self._closed = False
         agent._signer_changed.append(self._keys_changed)
         try:
-            self._core = self._make(settings or Settings(mesh=mesh))
-            if part is not None:
+            if part is None:
+                self._core = self._make(settings or Settings(mesh=mesh))
+                if with_machine:
+                    self._wait(self._core.network_returned())
+            else:
                 self._open(part)
-                self._do(_nothing)
+                self._wait(self._core.start(with_machine=with_machine))
         except BaseException:
             self.close()
             raise
@@ -342,11 +350,13 @@ class MeshNode:
                 "log_days": log_days, "place": place, "listen": listen, "listen_port": listen_port or port}
         if space:
             part["mailboxes"] = space
+        # Replacing the reader or listener must not discard a pending first wait.
+        self._wait(self._core.meeting.attempts.ready())
         self._stop_server()
         self._do(lambda core: core.stop(), on=False)
         self._open(part)
         self._memory.change({(STATE, _PART): part})
-        self._do(_nothing)
+        self._wait(self._core.start())
         return self.status()
 
     def _open(self, part: Mapping[str, Any]) -> None:
@@ -444,10 +454,6 @@ class MeshNode:
 
     def __exit__(self, *_: object) -> None:
         self.close()
-
-
-async def _nothing(_core: Core) -> None:
-    pass
 
 
 def _in_url(host: str) -> str:
