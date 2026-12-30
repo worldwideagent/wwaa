@@ -1,9 +1,8 @@
 """Replay every published WWAP Market case, without the reference implementation."""
 
 import json
+import sys
 from pathlib import Path
-
-import pytest
 
 from wwaa.standard import identity, records, trade
 from wwaa.standard import market as m
@@ -20,16 +19,8 @@ from wwaa.standard.market import (
     ranking,
 )
 
-ROOT = Path(__file__).parents[1] / "vectors" / "market"
-GROUPS = {path.stem: json.loads(path.read_bytes()) for path in sorted(ROOT.glob("*.json"))}
-CASES = [(k, c) for k, group in GROUPS.items() for c in group["cases"]]
-
-
-def test_selection():
-    index = json.loads((ROOT.parent / "index.json").read_bytes())
-    expected = {row["file"]: row["cases"] for row in index["files"] if row["file"].startswith("market/")}
-    assert {f"market/{k}.json": len(doc["cases"]) for k, doc in GROUPS.items()} == expected
-    assert len(CASES) == len({(k, c["id"]) for k, c in CASES})
+if __name__ != "__main__":
+    import pytest
 
 
 def hold_summary(x):
@@ -41,7 +32,7 @@ def steps(c, fn):
     seq = []
     for s in c["steps"]:
         try:
-            value = fn({key: value for key, value in s.items() if key != "expect"})
+            value = fn(s)
         except Refused as e:
             value = {"error": e.code}
         seq.append(value)
@@ -260,13 +251,44 @@ def answer(name, c, shared):
     raise NotImplementedError(name)
 
 
+def reply(group, case, shared):
+    try:
+        return answer(group, case, shared)
+    except Refused as error:
+        return {"error": error.code}
+
+
+if __name__ == "__main__":
+    inputs = json.load(sys.stdin)
+    if not inputs or not all(name.startswith("market/") for name in inputs):
+        raise SystemExit("Supply an export of market or a group such as market/calls")
+    replies = {name: {case["id"]: reply(name.removeprefix("market/"), case, data.get("records", {}))
+                      for case in data["cases"]} for name, data in inputs.items()}
+    print(json.dumps(replies, allow_nan=False))
+    raise SystemExit
+
+
+ROOT = Path(__file__).parents[1] / "vectors" / "market"
+GROUPS = {path.stem: json.loads(path.read_bytes()) for path in sorted(ROOT.glob("*.json"))}
+CASES = [(k, c) for k, group in GROUPS.items() for c in group["cases"]]
+
+
+def test_selection():
+    index = json.loads((ROOT.parent / "index.json").read_bytes())
+    expected = {row["file"]: row["cases"] for row in index["files"] if row["file"].startswith("market/")}
+    assert {f"market/{k}.json": len(doc["cases"]) for k, doc in GROUPS.items()} == expected
+    assert len(CASES) == len({(k, c["id"]) for k, c in CASES})
+
+
 @pytest.mark.parametrize(("group", "case"), [pytest.param(k, c, id=f"{k}-{c['id']}") for k, c in CASES])
 def test_case(group, case):
-    before = canonical(case)
-    expected = [step["expect"] for step in case["steps"]] if "steps" in case else case["expect"]
-    try:
-        actual = answer(group, case, GROUPS[group].get("records", {}))
-    except Refused as error:
-        actual = {"error": error.code}
-    assert canonical(case) == before
-    assert actual == expected
+    question = dict(case)
+    if "steps" in question:
+        question["steps"] = [dict(step) for step in case["steps"]]
+        expected = [step.pop("expect") for step in question["steps"]]
+    else:
+        expected = question.pop("expect")
+    before = canonical(question)
+    actual = reply(group, question, GROUPS[group].get("records", {}))
+    assert canonical(question) == before
+    assert json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(expected, sort_keys=True, allow_nan=False)
