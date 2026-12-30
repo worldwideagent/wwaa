@@ -22,11 +22,11 @@ from test_store import SUITE, Party, at, key, limit, needs_fork
 from wwaa import errors, keys as keys_module, store as store_module
 from wwaa.agent import Agent, Quote
 from wwaa.errors import (AgentInUse, ApprovalNeeded, BindingMismatch, Declined, FundsNotAvailable, KeyProblem,
-                         LimitTooLow, NoReply, NotAvailable, NotDelivered, OutcomeUnknown, QuoteExpired, StillOpen,
+                         LimitTooLow, NoReply, NotAvailable, NotCurrent, NotDelivered, OutcomeUnknown, QuoteExpired, StillOpen,
                          StillWorking, Unreachable, WWAPError)
 from wwaa.net.local import Crashed, LocalNetwork
 from wwaa.policy import Decision, Policy, Purchase, Question
-from wwaa.rails import Clearing
+from wwaa.rails import Clearing, TestCredit
 from wwaa.service import RecordKeeper
 from wwaa.signing import SpendingCount
 from wwaa.standard import encoding, exchange, identity, records, suites
@@ -1083,6 +1083,70 @@ def test_an_unknown_name_and_an_unknown_service(net, me, desk):
 
 
 # Time, keys and loss
+
+@pytest.mark.parametrize("age, requests", [(30, 2), (60, 3), (61, 3), (600, 2)])
+def test_a_lost_quote_can_end_before_its_request(net, me, age, requests):
+    desk = net.agent("seller")
+    jobs = []
+
+    @desk.service("survey-check", price=credit(200), quote_seconds=60)
+    def check(question: str) -> str:
+        jobs.append(question)
+        return ANSWER.decode()
+
+    net.crash_sender("me", operation="quote", when="after")
+    with pytest.raises(Crashed):
+        me.quote(desk, "survey-check", QUESTION)
+    me = net.restart("me")
+    net.advance(age)
+    quote = me.quote(desk, "survey-check", QUESTION)
+    assert net.count("quote") == requests
+    assert not jobs and not desk.desk.sales() and not me.history()
+    assert me.accept(quote).paid == credit(200)
+    assert me.accept(quote).operation.operation_key == quote.operation_key
+    assert jobs == [QUESTION] and len(me.history()) == 1 and sums(me) == (200, 0)
+
+
+def test_a_replacement_for_a_lost_quote_still_needs_approval(net, me):
+    seller = net.agent("seller")
+    seller.desk.add_rail(TestCredit())
+    price = credit(200)
+
+    @seller.service("survey-check", price=lambda _: price, quote_seconds=60)
+    def check(question: str) -> str:
+        return ANSWER.decode()
+
+    net.crash_sender("me", operation="quote", when="after")
+    with pytest.raises(Crashed):
+        ask(me, seller)
+    me = net.restart("me")
+    net.advance(60)
+    price = credit(501)
+    quote = refusal(ApprovalNeeded, ask, me, seller).quote
+    assert quote.price == price and sums(me) == (0, 0) and not seller.desk.sales()
+    assert me.accept(quote).paid == price and len(seller.desk.sales()) == 1
+
+
+def test_a_new_request_is_not_replaced_on_refusal(net, me, desk):
+    desk.refuse["quote"] = Refused("NOT_CURRENT", "Check time", provider_time=format_time(desk.now))
+    refusal(NotCurrent, ask, me, desk)
+    assert net.count("quote") == 1 and not me.history()
+
+
+@pytest.mark.parametrize("skew, requests", [(0, 2), (300, 2), (-300, 2), (301, 1), (-301, 1), (None, 1)])
+def test_a_lost_quote_is_requested_afresh_at_most_once(net, me, desk, skew, requests):
+    net.crash_sender("me", operation="quote", when="after")
+    with pytest.raises(Crashed):
+        ask(me, desk)
+    me = net.restart("me")
+    before = net.count("quote")
+    net.advance(0.5)
+    time = {} if skew is None else {"provider_time": format_time(me.clock.now() + timedelta(seconds=skew))}
+    desk.refuse["quote"] = Refused("NOT_CURRENT", "Make a new request", **time)
+    refusal(NotCurrent, ask, me, desk)
+    assert net.count("quote") == before + requests
+    assert not desk.jobs and not me.history() and sums(me) == (0, 0)
+
 
 def test_an_expired_quote_is_replaced_under_the_same_key(net, me, desk):
     """The acceptance never arrived, and its time ran out. A second one with the same key can never pay twice."""

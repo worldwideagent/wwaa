@@ -844,8 +844,11 @@ class Agent:
               media_type: str | None = None, tag: str = "", new: bool = False) -> Quote:
         """Ask what an answer would cost. It buys nothing. `accept` does.
 
-        The same question gives the same quote until that expires. `new=True` asks for another one,
-        for a purchase of its own when the question was bought before.
+        The same question reuses a saved quote while there is time to accept it. After a lost
+        reply, the agent repeats the signed request. If the provider says it is out of date
+        and the clocks agree, the agent asks once with a new request for the same purchase.
+        Check the price and terms again. `new=True` asks for another quote, for a purchase
+        of its own when the question was bought before.
         """
         with errors.explained():
             question = self._placed(self._question(to, service, input, media_type, use, tag))
@@ -923,19 +926,33 @@ class Agent:
                                   (row["id"], format_time(self.clock.now() + _HARDLY_LEFT)))
             if held is not None:
                 return self._stored(held["digest"])
-        manifest = self._current(question.provider)
-        request = self._request(question, row, manifest, fresh)
-        body = {"record": request, "with": [], "input": b64(question.content), "evidence": self._evidence()}
-        reply = self._repeat(lambda: self._send(question.provider, "quote", body))
-        return self._take_quote(question, row["id"], request, reply, manifest)
 
-    def _request(self, question: _Question, row: Any, manifest: Mapping[str, Any], fresh: bool) -> dict[str, Any]:
-        """The signed request. After a lost reply it is the same one, byte for byte."""
-        now = self.clock.now()
+        def send(request: dict[str, Any]) -> dict[str, Any]:
+            body = {"record": request, "with": [], "input": b64(question.content), "evidence": self._evidence()}
+            return self._repeat(lambda: self._send(question.provider, "quote", body))
+
+        manifest = self._current(question.provider)
         if row["request"] is not None and not fresh:
             stored = encoding.parse(row["request"])
-            if parse_time(stored["expires_at"]) > now + _HARDLY_LEFT:
-                return stored
+            if parse_time(stored["expires_at"]) > self.clock.now() + _HARDLY_LEFT:
+                try:
+                    reply = send(stored)
+                except Refused as error:
+                    # A lost quote can expire before the request. Compare the
+                    # clocks in whole seconds before asking afresh (WIR-046).
+                    if error.code != "NOT_CURRENT" or "provider_time" not in error.members:
+                        raise
+                    now = self.clock.now().replace(microsecond=0)
+                    if abs(parse_time(error.members["provider_time"]) - now) > records.CLOCK_DIFFERENCE:
+                        raise
+                else:
+                    return self._take_quote(question, row["id"], stored, reply, manifest)
+        request = self._request(question, row, manifest)
+        return self._take_quote(question, row["id"], request, send(request), manifest)
+
+    def _request(self, question: _Question, row: Any, manifest: Mapping[str, Any]) -> dict[str, Any]:
+        """Sign and save a new request for this purchase before sending it."""
+        now = self.clock.now()
         with self._signer_lock:
             exchange.usable_suites(manifest, [key["key"]["suite"] for key in self.signer.evidence().delegations])
             request = self._sign(
