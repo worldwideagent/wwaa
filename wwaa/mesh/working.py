@@ -12,6 +12,7 @@ from ..standard.mesh.choices import Subject, scope
 from ..standard.mesh.contacts import Contact, list_of
 from ..standard.mesh.lookup import Named
 from ..standard.mesh.names import Region, key_of
+from ..standard.mesh.slots import Slot
 from ..standard.mesh.upkeep import CANDIDATE, CHECK, COPY, EXPLORE, HAND_OVER, PUBLISH
 from ..standard.records import Record
 from .asking import NO_EVIDENCE, Purse, purse
@@ -97,7 +98,9 @@ class Working:
         self.first_region_pending: Callable[[], bool] = lambda: False
         self._offered_first = False
         self._wake = asyncio.Event()
-        self._changed = False
+        self._changed: dict[Slot, None] = {}
+        self._slot_at = {tuple(slot): min(datetime.fromisoformat(at), self._start[0])
+                         for slot, at in base.state("slot_actions", [])}
         self._copied: dict[str, Record] = dict(base.memory.read(COPIED))
         self._refused: OrderedDict[str, datetime] = OrderedDict()
         self._knows_me: OrderedDict[str, frozenset[str]] = OrderedDict()
@@ -139,8 +142,17 @@ class Working:
                 # A record changed. That starts one action at once.
                 wait = await self._turn(PUBLISH, changed=True)
 
-    def _go_on(self) -> None:
-        self._changed = True
+    def _go_on(self, slot: Slot) -> None:
+        """One change of this slot can wake the timer every 600 seconds (MSH-035)."""
+        self._changed.pop(slot, None)
+        record = self.owning.get(slot)
+        if record is None or len(self.meeting.contacts) == 0:
+            return
+        last = self._slot_at.get(slot)
+        if last is not None and publishing.publish_after(
+                (self._timer_time() - last).total_seconds(), bool(record.get("withdrawn"))):
+            return
+        self._changed[slot] = None
         self._wake.set()
 
     async def _pause(self, seconds: float) -> bool:
@@ -214,6 +226,8 @@ class Working:
         self.meeting.remember(immediate=stopping)
         self.keeping.remember()
         self.remember_coverage()
+        if stopping:
+            self.remember_slot_waits(self.base.now())
         self.base.flush()
 
     def remember_coverage(self) -> None:
@@ -271,13 +285,34 @@ class Working:
                     self.owning.remember_publication(slot)
         self.base.flush()
 
+    def remember_slot_waits(self, wall: datetime) -> None:
+        """Write the elapsed ages on the current wall clock for the next start (MSH-031, MSH-036)."""
+        now = self._timer_time()
+        self._slot_at = {slot: at for slot, at in self._slot_at.items()
+                         if publishing.publish_after((now - at).total_seconds(), False)}
+        rows = [[list(slot), (wall - (now - at)).isoformat()] for slot, at in self._slot_at.items()]
+        self.base.set_state("slot_actions", rows)
+
+    def _changed_key(self) -> publishing.OwnKey | None:
+        """Use the action for this change, even if another slot has an older waiting key."""
+        while self._changed:
+            slot = next(iter(self._changed))
+            del self._changed[slot]
+            keys = self.owning.keys.every(slot)
+            if not keys:
+                continue
+            self._slot_at[slot] = self._timer_time()
+            self.remember_slot_waits(self.base.now())
+            self.base.flush()
+            return keys[0]
+        return None
+
     async def _publish(self) -> None:
         keys, new = self.owning.keys, self.timer.new
-        # What changed goes first, also when another key has fewer copies.
-        key = self._key_of_the_choice() or keys.next(new and not self._changed, at=self.base.now(),
-                                                    contacts=self._contacts())
-        self._changed = False
+        key = self._key_of_the_choice() or self._changed_key() or keys.next(
+            new, at=self.base.now(), contacts=self._contacts())
         if key is not None:
+            self._changed.pop(key.slot, None)
             await self.publish_key(key, new)
 
     def _key_of_the_choice(self) -> publishing.OwnKey | None:

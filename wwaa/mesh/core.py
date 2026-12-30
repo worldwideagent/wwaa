@@ -344,6 +344,7 @@ class Core:
         """A recent majority or the operator confirmed this time (MSH-031)."""
         self.meeting.confirm_clock(now)
         self.owning.confirm_clock(now)
+        self.working.remember_slot_waits(now)
         self._since = min(self._since, now)
         if self._reached is not None:
             self._reached = min(self._reached, now)
