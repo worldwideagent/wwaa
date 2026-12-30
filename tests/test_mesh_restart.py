@@ -1,10 +1,10 @@
-"""Which parts a node can speak for after an ordinary restart or a restore (MSH-037)."""
+"""What the node remembers after a restart, a clock correction or a restore."""
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from mesh_network import NOTHING, Network, _quick  # noqa: F401
-
 from wwaa.mesh.base import question
 from wwaa.mesh.joining import Choice
 from wwaa.mesh.memory import COPIED, STATE, StoreMemory
@@ -39,6 +39,45 @@ def _restart(node):
     node.net.do(node.core.stop())
     node.stop()
     node.make()
+
+
+@pytest.mark.parametrize("restart_at", [0, 900])
+def test_an_answer_ahead_of_a_correction_ages_from_confirmation_even_after_restart(restart_at):
+    with Network(seed=915) as net:
+        desk, reader = net.node("desk"), net.node("reader", reader=True)
+        net.start(desk)
+        net.start(reader, card=net.card(desk))
+        net.run(180)
+        assert reader.live == 1
+        desk.stop()
+        reader.clock.off -= 3600
+        reader.core.confirm_clock()
+        confirmed = reader.clock.now()
+        if restart_at:
+            net.run(restart_at)
+        net.again(reader)
+        net.run(1799 - restart_at)
+        assert reader.live == 1 and reader.core.status().state == "linked"
+        net.run(1)
+        assert reader.live == 0 and reader.core.status().state == "seeking"
+        contact = reader.core.meeting.contacts.get(desk.id)
+        assert contact.since <= contact.answered == confirmed
+
+
+def test_clock_confirmation_preserves_earlier_read_backs_and_does_not_create_an_answer():
+    with Network() as net:
+        node = net.node("publisher")
+        core = node.make()
+        first = node.clock.now()
+        core.owning.returned("east")
+        node.clock.off += 7200
+        core.owning.returned("west")
+        node.clock.off -= 3600
+        core.confirm_clock()
+        node.stop()
+        reopened = node.make()
+        assert reopened.owning.read_back == {"east": first, "west": first + timedelta(hours=1)}
+        assert not reopened.meeting.live()
 
 
 @pytest.mark.parametrize("boot", [True, False], ids=["machine", "network"])

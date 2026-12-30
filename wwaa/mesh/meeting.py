@@ -124,12 +124,19 @@ class Meeting:
             self.candidates.remove(contact.node)
         return contacts
 
-    def remember(self, *, stopping: bool = False) -> None:
-        """Batch changes to the last answer while running. Save the final one on a clean stop."""
+    def confirm_clock(self, at: datetime) -> None:
+        self.contacts.confirm_clock(at)
+        for node, proof in self._proven.items():
+            if proof.since > at:
+                self._proven[node] = replace(proof, since=at)
+        self.remember(immediate=True)
+
+    def remember(self, *, immediate: bool = False) -> None:
+        """Batch answer times except on a clean stop or a clock correction."""
         base, there = self.base, {contact.node: contact for contact in self.contacts}
         for node, contact in there.items():
             before = self._stored.get(node)
-            if before is not None and (not stopping or contact.answered == before.answered) \
+            if before is not None and (not immediate or contact.answered == before.answered) \
                     and contact.answered - before.answered < _STORED_AGAIN \
                     and replace(before, answered=contact.answered, failures=contact.failures,
                                 unanswered=contact.unanswered) == contact:

@@ -371,10 +371,33 @@ def test_a_node_that_was_off_for_more_than_a_day_waits_for_most_of_its_contacts(
     assert upkeep.ClockWatch(None, at, 0).look(at, 0).sign
 
 
+def test_several_small_corrections_can_go_too_far_behind_the_stored_instant():
+    watch = upkeep.ClockWatch(NOW, NOW, 0)
+    waiting = upkeep.ClockState(tell=False, sign=False, delete=True)
+    assert watch.look(later(-150), 1) == waiting
+    assert watch.look(later(-300), 2) == waiting
+    doubtful = upkeep.ClockState(tell=True, sign=False, delete=False)
+    assert watch.look(later(-301), 3) == doubtful
+    assert watch.stored == NOW
+    assert watch.look(NOW, 304, [NOW]) == doubtful
+    refused("BUSY", watch.answer_at, True)
+    assert watch.answer_at(False) == NOW
+    assert watch.look(later(1), 305, [later(1)]) == upkeep.ClockState(False, True, True)
+
+
+def test_the_first_wall_reading_counts_after_a_restart():
+    watch = upkeep.ClockWatch(NOW, NOW, 0)
+    watch.starts_again(later(60), 0)
+    assert watch.look(later(59), 1) == upkeep.ClockState(False, False, True)
+    assert watch.stored == later(60)
+    assert watch.look(later(60), 2).sign
+
+
 def test_the_operator_can_confirm_the_time_without_any_contact():
     watch = upkeep.ClockWatch(NOW, later(days=9), 0)
     assert not watch.look(later(days=9), 0).delete
     watch.confirm()
+    watch.starts_again(later(days=9), 0)
     assert watch.look(later(days=9), 0) == upkeep.ClockState(False, True, True)
 
 

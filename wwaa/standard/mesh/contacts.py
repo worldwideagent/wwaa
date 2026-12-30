@@ -261,6 +261,14 @@ class Contacts:
             if contact.node in part:
                 part[contact.node] = contact
 
+    def confirm_clock(self, at: datetime) -> None:
+        """Correct local observations ahead of the time confirmed by the operator (MSH-031)."""
+        for peer in self:
+            self._change(replace(peer, since=min(peer.since, at), answered=min(peer.answered, at),
+                                 failures=tuple(min(when, at) for when in peer.failures)))
+        for name, former in self._former.items():
+            self._former[name] = replace(former, since=min(former.since, at), answered=min(former.answered, at))
+
     def forget_former(self, at: datetime) -> None:
         """Drop former contacts 400 days after their last answer (MSH-029)."""
         life = timedelta(seconds=rules.FORMER_CONTACT_LIFE)
