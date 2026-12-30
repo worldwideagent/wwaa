@@ -258,16 +258,7 @@ class ClockWatch:
 
     def __init__(self, stored: datetime | None, wall: datetime, forward: float):
         self._stored = wall if stored is None else stored
-        self._wall = wall
-        self._offset = wall.timestamp() - forward
-        self._doubt = False
-        self._answers: dict[str, tuple[float, float, float]] = {}
-        self._begin_doubt(stored, wall)
-
-    def _begin_doubt(self, stored: datetime | None, wall: datetime) -> None:
-        if stored is not None:
-            behind = timedelta(seconds=rules.CLOCK_JUMP)
-            self._doubt = wall < stored - behind or wall > stored + timedelta(seconds=rules.CLOCK_NOT_TRUSTED_AFTER)
+        self.starts_again(wall, forward)
 
     @property
     def stored(self) -> datetime:
@@ -287,6 +278,8 @@ class ClockWatch:
              others: Sequence[datetime] = ()) -> ClockState:
         """Return what to tell the operator, and whether the node may sign and delete."""
         recent = [*(time.timestamp() for time in contacts), *self._recent(wall, forward)]
+        # Several small corrections can take the clock too far behind the stored instant.
+        self._doubt |= self._stored - wall > timedelta(seconds=rules.CLOCK_JUMP)
         self._doubt |= abs(wall.timestamp() - forward - self._offset) > rules.CLOCK_JUMP
         self._wall, self._offset = wall, wall.timestamp() - forward
         now = wall.timestamp()
@@ -305,8 +298,10 @@ class ClockWatch:
 
     def starts_again(self, wall: datetime, forward: float) -> None:
         """Start again with the stored instant, without answers from the earlier run."""
-        self._wall, self._offset, self._answers = wall, wall.timestamp() - forward, {}
-        self._begin_doubt(self._stored, wall)
+        self._answers: dict[str, tuple[float, float, float]] = {}
+        self._wall, self._offset = wall, wall.timestamp() - forward
+        self._doubt = wall - self._stored > timedelta(seconds=rules.CLOCK_NOT_TRUSTED_AFTER)
+        self.look(wall, forward)
 
     def answer_at(self, sign: bool) -> datetime:
         """The clock for `as_of`, refusing a signed answer while signing is not allowed."""
@@ -316,7 +311,7 @@ class ClockWatch:
     def confirm(self) -> None:
         """The operator confirmed the time that the wall clock shows."""
         self._doubt = False
-        self._stored = min(self._stored, self._wall)
+        self._stored = self._wall
 
 
 # Holding back, MSH-037 and MSH-064

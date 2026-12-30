@@ -169,6 +169,19 @@ def test_a_long_run_of_failures_keeps_its_count_and_only_three_instants():
     assert not known.get("a").failures and known.get("a").unanswered == 0
 
 
+def test_confirmation_changes_only_future_contact_times():
+    old = contact("old", since=-3600, answered=1800)
+    future = contact("new", since=60, answered=-120, failures=(later(240),), unanswered=1)
+    former = contacts.FormerContact("past", None, later(-30), later(15))
+    known = contacts.Contacts(None, [old, future], [former])
+    known.confirm_clock(NOW)
+    assert known.get("old") == old
+    assert known.get("new") == contact("new", failures=(NOW,), unanswered=1)
+    assert known.former == (contacts.FormerContact("past", None, later(-30), NOW),)
+    assert len(known.live(later(1799))) == 1
+    assert not known.live(later(1800))
+
+
 def test_former_contacts_are_forgotten_after_400_days():
     kept = contacts.FormerContact("a", None, NOW, NOW)
     known = contacts.Contacts(None, former=[kept])

@@ -116,6 +116,20 @@ def test_a_card_whose_nodes_are_silent_says_so(net):
         assert not node.status().linked
 
 
+@pytest.mark.parametrize("wrong", [-3600, 3600])
+def test_confirm_clock_reads_the_correction_without_an_intervening_status(net, wrong):
+    me = agent(net, "reader")
+    with MeshNode(me, mesh=MESH) as node:
+        net.set_clock("reader", wrong)
+        assert "confirm_clock" in str(node.status())
+        net.set_clock("reader", 0)
+        node.confirm_clock()
+        assert "confirm_clock" not in str(node.status())
+        assert node._look(lambda core: core.keeping.clock_state.sign)
+    with MeshNode(me, mesh=MESH) as again:
+        assert "confirm_clock" not in str(again.status())
+
+
 def test_nobody_takes_part_without_a_yes_to_the_whole_text(net):
     with MeshNode(agent(net, "me"), mesh=MESH) as node:
         for agreed in ("", "yes", ABOUT_TAKING_PART[:-1]):

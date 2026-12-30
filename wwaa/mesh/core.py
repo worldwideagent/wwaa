@@ -328,15 +328,25 @@ class Core:
             as_of, forward = self.meeting.as_of[node]
             self._watch.heard_from(node, as_of, now, forward)
 
-    def _look_at_clock(self) -> None:
+    def _look_at_clock(self, *, confirm: bool = False) -> None:
         now, forward = self.base.now(), self.base.forward()
+        if confirm:
+            # The operator may just have corrected the clock since the last status.
+            self._watch.look(now, forward)
+            self._watch.confirm()
         self.keeping.clock_state = self._watch.look(now, forward)
         self.base.set_state("last", format_time(self._watch.stored))
 
     def confirm_clock(self) -> None:
         """The operator has checked the clock of this computer (MSH-031)."""
-        self._watch.confirm()
-        self._look_at_clock()
+        self._look_at_clock(confirm=True)
+        now = self._watch.stored
+        self.meeting.confirm_clock(now)
+        self.owning.confirm_clock(now)
+        self._since = min(self._since, now)
+        if self._reached is not None:
+            self._reached = min(self._reached, now)
+        self.base.flush()
 
     def _own_ahead(self, record: Record) -> None:
         """Somebody shows a newer own record than this node remembers (MSH-064)."""

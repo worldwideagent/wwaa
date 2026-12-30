@@ -236,6 +236,13 @@ class Owning:
         now = self.base.now()
         day = timedelta(seconds=rules.JOINED_READ_BACK_WITHIN)
         self.read_back = {name: at for name, at in self.read_back.items() if now - at <= day} | {node: now}
+        self._save_read_back()
+
+    def confirm_clock(self, at: datetime) -> None:
+        self.read_back = {node: min(when, at) for node, when in self.read_back.items()}
+        self._save_read_back()
+
+    def _save_read_back(self) -> None:
         self.base.set_state("read_back", {name: format_time(at) for name, at in self.read_back.items()})
 
     def is_strange(self, name: str) -> bool:

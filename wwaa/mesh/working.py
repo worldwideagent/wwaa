@@ -211,7 +211,7 @@ class Working:
         return there
 
     def _remember(self, *, stopping: bool = False) -> None:
-        self.meeting.remember(stopping=stopping)
+        self.meeting.remember(immediate=stopping)
         self.keeping.remember()
         self.remember_coverage()
         self.base.flush()
