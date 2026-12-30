@@ -1,15 +1,15 @@
 """Every published test vector of WWAP Mesh, by the names of the vector files.
 
-`RUN` has one function for each group. It gets a case and returns what stands in `expect`.
+Run this file directly to answer a conformance export on standard input.
+Under pytest, read the local vectors and compare each case with its expected result.
 """
 import json
+import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import cache
 from itertools import count as serial
 from pathlib import Path
-
-import pytest
 
 from wwaa.standard.encoding import b64, canonical, digest, parse_time, raw_digest
 from wwaa.standard.errors import Refused
@@ -20,7 +20,10 @@ from wwaa.standard.mesh.bundled import require
 from wwaa.standard.mesh.names import Region, region_or_none
 
 VECTORS = Path(__file__).resolve().parents[1] / "vectors" / "mesh"
-GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
+if __name__ != "__main__":
+    import pytest
+
+    GROUPS = {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(VECTORS.glob("*.json"))}
 START = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
 BASE = {"type": "wwap.find", "version": 1, "issuer": None, "audience": None, "mesh": "public", "region": None,
         "types": [], "after": None, "limit": 256, "bytes": 1_048_576, "wait": 0, "sign": False, "nonce": "n1",
@@ -381,17 +384,22 @@ def run_sources(case):
     return step
 
 
+def seconds(value):
+    """Report whole seconds as JSON integers without rounding fractional measurements."""
+    return int(value) if isinstance(value, float) and value.is_integer() else value
+
+
 def run_attempts(case):
     if "drawn_wait" in case:
         return {"tried": joining.retry_over(case["drawn_wait"], case["passed"], case["it_connects"],
                                             network_returned=case.get("network_returned", False),
                                             live=case.get("live", 1))}
     if "attempts" in case:
-        return {"begins": joining.attempt_begins(case["attempts"])}
+        return {"begins": list(map(seconds, joining.attempt_begins(case["attempts"])))}
     if "failures" in case:
         return {"longest_wait": joining.retry_limit(case["failures"])}
     if "heard" in case:
-        return {"ends": joining.attempt_ends(case["heard"], case.get("wait", 0), case.get("error"))}
+        return {"ends": seconds(joining.attempt_ends(case["heard"], case.get("wait", 0), case.get("error")))}
     hosts, open_now, busy, answered = joining.HostAttempts(), {}, Counter(), {}
 
     def begin(address, at, place, node, given=False):
@@ -443,7 +451,7 @@ def run_attempts(case):
             hosts.not_failed(item["address"], place, node)
             busy[place] += 1
             again = item.get("retry_after_seconds")
-            return {"wait": [joining.busy_wait(busy[place], draw, again) for draw in (0, 1)]}
+            return {"wait": [seconds(joining.busy_wait(busy[place], draw, again)) for draw in (0, 1)]}
         return {"accepted": True}
     return step
 
@@ -596,27 +604,6 @@ def first_publication(case):
     return {"before_the_lookup": [item["id"] for item in before], "after_the_lookup": after}
 
 
-@pytest.mark.parametrize("case", [c for c in GROUPS["timers"]["cases"] if "before_the_start" in c],
-                         ids=lambda case: case["id"])
-def test_startup_on_the_running_timer(case):
-    """Exercise the same examples as the rule functions with a real sequence of turns."""
-    timer = upkeep.Timer(START, (after(-age) for age in case["before_the_start"]))
-    for turn in range(case["actions"] + 1):
-        if turn == case.get("before_the_card"):
-            timer.card()
-        if turn < case["actions"]:
-            timer.next([], 4, START, 4)  # Even a well connected turn counts.
-    live, copies = case["live"], min(case["copies"].values(), default=None)
-    immediate = timer.wait(0, live, copies) == (0, 0)
-    action = timer.next([], live, START, copies)
-    if "first_contact" in case:
-        assert immediate == case["expect"]["at_once"]
-    if immediate:
-        assert action == upkeep.PUBLISH
-    if "new" in case["expect"]:
-        assert timer.new == case["expect"]["new"]
-
-
 def run_timers(case):
     if "first_turn" in case:
         return first_publication(case)
@@ -646,8 +633,9 @@ def run_timers(case):
     if "ran_last" in case:
         return {"only_by_timer": upkeep.only_by_timer(case["ran_last"])}
     if "moved" in case:
-        return {"wait": list(upkeep.wait_after(case["moved"], case["live"], new=case["new"],
-                                               leaves=case.get("leaves", False), first=case.get("first", False)))}
+        limits = upkeep.wait_after(case["moved"], case["live"], new=case["new"],
+                                   leaves=case.get("leaves", False), first=case.get("first", False))
+        return {"wait": list(map(seconds, limits))}
     if "life" in case:
         return {"signs_next": publishing.signs_next(case["life"], case["withdrawn"], case.get("delegation"))}
     if "passed" in case:
@@ -819,7 +807,7 @@ def run_heads(case):
                                               [head.checkpoint for head in heads.heads],
                                               {raw_digest(tile): tile for tile in heads.tiles}, parse_time(item["at"]))}
         assert kind == "list-heads"
-        return {"listed": sorted(map(digest, heads.listed)), "proof": heads.proof is not None}
+        return {"listed": list(map(digest, heads.listed)), "proof": heads.proof is not None}
     return step
 
 
@@ -929,11 +917,59 @@ def run_advisories(case):
 
 RUN = {name.removeprefix("run_").replace("_", "-"): function for name, function in list(globals().items())
        if name.startswith("run_")}
-ANY_ORDER = {"listed"}
 
 
-def wanted(expect):
-    return {name: sorted(value) if name in ANY_ORDER else value for name, value in expect.items()}
+def answer(group, case):
+    if "steps" not in case:
+        return outcome(RUN[group], case)
+    run = RUN[group](case)
+    return [outcome(run, step) for step in case["steps"]]
+
+
+if __name__ == "__main__":
+    # Use only the shared records and inputs supplied by the caller.
+    inputs = json.load(sys.stdin)
+    if not inputs or not all(name.startswith("mesh/") for name in inputs):
+        raise SystemExit("Supply an export of mesh or a group such as mesh/timers")
+    GROUPS = {name.removeprefix("mesh/"): data for name, data in inputs.items()}
+    replies = {"mesh/" + group: {case["id"]: answer(group, case) for case in data["cases"]}
+               for group, data in GROUPS.items() if group in RUN}
+    print(json.dumps(replies, allow_nan=False))
+    raise SystemExit
+
+
+# Local comparisons
+
+FREE_ORDER = {"copies": "key_ids", "heads": "listed", "timers": "before_the_lookup"}
+
+
+def exact(group, result):
+    """The standalone scorer distinguishes true, 1 and 1.0, also inside a list."""
+    field = FREE_ORDER.get(group)
+    if field in result:
+        result = {**result, field: sorted(result[field])}
+    return json.dumps(result, sort_keys=True, allow_nan=False)
+
+
+@pytest.mark.parametrize("case", [c for c in GROUPS["timers"]["cases"] if "before_the_start" in c],
+                         ids=lambda case: case["id"])
+def test_startup_on_the_running_timer(case):
+    """Exercise the same examples as the rule functions with a real sequence of turns."""
+    timer = upkeep.Timer(START, (after(-age) for age in case["before_the_start"]))
+    for turn in range(case["actions"] + 1):
+        if turn == case.get("before_the_card"):
+            timer.card()
+        if turn < case["actions"]:
+            timer.next([], 4, START, 4)  # Even a well connected turn counts.
+    live, copies = case["live"], min(case["copies"].values(), default=None)
+    immediate = timer.wait(0, live, copies) == (0, 0)
+    action = timer.next([], live, START, copies)
+    if "first_contact" in case:
+        assert immediate == case["expect"]["at_once"]
+    if immediate:
+        assert action == upkeep.PUBLISH
+    if "new" in case["expect"]:
+        assert timer.new == case["expect"]["new"]
 
 
 def test_every_group_has_a_function_and_every_case_its_own_name():
@@ -950,13 +986,13 @@ def test_every_group_has_a_function_and_every_case_its_own_name():
                          [pytest.param(name, case, id=f"{name}-{case['id']}")
                           for name, data in GROUPS.items() for case in data["cases"]])
 def test_case(group, case):
+    result = answer(group, case)
     if "steps" not in case:
-        assert outcome(RUN[group], case) == wanted(case["expect"])
+        assert exact(group, result) == exact(group, case["expect"])
         return
     assert case["steps"]
-    run = RUN[group](case)
-    for i, step in enumerate(case["steps"]):
-        assert outcome(run, step) == wanted(step["expect"]), i
+    for i, (row, step) in enumerate(zip(result, case["steps"], strict=True)):
+        assert exact(group, row) == exact(group, step["expect"]), i
 
 
 def test_the_size_of_a_record_counts_its_signatures():

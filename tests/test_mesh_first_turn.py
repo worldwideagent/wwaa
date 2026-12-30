@@ -61,6 +61,86 @@ def test_first_proof_starts_an_offer_before_the_next_lookup(idle):
         assert len(work.timer.hurried) == 1
 
 
+@pytest.mark.parametrize("restart, correction", [(False, 0), (True, 0), (True, 3600)])
+def test_only_one_immediate_action_per_slot(restart, correction):
+    with Network(seed=37, delay=0.01) as net:
+        host, node = net.node("host"), net.node("publisher")
+        net.start(host)
+        core = net.start(node, card=net.card(host))
+        net.run(180)
+        assert node.live == 1
+
+        def offer(title, name="today"):
+            return net.do(node.core.offer(name, topics=["/office/hours"], title=title))
+
+        def observe(work):
+            # Leave the ordinary timer asleep. Count only actions started by a change.
+            work._draw = lambda wait: 3600
+            work.actions = []
+            net.run(20)
+            work.actions.clear()
+            return work.actions
+
+        turns = observe(core.working)
+        first = offer("Morning")
+        net.run(1)
+        assert [task for task, _ in turns] == [PUBLISH] and host.holds(first)
+        if correction:
+            for peer in (node, host):
+                peer.clock.off += correction
+                peer.core.confirm_clock()
+        if restart:
+            turns = observe(net.again(node).working)
+        turns.clear()
+        changed = offer("Afternoon")
+        net.run(1)
+        assert not turns and not host.holds(changed)
+        other = offer("Evening", "tomorrow")
+        net.run(1)
+        assert [task for task, _ in turns] == [PUBLISH] and host.holds(other)
+        withdrawn = net.do(node.core.withdraw("today"))
+        net.run(1)
+        assert [task for task, _ in turns] == [PUBLISH, PUBLISH] and host.holds(withdrawn)
+        turns.clear()
+        offer("Night")
+        net.run(1)
+        assert not turns
+
+
+def test_an_ordinary_turn_can_publish_during_the_wait_after_a_withdrawal():
+    with Network(seed=38, delay=0.01) as net:
+        host, node = net.node("host"), net.node("publisher")
+        net.start(host)
+        core = net.start(node, card=net.card(host))
+        net.run(180)
+
+        def offer(title):
+            return net.do(core.offer("today", topics=["/office/hours"], title=title))
+
+        work = core.working
+        work._draw = lambda wait: 3600
+        net.run(20)
+        first = offer("Morning")
+        net.run(100)
+        assert host.holds(first)
+        gone = net.do(core.withdraw("today"))
+        net.run(599)
+        assert host.holds(gone)
+        work.actions = []
+        offer("Afternoon")
+        net.run(1)
+        assert not work.actions
+        latest = offer("Evening")
+        net.run(1)
+        assert len(work.actions) == 1 and host.holds(latest)
+        # A further revision may go out on an ordinary turn before the 600 seconds end.
+        replacement = offer("Night")
+        net.run(1)
+        assert len(work.actions) == 1
+        net.do(work._turn(PUBLISH))
+        assert host.holds(replacement)
+
+
 def test_live_turns_with_enough_copies_still_count_after_a_restart():
     timer = Timer(START)
     for _ in range(12):

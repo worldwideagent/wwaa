@@ -33,7 +33,7 @@ class Owning:
         self.base, self.keeping, self._sign = base, keeping, sign
         self.keys = publishing.OwnRecords()
         self.offers: dict[Slot, publishing.Offers] = {}
-        self.changed: list[Callable[[], Any]] = []
+        self.changed: list[Callable[[Slot], Any]] = []
         """These are called when a record changed that has to go out at once."""
         self.read_back: dict[str, datetime] = {
             node: parse_time(at) for node, at in base.state("read_back", {}).items()}
@@ -133,7 +133,7 @@ class Owning:
         self.base.flush()
         if at_once:
             for tell in self.changed:
-                tell()
+                tell(slot)
         return record
 
     async def publish_signed(self, record: Record) -> None:
