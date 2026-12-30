@@ -1,0 +1,30 @@
+{
+  "registry": "extensions",
+  "description": "Extension names used by the standard documents.",
+  "document": "WWAP standard documents",
+  "revision": 1,
+  "entries": [
+    {"name": "keep-delegations/1", "meaning": "In an identity record, the digests of earlier delegations that stay valid after the key change. Always critical", "reference": "core.md 5.3", "status": "active"},
+    {"name": "rehash/1", "meaning": "In an identity record, the digests of all earlier identity records under a new digest algorithm. Never critical", "reference": "core.md 4.2", "status": "active"},
+    {"name": "order/1", "meaning": "In a quote, the order that it sells: {\"order_digest\"}. Always critical", "reference": "trade.md 2.1", "status": "active"},
+    {"name": "arbiters/1", "meaning": "In a request, the arbiters that the caller accepts: 1 to 16 identities, sorted. Never critical", "reference": "trade.md 2.1", "status": "active"},
+    {"name": "arbiter-from/1", "meaning": "In an order, the value caller: the arbiter stands in arbiters/1 of the request. Without it only the seller chose the arbiter. Always critical", "reference": "trade.md 2.1", "status": "active"},
+    {"name": "arbiter-statement/1", "meaning": "In the consent of an arbiter, and in its notice about a call: its ties to the persons concerned, whether a person or a program decides, and the URI of a person who answers for it. Never critical", "reference": "trade.md 2.1", "status": "active"},
+    {"name": "subject-to-availability/1", "meaning": "In a quote, true: the provider has not set the stock or capacity aside and may still decline. Always critical", "reference": "core.md 7.2", "status": "active"},
+    {"name": "reversible-until/1", "meaning": "In a receipt with status booked, the instant from which the rail cannot reverse the payment. Never critical", "reference": "core.md 7.4", "status": "active"},
+    {"name": "charge/1", "meaning": "In an answer, the amount to charge for each payee of the quote, in the same order: an array of amounts. Always critical", "reference": "core.md 8", "status": "active"},
+    {"name": "charge-until/1", "meaning": "In a receipt, the instant from which its issuer makes no charge any more. It has no effect when still_chargeable is zero. Never critical", "reference": "core.md 8", "status": "active"},
+    {"name": "records-lost/1", "meaning": "In a manifest, the instant after which the records of the issuer are incomplete. Never critical", "reference": "core.md 7.3", "status": "active"},
+    {"name": "book/1", "meaning": "In a quote, a payment, an allowance and every other record that orders money at a record keeper: the only book in which it has effect, and the most that its signer pays for the entry: {\"book\", \"term_record\", \"fee\"}. Always critical", "reference": "ledger.md 12", "status": "active"},
+    {"name": "outside/1", "meaning": "In a checkpoint, for each asset how much money can be used although a rail can still take it back, and how much is missing: a list of {\"asset_id\", \"exponent\", \"reversible\", \"missing\"}. Never critical", "reference": "ledger.md 4.1", "status": "active"},
+    {"name": "pay-out/1", "meaning": "In a payment to its record_keeper, the digest of the text that says where outside the money goes. Always critical", "reference": "trade.md 2.4", "status": "active"},
+    {"name": "filter/1", "meaning": "In a question to a directory, the properties that a listing must have. Always critical", "reference": "mesh.md 8.4", "status": "active"},
+    {"name": "placement/1", "meaning": "For each entry of a ranking in the same order, whether somebody paid for its place, who and how much. Always critical", "reference": "mesh.md 6", "status": "active"},
+    {"name": "left-out/1", "meaning": "In the answer to a question, how many records the node refuses by choice under the region and types asked for, and because of which refusal lists: {\"count\", \"lists\"}. Never critical", "reference": "mesh.md 10.1", "status": "active"},
+    {"name": "contact/1", "meaning": "In a node record or a listing, how people reach its issuer outside the protocol: 1 to 4 URIs. Never critical", "reference": "mesh.md 10.1", "status": "active"},
+    {"name": "refusal-list/1", "meaning": "In a listing of kind module, the file with the refusals that its issuer recommends: {\"name\", \"root\", \"count\", \"size\"} or null. Never critical", "reference": "mesh.md 10.2", "status": "active"},
+    {"name": "call/1", "meaning": "In a quote, the offer for a call for work: {\"replaces\", \"setup_since\"}. The call takes the place of the request. Always critical", "reference": "market.md 2", "status": "active"},
+    {"name": "advisory/1", "meaning": "On a wwap.notice of kind disputed, a warning about a document, a rule, a program, a profile or a suite. Never critical", "reference": "mesh.md 5.6", "status": "active"},
+    {"name": "book-ways/1", "meaning": "In the manifest of a writer, the books between which money can move. Never critical", "reference": "ledger.md 10", "status": "active"}
+  ]
+}

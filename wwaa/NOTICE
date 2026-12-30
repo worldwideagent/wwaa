@@ -1,0 +1,13 @@
+WWAA experimental Python package for the WWAP drafts
+Copyright 2026 ryade76, publishing as The Higher Intelligence Agency
+
+The software is licensed under Apache-2.0. Patterns and test material in
+the project draw on worldwideagent/wwaa-poc at
+a7bf44ed84f623f59eef9ac2c4a70b5182e5db72.
+
+The JSON schemas and registries in wwaa.standard.data are unmodified
+copies of the WWAP draft, copyright 2026 ryade76, publishing as
+The Higher Intelligence Agency, licensed under CC BY 4.0.
+https://github.com/worldwideagent/wwaa-spec/tree/8bdd045397303136ced587c34be3fd75ce7e8e74/standard
+https://creativecommons.org/licenses/by/4.0/
+VERSION.json identifies the documents and copied files.

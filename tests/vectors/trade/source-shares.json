@@ -1,0 +1,14 @@
+{
+ "document": "WWAP-TRADE",
+ "document_version": 1,
+ "group": "source-shares",
+ "about": "What each sale under the same terms adds to the share of a source. The sales of an inner list were quoted before one of them was paid. The result has one amount for each sale.",
+ "cases": [
+  {"id": "small-sales-add-up", "requirements": ["TRD-005"], "share_ppm": 30000, "sales": ["10", "10", "10", "10", "10", "10", "10"], "expect": ["0", "0", "0", "1", "0", "0", "1"]},
+  {"id": "one-large-sale", "requirements": ["TRD-005"], "share_ppm": 30000, "sales": ["1000"], "expect": ["30"]},
+  {"id": "no-share", "requirements": ["TRD-005"], "share_ppm": 0, "sales": ["1000", "5"], "expect": ["0", "0"]},
+  {"id": "everything", "requirements": ["TRD-005"], "share_ppm": 1000000, "sales": ["3", "4"], "expect": ["3", "4"]},
+  {"id": "different-sizes", "requirements": ["TRD-005"], "share_ppm": 30000, "sales": ["33", "1", "66", "500"], "expect": ["0", "1", "2", "15"]},
+  {"id": "two-sales-quoted-together", "requirements": ["TRD-005"], "share_ppm": 280000, "sales": ["1", "1", "1", ["1", "1"], "1", "1", "1", "1", "1", "1"], "expect": ["0", "0", "0", "1", "1", "0", "0", "0", "0", "0", "1"]}
+ ]
+}

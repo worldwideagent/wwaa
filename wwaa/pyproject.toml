@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wwaa-wwap-draft"
+version = "0.1.0.dev20261228"
+description = "Experimental WWAP Core, Trade, Mesh, Ledger, Liquidity and Market reader"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0 AND CC-BY-4.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = ["certifi", "cryptography>=45,<47", "websockets>=14,<17"]
+classifiers = ["Development Status :: 2 - Pre-Alpha"]
+
+[project.urls]
+Source = "https://github.com/worldwideagent/wwaa/tree/draft/wwap-package/wwaa"
+Specification = "https://github.com/worldwideagent/wwaa-spec/tree/b474727d0e16065b69e5a0ecedcec08ca67160c7/standard"
+
+[tool.setuptools]
+packages = ["wwaa", "wwaa.mesh", "wwaa.net", "wwaa.standard", "wwaa.standard.data", "wwaa.standard.mesh", "wwaa.standard.ledger", "wwaa.standard.liquidity", "wwaa.standard.market"]
+package-dir = {"wwaa" = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+wwaa = ["py.typed"]
+"wwaa.standard.data" = ["VERSION.json", "registries/*.json", "schemas/*.json"]

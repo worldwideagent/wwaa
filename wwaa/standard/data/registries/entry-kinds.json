@@ -1,0 +1,19 @@
+{
+  "registry": "entry-kinds",
+  "description": "What an entry of a book does. A member refuses a kind that it does not implement.",
+  "document": "WWAP-LEDGER",
+  "revision": 1,
+  "entries": [
+    {"name": "post", "meaning": "Every change that has no kind of its own", "reference": "ledger.md 4", "status": "active"},
+    {"name": "carry", "meaning": "Takes balances and open matters over from an older ledger", "reference": "ledger.md 9", "status": "active"},
+    {"name": "turn", "meaning": "Begins an epoch with its writer", "reference": "ledger.md 6", "status": "active"},
+    {"name": "members", "meaning": "Ends a term and names the next book record", "reference": "ledger.md 7", "status": "active"},
+    {"name": "limit", "meaning": "States how much this book accepts from other books", "reference": "ledger.md 10", "status": "active"},
+    {"name": "out", "meaning": "Sends a payment to another book", "reference": "ledger.md 10", "status": "active"},
+    {"name": "in", "meaning": "Credits a payment that came from another book", "reference": "ledger.md 10", "status": "active"},
+    {"name": "refused", "meaning": "Refuses a payment that came from another book", "reference": "ledger.md 10", "status": "active"},
+    {"name": "taken", "meaning": "Closes payments that another book has accepted", "reference": "ledger.md 10", "status": "active"},
+    {"name": "back", "meaning": "Returns the money of a payment that another book refused", "reference": "ledger.md 10", "status": "active"},
+    {"name": "pass", "meaning": "In a clearing book, takes a payment in and sends it on", "reference": "ledger.md 11", "status": "active"}
+  ]
+}

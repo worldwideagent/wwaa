@@ -1,0 +1,13 @@
+{
+ "document": "WWAP-MARKET",
+ "document_version": 1,
+ "group": "shown-scores",
+ "about": "A score as somebody shows it. There is no record for this. counts is false when a reader gives the score no weight. Return {counts}.",
+ "cases": [
+  {"id": "with-both", "requirements": ["MKT-025"], "shown": {"score_ppm": 735294, "policy_digest": "shake256-512:126d39f044b6f6fa1707ede4bb446405640c6eee03d6563062f34a1a3399864f84583b757fc2a8ca60b2cdc08042a9b7ca5f139b57030cdd4d5814bb60b72111", "as_of": "2027-03-02T12:00:00Z"}, "expect": {"counts": true}},
+  {"id": "without-the-policy", "requirements": ["MKT-025"], "shown": {"score_ppm": 735294, "as_of": "2027-03-02T12:00:00Z"}, "expect": {"counts": false}},
+  {"id": "without-the-instant", "requirements": ["MKT-025"], "shown": {"score_ppm": 735294, "policy_digest": "shake256-512:126d39f044b6f6fa1707ede4bb446405640c6eee03d6563062f34a1a3399864f84583b757fc2a8ca60b2cdc08042a9b7ca5f139b57030cdd4d5814bb60b72111"}, "expect": {"counts": false}},
+  {"id": "policy-unknown", "requirements": ["MKT-025"], "shown": {"score_ppm": 735294, "policy_digest": null, "as_of": "2027-03-02T12:00:00Z"}, "expect": {"counts": false}},
+  {"id": "a-bare-number", "requirements": ["MKT-025"], "shown": {"score_ppm": 735294}, "expect": {"counts": false}}
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "document": "WWAP-TRADE",
+ "document_version": 1,
+ "group": "buyer-keys",
+ "about": "The seller checks the working key of the caller on 9 January 2027 or later. first_hold is recorded_at of the first revision of the hold.",
+ "cases": [
+  {"id": "key-is-current", "requirements": ["TRD-011"], "delegation": {"not_before": "2026-12-01T00:00:00Z", "expires_at": "2027-01-10T00:00:00Z"}, "revoked_at": null, "first_hold": "2027-01-05T00:00:00Z", "expect": {"accepted": true}},
+  {"id": "key-ended-after-the-money-was-set-aside", "requirements": ["TRD-011"], "delegation": {"not_before": "2026-12-01T00:00:00Z", "expires_at": "2027-01-06T00:00:00Z"}, "revoked_at": null, "first_hold": "2027-01-05T00:00:00Z", "expect": {"accepted": true}},
+  {"id": "key-was-revoked-after-the-money-was-set-aside", "requirements": ["TRD-011"], "delegation": {"not_before": "2026-12-01T00:00:00Z", "expires_at": "2027-01-10T00:00:00Z"}, "revoked_at": "2027-01-06T00:00:00Z", "first_hold": "2027-01-05T00:00:00Z", "expect": {"accepted": true}},
+  {"id": "key-had-ended-before", "requirements": ["TRD-011"], "delegation": {"not_before": "2026-12-01T00:00:00Z", "expires_at": "2027-01-05T00:00:00Z"}, "revoked_at": null, "first_hold": "2027-01-05T00:00:00Z", "expect": {"error": "NOT_CURRENT"}},
+  {"id": "key-was-not-valid-yet", "requirements": ["TRD-011"], "delegation": {"not_before": "2027-01-06T00:00:00Z", "expires_at": "2027-01-10T00:00:00Z"}, "revoked_at": null, "first_hold": "2027-01-05T00:00:00Z", "expect": {"error": "NOT_CURRENT"}},
+  {"id": "key-was-revoked-before", "requirements": ["TRD-011"], "delegation": {"not_before": "2026-12-01T00:00:00Z", "expires_at": "2027-01-10T00:00:00Z"}, "revoked_at": "2027-01-04T00:00:00Z", "first_hold": "2027-01-05T00:00:00Z", "expect": {"error": "NOT_AUTHORIZED"}}
+ ]
+}

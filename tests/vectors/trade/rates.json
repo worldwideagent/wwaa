@@ -1,0 +1,13 @@
+{
+ "document": "WWAP-TRADE",
+ "document_version": 1,
+ "group": "rates",
+ "about": "The value of a pledge in the count asset. null means that the pledge does not count.",
+ "cases": [
+  {"id": "count-asset", "requirements": ["TRD-031"], "count_asset": {"asset_id": "fiat:EUR", "exponent": 2}, "rates": [{"asset_id": "credit:guild", "exponent": 0, "numerator": "1050", "denominator": "1"}, {"asset_id": "fiat:JPY", "exponent": 0, "numerator": "100", "denominator": "161"}], "amount": {"asset_id": "fiat:EUR", "exponent": 2, "amount": "6000"}, "expect": {"counted": "6000"}},
+  {"id": "rounded-down", "requirements": ["TRD-031"], "count_asset": {"asset_id": "fiat:EUR", "exponent": 2}, "rates": [{"asset_id": "credit:guild", "exponent": 0, "numerator": "1050", "denominator": "1"}, {"asset_id": "fiat:JPY", "exponent": 0, "numerator": "100", "denominator": "161"}], "amount": {"asset_id": "fiat:JPY", "exponent": 0, "amount": "1000"}, "expect": {"counted": "621"}},
+  {"id": "whole-rate", "requirements": ["TRD-031"], "count_asset": {"asset_id": "fiat:EUR", "exponent": 2}, "rates": [{"asset_id": "credit:guild", "exponent": 0, "numerator": "1050", "denominator": "1"}, {"asset_id": "fiat:JPY", "exponent": 0, "numerator": "100", "denominator": "161"}], "amount": {"asset_id": "credit:guild", "exponent": 0, "amount": "2"}, "expect": {"counted": "2100"}},
+  {"id": "asset-without-a-rate", "requirements": ["TRD-031"], "count_asset": {"asset_id": "fiat:EUR", "exponent": 2}, "rates": [{"asset_id": "credit:guild", "exponent": 0, "numerator": "1050", "denominator": "1"}, {"asset_id": "fiat:JPY", "exponent": 0, "numerator": "100", "denominator": "161"}], "amount": {"asset_id": "fiat:USD", "exponent": 2, "amount": "6000"}, "expect": {"counted": null}},
+  {"id": "another-exponent", "requirements": ["TRD-031"], "count_asset": {"asset_id": "fiat:EUR", "exponent": 2}, "rates": [{"asset_id": "credit:guild", "exponent": 0, "numerator": "1050", "denominator": "1"}, {"asset_id": "fiat:JPY", "exponent": 0, "numerator": "100", "denominator": "161"}], "amount": {"asset_id": "fiat:EUR", "exponent": 6, "amount": "60000000"}, "expect": {"counted": null}}
+ ]
+}

@@ -1,0 +1,20 @@
+{
+ "document": "WWAP-TRADE",
+ "document_version": 1,
+ "group": "observers",
+ "about": "Observations about one subject. The result is the largest number of them that can be chosen so that no two have one job or one owner. owner is what the reader knows about who controls the issuer.",
+ "cases": [
+  {"id": "none", "requirements": ["TRD-029"], "observations": [], "expect": 0},
+  {"id": "three-strangers", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "b", "owner": "ben", "job": "job-2"}, {"issuer": "c", "owner": "cem", "job": "job-3"}], "expect": 3},
+  {"id": "one-owner-with-many-names", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "a2", "owner": "ana", "job": "job-2"}, {"issuer": "a3", "owner": "ana", "job": "job-3"}], "expect": 1},
+  {"id": "two-reports-on-one-job", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "b", "owner": "ben", "job": "job-1"}], "expect": 1},
+  {"id": "four-reports-on-two-jobs", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "b", "owner": "ben", "job": "job-1"}, {"issuer": "b2", "owner": "ben", "job": "job-2"}, {"issuer": "c", "owner": "cem", "job": "job-2"}], "expect": 2},
+  {"id": "one-owner-two-reports-and-one-stranger", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "a2", "owner": "ana", "job": "job-2"}, {"issuer": "b", "owner": "ben", "job": "job-3"}, {"issuer": "c", "owner": "cem", "job": "job-3"}, {"issuer": "d", "owner": "dia", "job": "job-4"}], "expect": 3},
+  {"id": "a-late-report-does-not-join-two-others", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "b", "owner": "ben", "job": "job-2"}, {"issuer": "a2", "owner": "ana", "job": "job-2"}], "expect": 2},
+  {"id": "the-first-choice-has-to-move", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "a2", "owner": "ana", "job": "job-2"}, {"issuer": "b", "owner": "ben", "job": "job-1"}], "expect": 2},
+  {"id": "two-choices-have-to-move", "requirements": ["TRD-029"], "observations": [{"issuer": "a", "owner": "ana", "job": "job-1"}, {"issuer": "a2", "owner": "ana", "job": "job-2"}, {"issuer": "b", "owner": "ben", "job": "job-2"}, {"issuer": "b2", "owner": "ben", "job": "job-3"}, {"issuer": "c", "owner": "cem", "job": "job-1"}], "expect": 3},
+  {"id": "five-yards", "requirements": ["TRD-029"], "observations": [{"issuer": "yard-1", "owner": "yard-1", "job": "job-1"}, {"issuer": "yard-2", "owner": "yard-2", "job": "job-2"}, {"issuer": "yard-3", "owner": "yard-3", "job": "job-3"}, {"issuer": "yard-4", "owner": "yard-4", "job": "job-4"}, {"issuer": "yard-5", "owner": "yard-5", "job": "job-5"}], "expect": 5},
+  {"id": "one-observer-reports-on-every-job", "requirements": ["TRD-029"], "observations": [{"issuer": "yard-1", "owner": "yard-1", "job": "job-1"}, {"issuer": "yard-2", "owner": "yard-2", "job": "job-2"}, {"issuer": "yard-3", "owner": "yard-3", "job": "job-3"}, {"issuer": "yard-4", "owner": "yard-4", "job": "job-4"}, {"issuer": "yard-5", "owner": "yard-5", "job": "job-5"}, {"issuer": "x", "owner": "inspector", "job": "job-1"}, {"issuer": "x", "owner": "inspector", "job": "job-2"}, {"issuer": "x", "owner": "inspector", "job": "job-3"}, {"issuer": "x", "owner": "inspector", "job": "job-4"}, {"issuer": "x", "owner": "inspector", "job": "job-5"}], "expect": 5},
+  {"id": "more-owners-than-jobs", "requirements": ["TRD-029"], "observations": [{"issuer": "ana", "owner": "ana", "job": "job-1"}, {"issuer": "ana", "owner": "ana", "job": "job-2"}, {"issuer": "ben", "owner": "ben", "job": "job-1"}, {"issuer": "ben", "owner": "ben", "job": "job-2"}, {"issuer": "cem", "owner": "cem", "job": "job-1"}, {"issuer": "cem", "owner": "cem", "job": "job-2"}, {"issuer": "dia", "owner": "dia", "job": "job-1"}, {"issuer": "dia", "owner": "dia", "job": "job-2"}], "expect": 2}
+ ]
+}

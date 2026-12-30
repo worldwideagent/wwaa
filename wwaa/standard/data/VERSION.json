@@ -1,0 +1,71 @@
+{
+  "documents": {
+    "WWAP-CORE": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "22 December 2026",
+      "sha256": "f460a132c80c5082c32475b78547475441411d8f52feb3f86abd19ae8f3d491c"
+    },
+    "WWAP-LEDGER": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "23 December 2026",
+      "sha256": "b4bca6be99f0e74db2fc494ab5338ee2c8bd86f25c16722d623c3e46260d1e94"
+    },
+    "WWAP-LIQUIDITY": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "23 December 2026",
+      "sha256": "6801642bd53176fb88965a8e6cc959a14780a202b3a6882dadd9440ad330e3b5"
+    },
+    "WWAP-MARKET": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "23 December 2026",
+      "sha256": "f1d7b6a9aa35f99bc61d114ad42b85e5ed7a58f0e05db0153708d72a5081fc7c"
+    },
+    "WWAP-MESH": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "23 December 2026",
+      "sha256": "024c6ac58eef55be238e48e97df35e48c6cb33b6138628bd11586a6f3bf07962"
+    },
+    "WWAP-TRADE": {
+      "version": "1, draft 1",
+      "status": "Proposed",
+      "date": "22 December 2026",
+      "sha256": "f63f42bfcd931bcaef3568a629b9236fe858c79511f9bed71aa0a2a9886e276e"
+    }
+  },
+  "files": {
+    "registries/assets.json": "76585f92ea0309ca48c43fab55d4c890b1fd2437c0b08cf8ed6fee13d23117eb",
+    "registries/bindings.json": "8a4dd0f5ab030dc701383746143c8860194f6d446b3ce1d9f0dc7e2fabf52989",
+    "registries/digests.json": "ae8f45017d3b70b4e95370d9038c54b6e195eed024ed88ccacf3a4644b49d6d0",
+    "registries/entry-kinds.json": "bfdadfcb1d54f28250f3b5de9377df2cd348ba4385c634c6a4a2c98834d19480",
+    "registries/errors.json": "03ce1a0a4952870baddf654cd2512b355f96f3a995be97929726c19f99eb2f15",
+    "registries/events.json": "71b6b55572a84c6463d9e0ca11df7f962a28e203a4076155805f3c0891327a86",
+    "registries/extensions.json": "6e9030849cf13d1f7868d372b6b949bbc3510a694af57cf0632bd2a988b9fd1b",
+    "registries/facts.json": "9373dda2974bb4dddbbc9279f938c885194e64d298591627f10d0c868c164288",
+    "registries/frame-operations.json": "0c04da6c97d1e9d85108f8c468ad55c7a8f99f3a3eed31f8f2c4f3e63cae3b19",
+    "registries/outcomes.json": "993729b037d82583f7d80665520e3794abbf18a1c94b5b6ed417f8540bc1aa39",
+    "registries/payee-roles.json": "8487d8986d6cc17d22f126700814d525a162bd65fb8da314c713ae3f2774b0e9",
+    "registries/profiles.json": "1e247fb56ab82aede1c41323a5f0e1d9aab17665a6bcffa9b935b64f88502210",
+    "registries/purposes.json": "195cbe87ac574fb165df2a08f5967672654de149bd5a4c35cfb30e06514fc019",
+    "registries/rails.json": "f39e8afc03b0628634be598a2b7696b02da9cce0e520b6a1878f7f1c35ce03e3",
+    "registries/record-types.json": "20cba60961f33697ac5ff71b89c365faf1f0f27b860f8c1ed3c738fce3e58866",
+    "registries/refund-rules.json": "55b08255333d8995a16971c57b2676b48ec028ab8b9f7dea57c0c619769885ae",
+    "registries/relations.json": "6df29868a10e407805c1694a52e98513b2062bf9fd4c7a262c723446abde3ef6",
+    "registries/report-classes.json": "31af00c580b9652256334b4125988768e170fa2c3a66e5acfb06e84f90dae258",
+    "registries/roles.json": "302e423ae67f88a9d52e2880e11022bf0e59867b358e53e94fc1ed5098297c81",
+    "registries/service-kinds.json": "ea8fadd6d7dda0d7666439484d07907489de11e7143028b9ba6d1df3097c3288",
+    "registries/suites.json": "8f6693dd51f19d9194112659baffb177104a04615ce213dcd6a73e73b81cad14",
+    "registries/uses.json": "e11a7a966bf7934f42cc976092f78b5ff93ad151a0ce2f98b5378a07ee51a6a6",
+    "schemas/bodies.schema.json": "cc78aa22bd28f54c5bd076a752100d4fb91ccdc56c73a0f0a90b53620e69b4f5",
+    "schemas/core.schema.json": "678db7a2541128fbfc64cdd1e88e15fbe308694c5f010dec1f11c0fe4a6bf026",
+    "schemas/ledger.schema.json": "a267aa56f64fa3503dc98d251a9a1247cc90ce6ba765b497b945e31e1d5d45f6",
+    "schemas/liquidity.schema.json": "2084b00bee748cdc4b310625f1b3229f856ddc73455e3ca10ee91e427013631d",
+    "schemas/market.schema.json": "51a303248eca0db662d089915707d5b891ff8e9d4a91018ffa76df05f87a664a",
+    "schemas/mesh.schema.json": "445104c671d4f53a6135f5a6406e1358561e5960554a8f91486cdc7128e7e7f3",
+    "schemas/trade.schema.json": "2733cc048cca592001a9da1afb533a7e04f3dc55735ed7e7aa5ba28693141bf4"
+  }
+}
