@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft bb61a39](https://github.com/worldwideagent/wwaa-spec/tree/bb61a390c0e7fa03a20bbd1c983d2c7688452899/standard).
+This checkout uses [WWAP draft b10adb1](https://github.com/worldwideagent/wwaa-spec/tree/b10adb11eb13bbe33361ca4003b1380072d63928/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -60,6 +60,21 @@ also run after serialization. The table counts each of the 5,391 inputs once.
 For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
+
+### Answer exported Mesh cases
+
+After installing the SDK, run these commands from the repository root.
+Use the same draft checkout for both the inputs and the score.
+
+```sh
+python ../wwaa-spec/standard/conformance.py export mesh > inputs.json
+python -I tests/standard/test_mesh_vectors.py < inputs.json > answers.json
+python ../wwaa-spec/standard/conformance.py score mesh < answers.json
+```
+
+To try just the timer rules, replace `mesh` with `mesh/timers` in the first
+and last commands. The middle command needs only the installed package,
+the reader file and the exported inputs. It does not read the local vectors.
 
 ## Check what a caller can spend again
 
