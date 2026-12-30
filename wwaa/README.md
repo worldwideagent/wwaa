@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft b10adb1](https://github.com/worldwideagent/wwaa-spec/tree/b10adb11eb13bbe33361ca4003b1380072d63928/standard).
+This checkout uses [WWAP draft b474727](https://github.com/worldwideagent/wwaa-spec/tree/b474727d0e16065b69e5a0ecedcec08ca67160c7/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -61,7 +61,7 @@ For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
 
-### Answer exported Mesh cases
+### Answer exported Mesh and Ledger cases
 
 After installing the SDK, run these commands from the repository root.
 Use the same draft checkout for both the inputs and the score.
@@ -70,11 +70,16 @@ Use the same draft checkout for both the inputs and the score.
 python ../wwaa-spec/standard/conformance.py export mesh > inputs.json
 python -I tests/standard/test_mesh_vectors.py < inputs.json > answers.json
 python ../wwaa-spec/standard/conformance.py score mesh < answers.json
+
+python ../wwaa-spec/standard/conformance.py export ledger > inputs.json
+python -I tests/standard/test_ledger_vectors.py < inputs.json > answers.json
+python ../wwaa-spec/standard/conformance.py score ledger < answers.json
 ```
 
-To try just the timer rules, replace `mesh` with `mesh/timers` in the first
-and last commands. The middle command needs only the installed package,
-the reader file and the exported inputs. It does not read the local vectors.
+For a single group, use the same selection in the export and score commands,
+such as `mesh/timers` or `ledger/books`. Each reader needs only the installed
+package, the reader file and the exported inputs. The Ledger export asks
+for extra observations such as the rows after an entry in the `also` field.
 
 ## Check what a caller can spend again
 

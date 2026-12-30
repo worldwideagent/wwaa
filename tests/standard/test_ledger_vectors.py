@@ -1,9 +1,16 @@
-"""Caller decisions from the Ledger draft, independent of the reference checker."""
+"""Ledger decisions from the installed SDK.
+
+Run this file directly to answer exported inputs with no copy of the vectors.
+Under pytest, compare the answers with the local test cases.
+"""
 import json
+import sys
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
+if __name__ != "__main__":
+    import pytest
+
 from wwaa.standard import identity, records
 from wwaa.standard.encoding import b64, canonical, digest, format_time, parse_time, raw_digest, unb64
 from wwaa.standard.errors import Refused
@@ -232,7 +239,7 @@ def entries(case):
         try:
             copy.enter(paper(step["entry"]))
             result = copy.summary()
-            if "rows" in step["expect"]:
+            if step.get("also") == "rows":
                 result["rows"] = sorted(copy.rows(), key=canonical)
         except Refused as error:
             result = {"error": error.code}
@@ -246,12 +253,14 @@ def rebuilds(case):
 
 
 def covered(case, entries):
-    # LDG-043 supplies only the issue time and the complete admitted history.
-    template = GROUPS["rebuilds"]["cases"][0]["checkpoints"][0]
+    # LDG-043 supplies the issue time and admitted history. The signer
+    # and signature are form-only placeholders in this retention check.
     local = book.Book(entries[0]["book"])
     for e in entries:
         local.enter(e)
-    head = dict(template, book=local.name, issued_at=case["covered"], **local.summary())
+    head = dict(type="wwap.checkpoint", version=1, term="0", epoch="0", book=local.name,
+                writer=local.name, issued_at=case["covered"], **local.summary(),
+                signatures=[{"suite": "urn:example:form-only/1", "key_id": "k" + "0" * 32, "value": "AAAA"}])
     if local.outside():
         head["extensions"] = {"outside/1": local.outside()}
     return head
@@ -287,7 +296,7 @@ def writer(case):
     choice = turns.next_start(term, case["replies"], case["tried"], base=map(resolve, case.get("base", ())),
                               verify=assumed(case))
     result = {"start": choice.start}
-    if "last_covered" in case["expect"]:
+    if any("last_covered" in attempt for attempt in case["tried"]):
         result["last_covered"] = choice.last_covered
     return result
 
@@ -375,12 +384,12 @@ def decisions(case, group="members"):
             answers.append(perform(step))
         except Refused as err:
             result = {"error": err.code}
-            if isinstance(err, member.Behind) and "sends" in step["expect"]:
+            if isinstance(err, member.Behind):
                 result["sends"] = err.reply
             if isinstance(err, rescue.LaterRound):
                 result["round"] = err.round
             answers.append(result)
-        if "note" in step["expect"]:
+        if step.get("also") == "note":
             note = voter.note()
             answers[-1]["note"] = {k: note[k] for k in ("rescue_round", "rescue_seen", "rescue_locked")}
     return answers
@@ -435,7 +444,7 @@ def proposed(case, group="rules"):
             local.enter(resolve(step["entry"]), rules=rules, evidence=evidence)
             rows = sorted((row for row in local.rows() if row["row"] != "name"), key=canonical)
             item = {"rows": rows}
-            if "outside" in step["expect"]:
+            if group == "outside" or step.get("also") == "outside":
                 item["outside"] = local.outside()
             answers.append(item)
         except Refused as refusal:
@@ -452,6 +461,26 @@ RUN = {"certificates": certificate, "forms": record, "quorums": quorums, "quotes
        "pauses": pause, "books": entries, "older-ledgers": entries, "rebuilds": rebuilds, "starts": starts,
        "restarts": restart, "members": decisions, "competitions": lambda case: decisions(case, "competitions"),
        "rescues": lambda case: decisions(case, "rescues")}
+
+
+def answer(name, case):
+    try:
+        return RUN[name](case)
+    except Refused as error:
+        return {"error": error.code}
+
+
+if __name__ == "__main__":
+    inputs = json.load(sys.stdin)
+    if not inputs or not all(name.startswith("ledger/") for name in inputs):
+        raise SystemExit("Supply an export of ledger or a group such as ledger/books")
+    GROUPS = {name.removeprefix("ledger/"): data for name, data in inputs.items()}
+    replies = {"ledger/" + name: {case["id"]: answer(name, case) for case in group["cases"]}
+               for name, group in GROUPS.items() if name in RUN}
+    print(json.dumps(replies, allow_nan=False))
+    raise SystemExit
+
+
 GROUPS = {key: json.loads((ROOT / f"{key}.json").read_bytes()) for key in RUN}
 CASES = [(key, case) for key, group in GROUPS.items() for case in group["cases"]]
 
@@ -465,12 +494,14 @@ def test_selection():
 
 @pytest.mark.parametrize(("name", "case"), [pytest.param(key, c, id=f"{key}-{c['id']}") for key, c in CASES])
 def test_case(name, case):
-    try:
-        actual = RUN[name](case)
-    except Refused as error:
-        actual = {"error": error.code}
-    expected = [step["expect"] for step in case["steps"]] if "steps" in case else case["expect"]
-    assert actual == expected
+    question = dict(case)
+    if "steps" in question:
+        question["steps"] = [dict(step) for step in case["steps"]]
+        expected = [step.pop("expect") for step in question["steps"]]
+    else:
+        expected = question.pop("expect")
+    actual = answer(name, question)
+    assert json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(expected, sort_keys=True, allow_nan=False)
 
 
 def test_core_alone_cannot_accept_ledger_evidence():
