@@ -144,6 +144,54 @@ def _soon(question, seconds=30):
     return answer
 
 
+def test_only_a_machine_start_requests_the_first_wait(net, monkeypatch):
+    with taking_part(net, "participant") as first:
+        me = first.agent
+    draws = []
+
+    def wait(draw):
+        draws.append(draw)
+        return 60.0
+
+    monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", wait)
+    with MeshNode(me, mesh=MESH):
+        assert not draws
+    with MeshNode(me, mesh=MESH, with_machine=True):
+        assert len(draws) == 1 and 0 <= draws[0] < 1
+
+
+def test_a_returning_reader_waits_without_starting_work(net, monkeypatch):
+    draws = []
+
+    def wait(draw):
+        draws.append(draw)
+        return 60.0
+
+    monkeypatch.setattr("wwaa.standard.mesh.joining.first_attempt_wait", wait)
+    me = agent(net, "reader")
+    with taking_part(net, "desk") as desk:
+        with MeshNode(me, mesh=MESH, with_machine=True) as reader:
+            assert not draws  # The first card of a new reader is immediate.
+            assert reader.join(desk.card()).reached
+        with MeshNode(me, mesh=MESH, with_machine=True) as reader:
+            assert len(draws) == 1
+            assert reader.status().known == 1 and not reader._core.on
+            reader.network_returned()
+            assert len(draws) == 2 and not reader._core.on
+            # Changing role must wait for the same permission to send.
+            ready = reader._core.meeting.attempts.ready
+            reached = []
+
+            async def release():
+                reached.append(True)
+                reader._core.meeting.attempts.first_after(0)
+                await ready()
+
+            monkeypatch.setattr(reader._core.meeting.attempts, "ready", release)
+            reader.take_part(HERE, port=_free_port(), listen=HERE, agreed=ABOUT_TAKING_PART)
+            assert reached == [True] and len(draws) == 2
+
+
 def test_a_node_goes_on_after_a_restart_with_the_same_key_and_leaves_with_one_action(net):
     me = agent(net, "me")
     with taking_part(net, "desk") as desk:

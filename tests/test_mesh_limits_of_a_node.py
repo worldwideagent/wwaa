@@ -191,6 +191,28 @@ def _attempts(*ends):
     return Attempts(Carries(*ends), lambda: NOW, rules.PUBLIC_MESH)
 
 
+def test_cancelling_one_request_does_not_release_the_first_wait():
+    attempts = _attempts(Unreachable("no"))
+
+    async def two():
+        attempts.first_after(60)
+        first, second = [asyncio.create_task(attempts.send(name, place(8443), "find", {}))
+                         for name in ("one", "two")]
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert not second.done()
+        assert not attempts.hosts.running
+        attempts.first_after(0)
+        with pytest.raises(Unreachable):
+            await second
+        attempts.stop()
+
+    asyncio.run(two())
+    assert not attempts.running and not attempts.waiting
+
+
 def test_every_address_of_a_name_gives_its_place_back():
     attempts = _attempts(Unreachable("no"), Unreachable("no"))
 

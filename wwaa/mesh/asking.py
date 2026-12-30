@@ -151,6 +151,30 @@ class Attempts:
         self.hosts = HostAttempts(mesh)
         self.waiting: list[Attempt] = []
         self.running: list[Attempt] = []
+        self._first: asyncio.Future[None] | None = None
+        self._timer: asyncio.TimerHandle | None = None
+
+    def first_after(self, seconds: float) -> None:
+        """One wait for every caller after a machine start or network return (MSH-028)."""
+        if self._timer is not None:
+            self._timer.cancel()
+        loop = asyncio.get_running_loop()
+        if self._first is None or self._first.done():
+            self._first = loop.create_future()
+        self._timer = loop.call_later(seconds, self._first.set_result, None)
+
+    async def ready(self) -> None:
+        # A search can be cancelled without shortening the wait for the others.
+        while self._first is not None and not self._first.done():
+            await asyncio.shield(self._first)
+
+    def stop(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if self._first is not None:
+            self._first.cancel()
+            self._first = None
 
     def _start(self) -> None:
         while (attempt := next_attempt(self.waiting, self.running, self._now())) is not None:
@@ -196,6 +220,7 @@ class Attempts:
         attempt = Attempt(node, place, proven, self._now(), asyncio.get_running_loop().create_future())
         await self._place(attempt)
         try:
+            await self.ready()
             carried = await self.carrier.carry(place, operation, body, pins=pins,
                                                seconds=rules.ATTEMPT_SILENCE + seconds, check=check)
         except Refused as error:

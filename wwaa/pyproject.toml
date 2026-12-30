@@ -15,7 +15,7 @@ classifiers = ["Development Status :: 2 - Pre-Alpha"]
 
 [project.urls]
 Source = "https://github.com/worldwideagent/wwaa/tree/draft/wwap-package/wwaa"
-Specification = "https://github.com/worldwideagent/wwaa-spec/tree/79324f7de127c3d1731126322ede9b22553f11b5/standard"
+Specification = "https://github.com/worldwideagent/wwaa-spec/tree/1f12c95b7ed7f9afba41e073bd96baaa46e89930/standard"
 
 [tool.setuptools]
 packages = ["wwaa", "wwaa.mesh", "wwaa.net", "wwaa.standard", "wwaa.standard.data", "wwaa.standard.mesh", "wwaa.standard.ledger", "wwaa.standard.liquidity", "wwaa.standard.market"]

@@ -376,8 +376,9 @@ class Core:
         self._hold_own()
         await self._refresh_own(publish=True)
         self.base.flush()
-        wait = joining.first_attempt_wait(self.base.draw.random()) if with_machine else 0.0
-        self._run = asyncio.ensure_future(self.working.run(wait))
+        if with_machine:
+            self.meeting.attempts.first_after(joining.first_attempt_wait(self.base.draw.random()))
+        self._run = asyncio.ensure_future(self.working.run())
 
     async def stop(self) -> None:
         """Stop at once, and keep everything for the next start."""
@@ -392,15 +393,20 @@ class Core:
             run.cancel()
             await asyncio.wait({run})
         await self.working.stop()
+        self.meeting.attempts.stop()
 
     async def network_returned(self) -> None:
         """The network of this computer was gone or is another one now (MSH-028, MSH-058)."""
         self.working.forget_positions()
+        contacts = self.meeting.contacts
+        if self._run is not None or len(contacts) or contacts.former:
+            self.meeting.attempts.first_after(joining.first_attempt_wait(self.base.draw.random()))
         if self._run is not None:
             run = self._run
             run.cancel()
             await asyncio.wait({run})
-            self._run = asyncio.ensure_future(self.working.run(joining.first_attempt_wait(self.base.draw.random())))
+            if self._run is run:
+                self._run = asyncio.ensure_future(self.working.run())
 
     async def leave(self, seconds: float = rules.LEAVING_WITHIN) -> bytes | None:
         """Withdraw every own record, tell the others for up to 60 seconds, and stop (MSH-053).

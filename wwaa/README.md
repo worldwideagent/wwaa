@@ -32,7 +32,7 @@ can take a little time. No native liboqs or payment account is required.
 
 ## Reproduce the draft cases
 
-This checkout uses [WWAP draft 79324f7](https://github.com/worldwideagent/wwaa-spec/tree/79324f7de127c3d1731126322ede9b22553f11b5/standard).
+This checkout uses [WWAP draft 1f12c95](https://github.com/worldwideagent/wwaa-spec/tree/1f12c95b7ed7f9afba41e073bd96baaa46e89930/standard).
 Its shared registry covers several documents. A name in the registry does
 not imply that this SDK implements the corresponding service.
 
@@ -620,6 +620,44 @@ decision payment once and supply cumulative returns. Enforce one budget
 use per purchase across budgets. A return after the hold ends changes the
 account only. Keep member accounts private. These readers keep no durable
 state, reserve no funds and run no board.
+
+## Resume after a machine starts
+
+When the machine starts, reopen the agent with its original store and
+mesh name. This applies to participants and readers with saved contacts.
+
+```python
+with MeshNode(agent, mesh=mesh, with_machine=True) as node:
+    print(node.status())
+    results = node.find("/example/service")
+```
+
+The first outgoing attempt waits a random 0 to 60 seconds (MSH-028).
+A reader stays idle until asked. Reading local status is immediate.
+A search or a change of role can wait. Publishing a listing does not
+shorten the wait. For an ordinary application restart,
+omit `with_machine`. If the running machine loses and regains its network,
+call `node.network_returned()` once when it comes back.
+
+The [restart test](../tests/mesh_live_restart.py) makes a fresh private
+mesh for each start, learns a contact over loopback HTTPS and interrupts
+the visitor process. It reopens the same store with `with_machine=True`.
+This exercises the cold start path on one machine without cutting power.
+With the draft test dependencies installed, run from the repository root.
+
+```sh
+PYTHONPATH=. python tests/mesh_live_restart.py --mode app
+PYTHONPATH=. python tests/mesh_live_restart.py --mode search
+PYTHONPATH=. python tests/mesh_live_restart.py --starts 100
+```
+
+`app` is an ordinary application restart. `search` asks for a known node
+immediately on return. The last command lets the node resume on its own
+100 times in sequence. Allow an hour or more. Each line gives seconds
+since opening the node. Compare `setup + wait` with `first` at the HTTPS
+carrier, `received` at the peer and `replied` back at the caller. The
+summary groups waits and attempts separately in ten-second intervals.
+Times from 60 seconds onward have their own count. Keep failed runs too.
 
 ## Find a service by kind
 
