@@ -126,6 +126,9 @@ class Meeting:
 
     def confirm_clock(self, at: datetime) -> None:
         self.contacts.confirm_clock(at)
+        for item in self.people.values():
+            if item.accepted > at:
+                self._remember_person(replace(item, accepted=at))
         for node, proof in self._proven.items():
             if proof.since > at:
                 self._proven[node] = replace(proof, since=at)
@@ -205,13 +208,18 @@ class Meeting:
 
     # Introductions, MSH-025
 
+    def _remember_person(self, item: Introduction) -> None:
+        self.people[item.node] = item
+        self.base.keep(PERSON, item.node, {
+            "at": list(item.at), "source": item.source, **_times(accepted=item.accepted),
+        })
+
     def introduce(self, node: str, at: Sequence[Mapping[str, Any]], source: str) -> None:
         """A person named this node with a card, a pack or an address. It is tried at once and again later."""
         if node == self.base.me:
             return
         item = Introduction(node, tuple(dict(place) for place in at), source, self.base.now())
-        self.people[node] = item
-        self.base.keep(PERSON, node, {"at": list(item.at), "source": source, **_times(accepted=item.accepted)})
+        self._remember_person(item)
         contact = self.contacts.get(node)
         if contact is not None:
             self.contacts.offer(replace(contact, sources=contact.sources | {source}))

@@ -262,7 +262,7 @@ class Contacts:
                 part[contact.node] = contact
 
     def confirm_clock(self, at: datetime) -> None:
-        """Correct local observations ahead of the time confirmed by the operator (MSH-031)."""
+        """Correct local observations ahead of the confirmed wall time (MSH-031)."""
         for peer in self:
             self._change(replace(peer, since=min(peer.since, at), answered=min(peer.answered, at),
                                  failures=tuple(min(when, at) for when in peer.failures)))
@@ -292,9 +292,9 @@ class NodeState:
 
 
 def read_back_from(returned: Mapping[str, datetime], at: datetime) -> int:
-    """How many covering nodes returned the own record within 24 hours. `returned` has the last time of each."""
+    """Count covering nodes that last returned the own record less than 24 hours ago."""
     within = timedelta(seconds=rules.JOINED_READ_BACK_WITHIN)
-    return sum(at - last <= within for last in returned.values())
+    return sum(at - last < within for last in returned.values())
 
 
 def node_state(on: bool, contacts: Iterable[Contact], own_record: bool, read_back: int, at: datetime,

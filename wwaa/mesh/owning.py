@@ -235,7 +235,7 @@ class Owning:
         """A covering node returned the present node record."""
         now = self.base.now()
         day = timedelta(seconds=rules.JOINED_READ_BACK_WITHIN)
-        self.read_back = {name: at for name, at in self.read_back.items() if now - at <= day} | {node: now}
+        self.read_back = {name: at for name, at in self.read_back.items() if now - at < day} | {node: now}
         self._save_read_back()
 
     def confirm_clock(self, at: datetime) -> None:

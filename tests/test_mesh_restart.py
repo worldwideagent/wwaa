@@ -64,6 +64,50 @@ def test_an_answer_ahead_of_a_correction_ages_from_confirmation_even_after_resta
         assert contact.since <= contact.answered == confirmed
 
 
+def test_clock_correction_preserves_a_card_and_the_wait_for_its_next_attempt():
+    with Network() as net:
+        node, desk = net.node("reader", reader=True), net.node("desk")
+        core = node.make()
+        now = node.clock.now()
+        node.clock.off = 7200
+        core.meeting.introduce(desk.id, [desk.place], "card")
+        core.meeting.patience.failed(desk.id, node.clock.now())
+        node.clock.off = 0
+        core.confirm_clock()
+        assert core.meeting.patience.waits(desk.id, now)
+        node.stop()
+        card = node.make().meeting.people[desk.id]
+        assert card.at == (desk.place,) and card.source == "card"
+        assert card.fresh(now + timedelta(seconds=86399))
+        assert not card.fresh(now + timedelta(days=1))
+
+
+def test_agreement_with_a_contact_corrects_a_return_observed_while_in_doubt():
+    with Network() as net:
+        desk = net.node("desk")
+        net.start(desk)
+        node = net.node("publisher")
+        core = node.make()
+        first = node.clock.now()
+        core.owning.returned("east")
+        node.clock.off = 7200
+        core.status()
+        assert not core.may_sign
+        core.owning.returned("west")
+        node.clock.off = 0
+        net.run(1)
+        core.status()
+        assert not core.may_sign
+        assert core.owning.read_back["west"] == first + timedelta(hours=2)
+        assert net.do(core.meeting.meet(Choice(desk.id, (desk.place,), frozenset({"card"}))))
+        core.status()
+        assert core.may_sign
+        confirmed = node.clock.now()
+        assert core.owning.read_back == {"east": first, "west": confirmed}
+        node.stop()
+        assert node.make().owning.read_back == {"east": first, "west": confirmed.replace(microsecond=0)}
+
+
 def test_clock_confirmation_preserves_earlier_read_backs_and_does_not_create_an_answer():
     with Network() as net:
         node = net.node("publisher")

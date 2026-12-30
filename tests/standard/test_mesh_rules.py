@@ -206,7 +206,10 @@ def test_a_new_own_region_keeps_regionless_contacts_in_the_own_list():
 
 
 def test_reading_back_counts_for_24_hours():
-    assert contacts.read_back_from({"a": NOW, "b": later(1), "c": later(days=-1)}, later(days=1)) == 2
+    returned = {"a": NOW, "b": later(1), "c": later(days=-1)}
+    assert contacts.read_back_from(returned, later(days=1) - timedelta(microseconds=1)) == 2
+    assert contacts.read_back_from(returned, later(days=1)) == 1
+    assert contacts.read_back_from(returned, later(days=1) + timedelta(seconds=1)) == 0
 
 
 # Lookup, MSH-033
