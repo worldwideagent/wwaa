@@ -61,23 +61,21 @@ For the state machines, local network and persistence checks, run
 `python -m pytest -q tests/standard tests/test_mesh*.py`. The slow simulations
 can be selected separately with `-m slow` or excluded with `-m "not slow"`.
 
-### Answer exported Mesh and Ledger cases
+### Answer exported Mesh, Ledger, Liquidity and Market cases
 
 After installing the SDK, run these commands from the repository root.
-Use the same draft checkout for both the inputs and the score.
+Use the same draft checkout for both the inputs and the score. Choose one
+of `mesh`, `ledger`, `liquidity` or `market`.
 
 ```sh
-python ../wwaa-spec/standard/conformance.py export mesh > inputs.json
-python -I tests/standard/test_mesh_vectors.py < inputs.json > answers.json
-python ../wwaa-spec/standard/conformance.py score mesh < answers.json
-
-python ../wwaa-spec/standard/conformance.py export ledger > inputs.json
-python -I tests/standard/test_ledger_vectors.py < inputs.json > answers.json
-python ../wwaa-spec/standard/conformance.py score ledger < answers.json
+document=mesh
+python ../wwaa-spec/standard/conformance.py export "$document" > inputs.json
+python -I "tests/standard/test_${document}_vectors.py" < inputs.json > answers.json
+python ../wwaa-spec/standard/conformance.py score "$document" < answers.json
 ```
 
-For a single group, use the same selection in the export and score commands,
-such as `mesh/timers` or `ledger/books`. Each reader needs only the installed
+For a single group, replace `"$document"` in the export and score commands
+with a selection such as `mesh/timers`. Each reader needs only the installed
 package, the reader file and the exported inputs. The Ledger export asks
 for extra observations such as the rows after an entry in the `also` field.
 
