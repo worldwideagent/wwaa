@@ -9,12 +9,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from mesh_network import listing, returned
+from mesh_network import copied, listing, returned
 from test_mesh_growth import count_results
 from test_mesh_segment import participant
 
 from wwaa.mesh import MeshNode
-from wwaa.standard.encoding import b64, digest
+from wwaa.standard.encoding import b64
 from wwaa.standard.mesh.names import keys_of
 
 
@@ -30,16 +30,11 @@ def sample(nodes):
         records.extend(pair)
         shares["0" if region is None else f"1/{2 ** region.bits}"] += 1
 
-    def held(core):
-        now = core.base.now()
-        return {digest(r) for r in records if r["issuer"] != core.base.me
-                and core.keeping.holder.get(digest(r), now) is not None}
-
-    copied = set().union(*(node._look(held) for node in nodes))
-    return records, {"nodes_by_share_of_keys": dict(shares), "copied_before_search": len(copied)}
+    others = copied(nodes, records, MeshNode._look)
+    return records, {"nodes_by_share_of_keys": dict(shares), "copied_before_search": len(others)}
 
 
-def search(nodes, records, *, every_reader=False):
+def found_by_key(nodes, records, *, every_reader=False):
     """Rotate readers like the simulation or check every other reader for every key."""
     def lookup(reader, record, kind, value):
         return reader._do(lambda core: returned(core, record, kind, value))
@@ -54,7 +49,11 @@ def search(nodes, records, *, every_reader=False):
                 for reader in readers:
                     row[kind, value, reader] = pool.submit(lookup, reader, record, kind, value)
             rows.append(row)
-        return count_results([{key: job.result() for key, job in row.items()} for row in rows])
+        return [{key: job.result() for key, job in row.items()} for row in rows]
+
+
+def search(nodes, records, *, every_reader=False):
+    return count_results(found_by_key(nodes, records, every_reader=every_reader))
 
 
 def measure(count, *, keep_first=False, every_reader=False, spread=60, delay=60, quiet=300):

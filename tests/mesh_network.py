@@ -539,6 +539,20 @@ async def _all(coroutines):
     return await asyncio.gather(*coroutines)
 
 
+def copied(nodes, records, read):
+    """Positions of records with an exact copy on another node, before any lookups."""
+    if not records:
+        return set()
+    names = [digest(r) for r in records]
+
+    def held(core):
+        now = core.base.now()
+        return {i for i, name in enumerate(names) if records[i]["issuer"] != core.base.me
+                and core.keeping.holder.get(name, now) is not None}
+
+    return set().union(*(read(node, held) for node in nodes))
+
+
 async def returned(core, record, kind, value):
     """Only a checked reply from another node containing this revision counts."""
     names = set()
